@@ -23,6 +23,7 @@
   - 「先落方案，后续新开会话实现。」
 - **经过与审查**：方案 v1 交由本机 Codex（`gpt-6.2-astra`，`max` + `fast`，只读）在方寸与 Habitat 上开展红队审查，实测抓出 8 个 P0/P1/P2 反例（如 `BundlesPage` 为占位、`scenes.mjs` 禁用点击伪成功、`InfoTip`/`usePresence` 定时失真、React 19 移除 `_debugSource`、Habitat `X-Frame-Options: DENY`、多 worktree `C-01` 冲突与 Git 污染、Tailwind 4.3.3 放行 `bg-[red]`/`duration-700`/`animate-spin`、`760px`/`600px` 断点遗漏等），重评估后收敛为 v2.1 方案落盘于 `docs/plans/zhanjuan-and-tailwind-v4.md`。
 - **影响与实施顺序**：本轮只落方案文档与待办（不改代码、不删 `prototype/`）。新开会话严格按 **先换判官与金基线、再退役旧原型** 的顺序分三批实施：**批 A（`W-38`）** 建 `zhanjuan/` 与方寸活体设计系统、留档套装批准图、升级真断言 `scenes.mjs` 与 6 页金基线、切换 `tokens.test.ts` 与 CI 后删除 `prototype/` 并关闭 `P-14`～`P-21` → **批 B（`W-39`）** 通过 Tailwind v4 5 道前置门禁与 macOS 13.3+ 下限升级 → **批 C（`W-40`）** 4 个可回退提交集中迁完 17 个 `.module.css`（零 `.module.css` 收尾）→ 跨项目验证 Habitat（`W-41`）。
+- **2026-11-25 仓库拆分人定**：「确认拆一下」——展卷改为在独立仓库 `/Users/luyao/Project/Zhanjuan` 开发，方寸零硬编码本机路径按需引用（本机联调用 `pnpm link --global` 或 `ZHANJUAN_BIN`，正式锁 GitHub Tag / npm 版本，未装展卷时方寸 `pnpm check` 与 CI 独立全绿）；实施顺序调整为先去 `/Users/luyao/Project/Zhanjuan` 落地展卷 v0.1，再回方寸执行批 A（`W-38`）→ 批 B（`W-39`）→ 批 C（`W-40`）→ Habitat 验证（`W-41`）。
 
 ## 2026-11-24 项目页布局与上下文地图双层重构
 

@@ -18,17 +18,17 @@
 
 ### 1.2 核心目标
 
-1. 孵化一个独立于 Agent 平台（Gemini / Claude Code / Codex 通用）、可作为插件接入 `self-harness` 的本地审片与原型画布工具——**展卷（`zhanjuan`）**，保留「人看画布提意见、Agent 改代码」的丝滑闭环，并预留跨项目（首个外部验证项目为 `Habitat`）及可选 `claude-artifact` 后端的架构扩展能力。
+1. 在独立仓库 `/Users/luyao/Project/Zhanjuan` 独立开发一个独立于 Agent 平台（Gemini / Claude Code / Codex 通用）、可作为插件接入 `self-harness` 的本地审片与原型画布工具——**展卷（`zhanjuan`）**，保留「人看画布提意见、Agent 改代码」的丝滑闭环，并保持方寸仓库对其**零硬路径、零构建阻塞**的按需引用。
 2. **先换判官、再删旧目录**：建立真断言 Playwright 交互冒烟与由人批准的 6 页视觉金基线后，退役方寸 `prototype/` 与旧预览器链路，关闭 `P-14`～`P-21` 补账。
 3. 在金基线与 5 道前置门禁护航下，将 `apps/desktop/src/` 现存全部 17 个 `.module.css`（共 6,434 行）集中一轮全量迁移至 **Tailwind CSS v4**，最终以零 `.module.css` 收尾。
 
 ---
 
-## 2. 已拍板的 6 项最终决策（2026-11-24）
+## 2. 已拍板的 6 项最终决策（2026-11-24，2026-11-25 确认双仓拆分）
 
 | 决策项 | 最终拍板 | 关键边界与说明 |
 | --- | --- | --- |
-| **1. 命名与定位** | **展卷（`zhanjuan`）** | 目录 `zhanjuan/`，符合 Agent Skills 规范（`^[a-z0-9-]+$`，1–64 字符，名称与父目录一致）；整目录软链至 `.claude/skills/zhanjuan` 与 `.agents/skills/zhanjuan`；主命令 `pnpm zhanjuan`（别名 `pnpm canvas`）；`.harness/config.json` 的 `boundaries` 设词禁，严禁出现方寸专有词。 |
+| **1. 命名与定位** | **展卷（`zhanjuan`），独立仓库 `/Users/luyao/Project/Zhanjuan`** | 独立项目与 GitHub/npm 包 `zhanjuan`，天然第 1 档物理隔离，不污染方寸依赖树与 Git 历史；满足 Agent Skills 规范（`^[a-z0-9-]+$`，1–64 字符，名称与父目录一致），供各项目将 skill 目录软链/安装至 `.claude/skills/zhanjuan` 与 `.agents/skills/zhanjuan`。方寸严禁硬编码本机路径（联调用 `pnpm link --global` 或 `ZHANJUAN_BIN`，正式锁 Tag/npm 版本），未安装展卷时方寸 `pnpm check` 与 CI 仍全绿。 |
 | **2. 默认运行载体** | **日常默认浏览器（Chrome 系）直开** | 不强迫弹出 Playwright 独立窗口。默认通过本地同源反向代理 + 开发期编译注入 `data-source` 语义拾取（零弹窗）；需要冻结瞬态气泡/菜单或抓取真实像素裁图时，利用 Chrome 原生 `getDisplayMedia({ preferCurrentTab: true })`（单会话一次授权，之后 16ms 静默截帧），未授权或换用 Safari 时平滑退回纯语义批注 + `⌘V` 贴图。Playwright 退居幕后专职跑 CI 真断言冒烟与本机基线截图回归。 |
 | **3. 批注拾取层** | **自研极轻实现（参考 React Grab 设计）** | 借鉴 MIT 开源 React Grab 的极简元素高亮与拾取手感，结合编译期 `data-source` 标记、单一 HTTP/SSE 本地写服务与 7 工具 stdio MCP，零非标准开源许可风险（不引入 PolyForm Shield 依赖）。 |
 | **4. 套装页（`Bundles`）处置** | **批准图留档 + 6 页基线** | `apps/desktop/src/pages/bundles/BundlesPage.tsx` 目前仅渲染占位提示「这一页还没有实现」。退役 `prototype/` 前先将 `prototype/project/Bundles.dc.html` 最后批准的静态渲染图与核心设计摘要留档到 `docs/references/bundles-approved.png`；v0.1 视觉基线只覆盖已实现的 6 个页面。 |
@@ -56,12 +56,13 @@
 
 ## 4. 「展卷（`zhanjuan`）」独立架构与 Harness 插件协议
 
-### 4.1 独立包结构与边界守卫
+### 4.1 独立仓库结构与双仓解耦边界
 
-新建仓库根目录 `zhanjuan/`（参照 `self-harness/` 模式孵化，零项目专有词，未来在方寸与 Habitat 验证后抽为独立仓库）：
+展卷作为独立开源项目在 `/Users/luyao/Project/Zhanjuan` 开发（未来发布为独立 GitHub 仓库 / npm 包 `zhanjuan`），自带最小演示宿主 `demo/` 用于独立自测与回归，从第 1 天实现第 1 档物理隔离：
 
 ```text
-zhanjuan/
+/Users/luyao/Project/Zhanjuan/
+├── package.json                  # 导出 CLI bin (zhanjuan) 与子路径 zhanjuan/vite
 ├── SKILL.md                      # Agent 规范与口令入口（name: zhanjuan）
 ├── CHANGELOG.md
 ├── FRICTION.md
@@ -73,15 +74,18 @@ zhanjuan/
 ├── server/                       # 零重依赖 Node HTTP + SSE + 同源反代 + 单一写入口（rev 乐观锁）
 ├── ui/                           # 展卷画布前端（静态总览 / 聚焦活页 / 并排对比 / Proposals / 批注线程）
 ├── bridge/
-│   ├── vite-source-tag.mjs       # 极轻 Vite 开发期插件：注入 data-source="File.tsx:line"
+│   ├── vite-source-tag.mjs       # 极轻 Vite 开发期插件（导出为 zhanjuan/vite）：注入 data-source="File.tsx:line"
 │   └── inspector-bridge.js       # 仅开发期挂载：elementsFromPoint + 语义锚点 + 主题覆盖 + 滚位保活
-└── mcp/
-    └── server.mjs                # 零重依赖 stdio MCP Server（7 个完整状态机工具）
+├── mcp/
+│   └── server.mjs                # 零重依赖 stdio MCP Server（7 个完整状态机工具）
+└── demo/                         # 展卷自身最小 React/HTML 演示与自测套件（不依赖方寸或 Habitat）
 ```
 
-- **Skill 接入**：整目录软链至 `.claude/skills/zhanjuan` 与 `.agents/skills/zhanjuan`，确保脚本、Provider 规程和相对资源在所有支持 Agent Skills 规范的平台上可用。
-- **边界守卫**：在 `.harness/config.json` 的 `boundaries` 为 `zhanjuan` 增设禁词列表（禁止「方寸」「Fangcun」「fangcun」「墨格」「Tauri」「pnpm workflow」），并纳入 `pnpm harness check` / `pnpm lint`。
-- **接入 `self-harness`**：在 `.harness/config.json` 的 `extra` 追加 `node zhanjuan/bin/zhanjuan.mjs status`，使开工跑 `pnpm workflow` / `pnpm harness status` 时自动展示当前工作树未处理批注数、所属画板与最近改动指纹。
+**方寸引用与双仓解耦硬边界**：
+- **零本机绝对路径入库**：方寸 `package.json`、`.harness/canvas.json`、`vite.config.ts` 等已提交文件严禁出现 `/Users/luyao/Project/Zhanjuan` 或 `file:../../Zhanjuan`。
+- **两层引用方式**：本机高频联调期，在 `/Users/luyao/Project/Zhanjuan` 执行 `pnpm link --global`（或设置环境变量 `ZHANJUAN_BIN`），使改动实时反映到方寸；正式接入时通过 GitHub Tag / npm 版本锁版与标准 Skill 接入。
+- **不阻塞构建与 CI**：方寸 `apps/desktop/vite.config.ts` 仅在 `mode === "fixtures"` 时动态按需导入 `zhanjuan/vite`（未安装时静默跳过）；方寸 `.harness/config.json` 的 `extra` 挂载状态查询时检测命令不存在即静默跳过；`pnpm zhanjuan` 调用全局或本地安装的 `zhanjuan`（或 `$ZHANJUAN_BIN`）。确保任何开发者或 GitHub Actions CI 在完全未安装展卷时，方寸 `pnpm install --frozen-lockfile`、`pnpm check` 与 `pnpm build` 均 100% 绿灯。
+- **Skill 接入**：在宿主机通过 `fangcun` 或常规方式安装后，确保 `.claude/skills/zhanjuan` 与 `.agents/skills/zhanjuan` 指向完整的 `zhanjuan` skill 目录，使脚本与 `providers/` 规程可按相对路径访问。
 
 ### 4.2 Provider 能力矩阵（杜绝假多态）
 
@@ -237,10 +241,12 @@ zhanjuan/
 1. **条件动态路由**：在 `apps/desktop/src/app/router.tsx` 中仅当 `import.meta.env.MODE === "fixtures"` 时动态注册 Studio 路由，生产 `pnpm build:web` 与 Tauri `dmg` 包内不包含 Studio 页面、`proposals/` 与 `inspector-bridge.js`：
    - `/__studio/design-system`：活体「墨格 / 方寸 2」设计系统长画板（导入真实 `tokens.css`、四级文字、状态圆点、四格阶梯 `ScopeTicks`、统一控件、`DecisionCard`、`ContextMap`、分级零回弹动效交互样张）。
    - `/__studio/proposals/*`：通过 `import.meta.glob("../proposals/**/index.tsx")` 自动发现探索草稿。
-2. **开发期 `data-source` 注入与安全守卫**：`vite-source-tag` 仅在 `command === "serve"` 且 `mode === "fixtures"` 时生效；严格保持 `apps/desktop/src-tauri/tauri.conf.json` 的 `csp: "default-src 'self'; ..."` 不放宽；`pnpm check` 增加静态检查确认生产构建产物 `apps/desktop/dist/` 中零 `__studio` / `zhanjuan` / `data-source` 残留。
+2. **开发期 `data-source` 按需注入与安全守卫**：`apps/desktop/vite.config.ts` 仅在 `command === "serve"` 且 `mode === "fixtures"` 时动态按需导入 `zhanjuan/vite`（未安装时静默跳过，零报错）；严格保持 `apps/desktop/src-tauri/tauri.conf.json` 的 `csp: "default-src 'self'; ..."` 不放宽；`pnpm check` 增加静态检查确认生产构建产物 `apps/desktop/dist/` 中零 `__studio` / `zhanjuan` / `data-source` 残留。
 3. **4 象限主题切换**：`tokens.css` 与 `base.css` 同时支持 `:root[data-theme="dark"]`、`:root[data-theme="light"]` 显式属性覆盖以及无属性时的 `@media (prefers-color-scheme: dark)` 自动跟随，覆盖「系统浅/深 × 画板强制浅/深」全部 4 种组合。
 
-### 6.2 严格退役顺序（批 A 执行，先换判官、后删旧目录）
+### 6.2 严格退役顺序（方寸批 A 执行，先换判官、后删旧目录）
+
+> **前置条件**：在 `/Users/luyao/Project/Zhanjuan` 完成展卷 v0.1 并通过 `demo/` 自测，本机通过 `pnpm link --global` 或 `ZHANJUAN_BIN` 完成联调挂载后，再在方寸仓按以下顺序推进：
 
 1. **留档未实现页面**：保存 `prototype/project/Bundles.dc.html` 最后批准的静态截图至 `docs/references/bundles-approved.png`（配合 `docs/product-design.md` 6.5 节），并在 `docs/references/` 记录核心设计约束。
 2. **升级 `apps/desktop/scripts/scenes.mjs` 为真断言冒烟**：
@@ -313,14 +319,15 @@ zhanjuan/
 
 ---
 
-## 8. 三批次推进清单与验收标准
+## 8. 跨仓实施清单与验收标准
 
-| 批次 | 对应待办 | 核心交付物 | 硬性验收关 |
+| 阶段 | 所属仓库 / 待办 | 核心交付物 | 硬性验收关 |
 | --- | --- | --- | --- |
-| **批 A（安全网 + 展卷）** | `W-38` | `zhanjuan/` 完整技能包与服务端/UI/MCP；方寸 Studio 路由与活体设计系统；`docs/references/bundles-approved.png`；升级真断言 `scenes.mjs` 与基线化 `screens.mjs`；退役 `prototype/` 与旧预览器，关闭 `P-14`～`P-21` | `pnpm check`、`pnpm harness audit` 全绿；`pnpm zhanjuan` 在默认浏览器打开并完成一次「选元素 → 复制给 Agent → `address` 回写 SSE 刷新 → `B` 键对照」闭环；6 页金基线已批准且生产构建零 Studio 泄漏 |
-| **批 B（Tailwind v4 底座）** | `W-39` | Tailwind v4 安装与 `@theme inline` 主题；`base.css` 入 `@layer base`；Biome 启用 `tailwindDirectives`；改写脆弱类名单测；升级正向白名单 `designGuard.test.ts`；macOS 13.3+ 下限同步 | 5 道前置门禁全部实测通过；5 个绕过反例单测全拦截；4 象限主题切换正常；与批 A 金基线零像素退化；`pnpm check` 全绿 |
-| **批 C（全量迁移）** | `W-40` | 4 个可回退提交迁完 17 个 `.module.css` 并全部删除；更新 `docs/ARCHITECTURE.md` 样式约定 | 仓库零 `.module.css`；真实断点与退场交互在 Playwright 真浏览器实测通过；与批 A 金基线比对确认无视觉退化；`pnpm check` 全绿 |
-| **批 D（跨项目验证）** | `W-41` | 在第二个异构 Web 项目 `Habitat` 接入 `.harness/canvas.json` 与 `zhanjuan` | 顺利穿透 `X-Frame-Options: DENY` 与双端口开发代理，走完一次完整批注修改闭环，无项目耦合词 |
+| **前置 · 展卷独立仓 v0.1** | `/Users/luyao/Project/Zhanjuan` | 独立 CLI（`zhanjuan`）、同源反代 HTTP/SSE 服务、无限画布 UI（总览/聚焦/并排/`Proposals`）、React Grab 式拾取与 `zhanjuan/vite`、Chrome `preferCurrentTab` 真帧冻结、单一写入口 + `rev` 乐观锁、7 工具 stdio MCP、`providers/`（含 `claude-artifact.md`）、`SKILL.md` 及独立 `demo/` | 脱离方寸独立运行 `demo/` 全绿：完成「默认 Chrome 打开 → 选元素/`F` 冻帧 → 复制给 Agent → `address` 回写 SSE 刷新 → `B` 键对照」完整闭环；支持 `pnpm link --global` |
+| **方寸批 A（安全网 + 宿主接入）** | 方寸 `W-38` | 方寸 `.harness/canvas.json` 与零硬路径条件接入；Studio 路由（`/__studio/design-system` 与 `proposals/`）；`docs/references/bundles-approved.png`；升级真断言 `scenes.mjs` 与基线化 `screens.mjs`；退役 `prototype/` 与旧预览器，关闭 `P-14`～`P-21` | `pnpm check`、`pnpm harness audit` 在**未装与已装展卷两种环境下均全绿**；`pnpm zhanjuan` 在方寸活体画布走通闭环；6 页金基线已批准且生产构建零 Studio 泄漏 |
+| **方寸批 B（Tailwind v4 底座）** | 方寸 `W-39` | Tailwind v4 安装与 `@theme inline` 主题；`base.css` 入 `@layer base`；Biome 启用 `tailwindDirectives`；改写脆弱类名单测；升级正向白名单 `designGuard.test.ts`；macOS 13.3+ 下限同步 | 5 道前置门禁全部实测通过；5 个绕过反例单测全拦截；4 象限主题切换正常；与批 A 金基线零像素退化；`pnpm check` 全绿 |
+| **方寸批 C（全量迁移）** | 方寸 `W-40` | 4 个可回退提交集中迁完 17 个 `.module.css` 并全部删除；更新 `docs/ARCHITECTURE.md` 样式约定 | 仓库零 `.module.css`；真实断点与退场交互在 Playwright 真浏览器实测通过；与批 A 金基线比对确认无视觉退化；`pnpm check` 全绿 |
+| **跨项目验证** | Habitat / `W-41` | 在第二个异构 Web 项目 `Habitat` 仅新增 `.harness/canvas.json` 并接入独立 `zhanjuan` 工具 | 顺利穿透 `X-Frame-Options: DENY` 与双端口开发代理，走完一次完整批注修改闭环，无方寸专有词耦合 |
 
 ---
 
