@@ -8,6 +8,22 @@
 
 ---
 
+## 2026-11-24 展卷（zhanjuan）本地画布插件与 Tailwind CSS v4 迁移定稿
+
+- **人说**：
+  - 「1. 我是更习惯「你在画布上看效果、提意见，让 Agent 改代码」 2. 我想借这次机会顺带规划 CSS → Tailwind v4 迁移。另外我希望本次做的这个能力，从短期来说可以是一个命令直接跳出画布，但长期来讲我希望它是一个独立agent平台的能力，同时可作为插件接入项目harness中。」
+  - 四项核心方向选定：「1A(但是保留Claude Artifact作为项目harness插件的一种选择，只是说这种情况必须依赖Claude Code) / 2A / 3B / 4 希望能支持类似Claude Design那种 画布注释后，可以在agent对话框直接引用并通过对话修改画布」
+  - 最终六项拍板原话与结果：
+    1. 「叫做 展卷（Zhanjuan）：把全站与提案平摊展开，最有动作感；契合类似走「方寸 Fangcun」同款的品牌路线」
+    2. 「就当前默认浏览器呗，不一定非得依赖Playwright吧？一般浏览器通常是chrome系吧？」——默认日常 Chrome 浏览器直开（同源反代 + 开发期 `data-source` 语义拾取），按需单会话一次授权 `getDisplayMedia({ preferCurrentTab: true })` 享 16ms `F` 键真帧冻结与像素裁图，未授权或 Safari 时平滑退回纯语义批注 + `⌘V` 贴图；Playwright 专职跑 CI 真断言冒烟与本机基线回归。
+    3. 「A 可以参考React Grab等开源项目的优秀设计」——自研极轻批注拾取层，无非标准许可依赖。
+    4. 4A：套装页（`Bundles`）目前为占位页，退役 `prototype/` 前将最后批准图留档到 `docs/references/bundles-approved.png`，v0.1 视觉基线只覆盖已实现 6 页。
+    5. 5A：引入完整 Tailwind v4（含 Preflight），`base.css` 迁入 `@layer base`；Tauri `minimumSystemVersion` 锁 `"13.3"`，Homebrew cask 设 `>= :ventura` 并在 `caveats` 注明需 macOS 13.3+。
+    6. 6A：日常批注与局部裁图全部落在 `.gitignore` 的工作树隔离目录 `.harness/.local/zhanjuan/`，绝不污染 `git status` 和 PR；仅获人批准的设计/提案证据才收入仓库。
+  - 「先落方案，后续新开会话实现。」
+- **经过与审查**：方案 v1 交由本机 Codex（`gpt-6.2-astra`，`max` + `fast`，只读）在方寸与 Habitat 上开展红队审查，实测抓出 8 个 P0/P1/P2 反例（如 `BundlesPage` 为占位、`scenes.mjs` 禁用点击伪成功、`InfoTip`/`usePresence` 定时失真、React 19 移除 `_debugSource`、Habitat `X-Frame-Options: DENY`、多 worktree `C-01` 冲突与 Git 污染、Tailwind 4.3.3 放行 `bg-[red]`/`duration-700`/`animate-spin`、`760px`/`600px` 断点遗漏等），重评估后收敛为 v2.1 方案落盘于 `docs/plans/zhanjuan-and-tailwind-v4.md`。
+- **影响与实施顺序**：本轮只落方案文档与待办（不改代码、不删 `prototype/`）。新开会话严格按 **先换判官与金基线、再退役旧原型** 的顺序分三批实施：**批 A（`W-38`）** 建 `zhanjuan/` 与方寸活体设计系统、留档套装批准图、升级真断言 `scenes.mjs` 与 6 页金基线、切换 `tokens.test.ts` 与 CI 后删除 `prototype/` 并关闭 `P-14`～`P-21` → **批 B（`W-39`）** 通过 Tailwind v4 5 道前置门禁与 macOS 13.3+ 下限升级 → **批 C（`W-40`）** 4 个可回退提交集中迁完 17 个 `.module.css`（零 `.module.css` 收尾）→ 跨项目验证 Habitat（`W-41`）。
+
 ## 2026-11-24 项目页布局与上下文地图双层重构
 
 人反馈项目页顶部上下文地图与页签栏空间利用率低、存在大片空白，并指出「如果存在本质问题你也可以指出并提供优化建议」。Agent 诊断出三个本质问题：工程上 `<ContextMap>` 与 `.viewBar` 错放在 `.split` 之外导致跨栏拉宽、锁死高度、挤压检查器；可视化上单一条形强行同时承载「20k 绝对水位」与「内部构成」在真实项目低占比（如 `1.0k / 20k`）下必然坍塌为 95% 留白与无名细条，且 `.blk` 的 `padding: 0 8px` 撑宽了极小块造成上下错位；信息架构上二级地图压在一级页签之上。
