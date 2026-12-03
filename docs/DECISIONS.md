@@ -8,6 +8,17 @@
 
 ---
 
+## 2026-12-03 控制编译产物体积
+
+- 人说：「我注意到当前项目占据空间好像很大，帮我看下是什么原因」「对于每次构建保留必要的内容，同时减少编译占用可以么」
+- Agent 定，可逆：
+  - dev profile 自家 crate `debug = "line-tables-only"`，依赖 `debug = false`。panic 回溯保留文件与行号，代价是调试器里看不到局部变量。没选关掉增量编译：它是日常改代码时重编快的来源。
+  - 加 `pnpm clean:stale`，按「日常命令实际用到的单元哈希」清理，不按修改时间清：没改过的依赖文件也是旧的，但还在用。没用 `cargo-sweep`：它按访问时间判断，要另装，macOS 上访问时间也不可靠。
+- 人定触发方式：在「超阈值时提醒 / 收工时由 Agent 运行 / 依赖变化后由 git 钩子运行 / 保持手动」中选了「超阈值时提醒（推荐）」。`pnpm workflow` 在 `target/debug` 超过 15 GB 时列一行，不自动清。没选自动执行，是因为清理要跑一遍编译，还可能撞上别的会话正在编译。
+- 影响：根 `Cargo.toml`、`tools/clean-stale/`、`.harness/config.json` 的 `extra`、ARCHITECTURE「命令」「实现要点」。
+
+---
+
 ## 2026-11-24 展卷（zhanjuan）本地画布插件与 Tailwind CSS v4 迁移定稿
 
 - **人说**：

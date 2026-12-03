@@ -41,6 +41,15 @@ todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
 
+# 控制 target/ 的体积。自家 crate 只留行号表：panic 回溯仍有文件与行号，调试器里看不到局部变量。
+# 要单步看变量时，临时改成 debug = true。旧产物用 `pnpm clean:stale` 清。
+[profile.dev]
+debug = "line-tables-only"
+
+# 依赖不带调试信息。macOS 上调试信息留在 deps/ 的 .o 里，依赖占了其中大半。
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

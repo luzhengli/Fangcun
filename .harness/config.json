@@ -71,6 +71,10 @@
     {
       "title": "示例数据落后于原型",
       "run": "node tools/workflow/status.mjs drift"
+    },
+    {
+      "title": "编译产物过大",
+      "run": "node tools/clean-stale/clean-stale.mjs --check"
     }
   ]
 }

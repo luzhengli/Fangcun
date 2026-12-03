@@ -351,6 +351,7 @@ v0.2：M1-19 简版套装、M1-21 套装页、M1-01 MCP 试启动。
 - [ ] W-39 Tailwind CSS v4 批 B（底座与 5 道前置门禁）：实测 Vite 8 + `@tailwindcss/vite` + Tauri 双 HMR、Biome `tailwindDirectives` 覆盖真实入口、升级 macOS 下限至 13.3+（`tauri.conf.json` / `vite.config.ts` / Homebrew cask 设 `:ventura` + caveats 写明 13.3+）、接入完整 Tailwind v4（含 Preflight、`base.css` 迁入 `@layer base`、`@theme inline` + 4 象限主题实测）、改写 `ProjectPage.test.tsx` 等类名选择器测试、升级 `designGuard.test.ts` 正向白名单守卫（含 `bg-[red]`/`[background-color:rebeccapurple]`/`bg-(--unknown)`/`duration-700`/`animate-spin` 5 个反例单测）。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
 - [ ] W-40 Tailwind CSS v4 批 C（全量迁移）：在 `W-38` 金基线与 `W-39` 门禁护航下，按 4 个可回退提交集中迁完 17 个 `.module.css`（基础控件 → 项目页与上下文地图 → 其余业务页 → 外壳与弹层），逐波验证真实断点、真机退场交互与金基线，最终零 `.module.css` 收尾。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
 - [ ] W-41 展卷（`zhanjuan`）跨项目验证：在第二个异构 Web 项目 Habitat 上仅新增 `.harness/canvas.json` 接入独立仓库产出的 `zhanjuan` 工具，跑通一次完整画布启动与批注闭环，检验同源代理与零方寸耦合边界。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
+- [x] W-42 控制 `target/` 体积：dev profile 降调试信息，加 `pnpm clean:stale` 按在用哈希清旧产物，`pnpm workflow` 超过 15 GB 时提醒。2026-12-03 完成
 
 ## 之后
 
