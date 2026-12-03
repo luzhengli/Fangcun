@@ -1311,6 +1311,17 @@ git-commit = { source = "local:luyao-skills", pin = "0d81aa3" }
 | 页签与地图上下层级 | 选 A：页签与筛选条置顶吸顶在左侧主栏，上下文地图归入「生效上下文」页签首块，右侧检查器从工具栏下沿贯通到底；滚列表时地图自然滚走，切至「清单」「历史」时地图隐藏且页签栏不动（6.3） |
 | 未估算 MCP 盲区呈现 | 选 A：文案写「已估 X / 预算 (N%) · 剩余 ≤Y」，并在构成条末尾用虚点块标出「MCP N 项未估」（点击切回全部并展开定位至 MCP 组），水位细轨末端附斜纹延展提示（6.3） |
 
+**展卷（`zhanjuan`）本地画布与 Tailwind CSS v4 迁移（2026-11-24 人定，待按批实施）**，详案见 `docs/plans/zhanjuan-and-tailwind-v4.md`。
+
+| 事项 | 结论 |
+|---|---|
+| 命名与插件形态 | 定名「展卷（`zhanjuan`）」，在独立仓库 `/Users/luyao/Project/Zhanjuan` 开发并作为可复用 Skill/MCP/CLI 包接入（`.claude/skills/zhanjuan`、`.agents/skills/zhanjuan`）；方寸零硬编码本机路径按需引用（本机联调走 `pnpm link --global`/`ZHANJUAN_BIN`，正式锁 Tag/npm 版本），未装展卷时方寸构建与 CI 独立全绿 |
+| 运行载体与交互 | 默认日常浏览器（Chrome 系）直开本地同源反代画布，静态总览 + 1～2 活体聚焦；参考 React Grab 结合开发期编译 `data-source` 语义拾取，Chrome 会话内单次授权 `preferCurrentTab` 可用 `F` 键 16ms 冻结真帧并裁图，未授权或 Safari 退回纯语义批注 + `⌘V` 贴图；「复制给 Agent」+ CLI + 7 工具 stdio MCP，统一写入口带 `rev` 乐观锁；Playwright 专职后台 CI 真断言冒烟与本机基线回归 |
+| Provider 能力矩阵 | `.harness/canvas.json` 显式声明能力集合：默认 `local-canvas`（全 Agent 通用）；保留 `claude-artifact` 为可选 Harness 插件（标明 `requires: "claude-code"` 与能力子集，不伪装支持本地批注线程与 `focus_board`） |
+| 套装页留档与退役顺序 | 退役 `prototype/` 前先将 `Bundles.dc.html` 最后批准图留档 `docs/references/bundles-approved.png`；升级真断言 `scenes.mjs`（覆盖 `P-14`～`P-21` 有效要求与真实断点 `760/900/959/960` 及 `600px` 容器查询）、拍下 6 个已实现页金基线并重写 `tokens.test.ts` 与 CI 后，再删除旧原型与关闭 `P-14`～`P-21`（对应 `W-38`） |
+| Tailwind v4 与 macOS 下限 | 完整导入 Tailwind v4（含 Preflight），`base.css` 迁入 `@layer base`、`@theme inline` 配合 4 象限主题实测与正向白名单 `designGuard.test.ts`（含 `bg-[red]`/`duration-700`/`animate-spin` 等反例红灯）；Tauri `minimumSystemVersion` 锁 `"13.3"`（WKWebView 16.4+），Homebrew cask 设 `>= :ventura` 并在 `caveats` 注明需 macOS 13.3+；通过 5 道门禁后按 4 个可回退提交集中迁完 17 个 `.module.css`（`W-39`、`W-40`） |
+| 批注本地存储边界 | 日常批注线程、局部裁图与修改前快照全落在 `.gitignore` 的工作树隔离目录 `.harness/.local/zhanjuan/`，不污染 `git status` 与 PR；仅获人显式批准的设计/提案证据才收入仓库 |
+
 ### 9.4 建议的下一步
 
 先做 M0。它只读、周期短、对你自己立刻有用，并且能用真实数据检验本方案最核心的假设：**「看见生效上下文」是否足以让人愿意把管理权交给一个新工具。**

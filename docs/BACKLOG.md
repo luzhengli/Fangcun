@@ -104,6 +104,8 @@
 
 设计确认后，要改原型的地方一条一处写在这里：画板、位置、改成什么、出处。云端会话按这里改画布，同步时勾掉。见 `docs/WORKFLOW.md` 第 ② 步。
 
+> 按 2026-11-24 决定（详案见 `docs/plans/zhanjuan-and-tailwind-v4.md`），本节 `P-14`～`P-21` 不再回填 Claude Artifact，待 `W-38`（批 A）建立真断言 Playwright 场景与 6 页金基线后统一转为活体断言并退役旧链路。
+
 - [x] P-01 设计系统画板（DesignSystem）加一节「应用图标」：「方中之方」在黛蓝圆角方形底板上的应用图标，浅色、深色、着色三种外观各一个；旁边是菜单栏模板图（描边版），无待处理与有小圆点两种状态；标出线宽、内外方比例、圆角。出处：6.10「应用图标」、6.1「菜单栏常驻图标」、D-29。2026-11-20 完成，数字见 DECISIONS 2026-11-20，人看 H-08
 - [x] P-02 项目页画板（Main）的侧栏：「近 30 天的项目」一组下面加「添加项目…」；选中 luyao-skills（未登记）时，检查器里有「登记」按钮；点「登记」后先问一次物化方式（链接 / 入库，按提交者人数给建议），再出变更计划。出处：6.1、F3、9.2「默认物化方式」、M1-pre-06。2026-11-20 完成；列表区照常只读显示生效上下文（人定，9.3），人看 H-08
 - [x] P-03 新画板「设置」（Settings）：应用菜单「设置…」/ `⌘,` 打开的单独小窗，macOS 标准样式，只有「通用」一页：「只读模式」开关（说明一句：打开后拒绝一切写入，只记体检）、「快照保留期」两项（保留天数，默认 30；每个项目至少保留，默认 20）。深浅两套。出处：6.1「设置窗口」、6.7、7.5、M1-24。2026-11-20 完成，人看 H-08
@@ -343,8 +345,13 @@ v0.2：M1-19 简版套装、M1-21 套装页、M1-01 MCP 试启动。
 - [ ] W-33 BACKLOG 归档：已完成条目占 74%，按里程碑挪到 `docs/archive/`，`.harness/config.json` 的 `find` 加上归档文件
 - [ ] W-34 self-harness 抽成独立仓库：Habitat 验证过、方法改过一轮之后。抽出后本仓库按版本引用，本地改动按漂移处理
 - [ ] W-35 设计要求编号与可追溯：给第 5、6 节的要求编号，测试与截图场景标出守哪一条，`pnpm harness` 列出没有判官的要求。要改设计文档格式，见 H-15
-- [ ] W-36 人验收过的截图当基线：`pnpm screens` 除了和原型比，也和人认可过的上一版比（判官清单「人验收过的界面不退化」）
+- [ ] W-36 人验收过的截图当基线：`pnpm screens` 除了和原型比，也和人认可过的上一版比（判官清单「人验收过的界面不退化」）（已并入 `W-38` 批 A 落地）
 - [ ] W-37 命令行冒烟测试进 CI：`pnpm smoke` 在临时 HOME 与 `FANGCUN_HOME` 里造一个项目和全局 skill，按第 5 节逐条跑（doctor、init、status、drift、adopt、add、lock、export、sync、sync --frozen、update --dry-run、log、why、remove --global、rollback），核对退出码和关键输出。批 7 的手动冒烟抓到了记录编号撞号的 bug
+- [ ] W-38 展卷（`zhanjuan`）方寸接入与批 A：前置在独立仓库 `/Users/luyao/Project/Zhanjuan` 完成展卷 v0.1（CLI、同源反代 HTTP/SSE、无限画布、React Grab 式拾取与 `zhanjuan/vite`、`preferCurrentTab` 真帧冻结、单一写入口 + `rev` 乐观锁、7 工具 stdio MCP、`claude-artifact` 能力子集规程与 `demo/` 自测）；方寸侧零硬路径接入（`pnpm link --global` / `ZHANJUAN_BIN` 本机联调，未安装时构建与 CI 仍绿），补齐 `.harness/canvas.json`、活体设计系统页与提案沙箱，留档 `docs/references/bundles-approved.png`，升级真断言 Playwright 冒烟（覆盖 `760/900/959/960`、活动页 `600px` 与 `P-14`～`P-21` 有效要求）与 6 页金基线，替换 CI/`workflow`/`tokens.test.ts` 后退役 `prototype/` 与旧预览器。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
+- [ ] W-39 Tailwind CSS v4 批 B（底座与 5 道前置门禁）：实测 Vite 8 + `@tailwindcss/vite` + Tauri 双 HMR、Biome `tailwindDirectives` 覆盖真实入口、升级 macOS 下限至 13.3+（`tauri.conf.json` / `vite.config.ts` / Homebrew cask 设 `:ventura` + caveats 写明 13.3+）、接入完整 Tailwind v4（含 Preflight、`base.css` 迁入 `@layer base`、`@theme inline` + 4 象限主题实测）、改写 `ProjectPage.test.tsx` 等类名选择器测试、升级 `designGuard.test.ts` 正向白名单守卫（含 `bg-[red]`/`[background-color:rebeccapurple]`/`bg-(--unknown)`/`duration-700`/`animate-spin` 5 个反例单测）。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
+- [ ] W-40 Tailwind CSS v4 批 C（全量迁移）：在 `W-38` 金基线与 `W-39` 门禁护航下，按 4 个可回退提交集中迁完 17 个 `.module.css`（基础控件 → 项目页与上下文地图 → 其余业务页 → 外壳与弹层），逐波验证真实断点、真机退场交互与金基线，最终零 `.module.css` 收尾。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
+- [ ] W-41 展卷（`zhanjuan`）跨项目验证：在第二个异构 Web 项目 Habitat 上仅新增 `.harness/canvas.json` 接入独立仓库产出的 `zhanjuan` 工具，跑通一次完整画布启动与批注闭环，检验同源代理与零方寸耦合边界。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
+- [x] W-42 控制 `target/` 体积：dev profile 降调试信息，加 `pnpm clean:stale` 按在用哈希清旧产物，`pnpm workflow` 超过 15 GB 时提醒。2026-12-03 完成
 
 ## 之后
 

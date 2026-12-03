@@ -177,10 +177,11 @@ src/
 | `pnpm screens Main@codex …` | 截非默认状态的场景，场景表在 `apps/desktop/scripts/scenes.mjs`：一张画板加几步按文字点击，原型和应用走同样的步骤。`--compare` 另出局部放大对比 `compare-<场景>-focus.png`（默认检查器，弹窗场景是弹窗）。不带参数时截全部画板和场景 |
 | `pnpm window-shot [--launch]` | 给真实的桌面窗口截图（`screens/window.png`），放大左上角，量关闭按钮离工具栏按钮中心多少 pt。要终端有「屏幕录制」权限 |
 | `pnpm icons` | 从 `icons/source/app-icon.svg`（16 px 一档用 `app-icon-16.svg`）出各尺寸 png、`icon.icns`、`icon.ico`，覆盖 `apps/desktop/src-tauri/icons/`。改图标先改原型的设计系统画板，再改 SVG |
-| `pnpm workflow [--fetch]` | 工作流卡在哪：待人处理、没合并的分支、原型待改、落后的示例数据、没复盘的摩擦。`accept <画板…>` 记下示例数据已跟上 |
+| `pnpm workflow [--fetch]` | 工作流卡在哪：待人处理、没合并的分支、原型待改、落后的示例数据、没复盘的摩擦、`target/debug` 超过 15 GB。`accept <画板…>` 记下示例数据已跟上 |
 | `pnpm prototype:preview` | 起本地服务器看原型，打开 http://localhost:8000/tools/prototype-preview/ |
 | `pnpm prototype:check` | 原型同步后的检查，重新生成 `prototype/screens/` |
 | `pnpm check` | 提交前跑：格式、lint、类型检查、全部测试、前端构建 |
+| `pnpm clean:stale [--dry-run]` | 清 `target/debug` 里没人用的旧产物：跑一遍日常 cargo 命令收集在用的单元，其余删掉。命令失败、或有别的 cargo、rustc 在跑时不删。不碰 release |
 | `pnpm format` | 自动格式化 |
 | `pnpm build` | 打包桌面应用 |
 
@@ -212,6 +213,7 @@ CI 在 `.github/workflows/ci.yml`：跑 `pnpm check`，检查类型绑定与内�
 - **MCP 常驻不估算**，预算条 MCP 段为 0，旁边写「N 个未估算」。
 - **体检记录**：从来没有体检记录时才算「首次体检」。测试一律用临时目录，不碰真实的 `~/.fangcun`；`ipc_snapshot` 会在真实的 `~/.fangcun` 记一条，不想要就设 `FANGCUN_HOME`。
 - **项目预算**读 `fangcun.toml` 的 `[project].budget`，M0 只读这一个键，别的键不报错；值写错了会报出来。
+- **`target/` 的体积**：cargo 不删旧产物，依赖图每变一次，受影响的单元换新哈希重编，旧的留着（2026-12-03 量到 33G，其中 `fangcun_core` 同时有 21 份 rlib）。dev profile 只给自家 crate 留行号表、依赖不带调试信息（根 `Cargo.toml`）；要在调试器里看变量，临时改 `debug = true`。超过 15 GB 时 `pnpm workflow` 提醒（阈值在脚本的 `LIMIT_GB`），由人或 Agent 在没有别的会话编译时跑 `pnpm clean:stale`，不自动清。日常命令变了（新增分包构建、新 example），同步改 `tools/clean-stale/clean-stale.mjs` 的 `COMMANDS`，参数也要一致（clippy 的 `-D warnings` 会换一份产物），否则那些产物每次清理后都要重编。
 - **示例数据**在 `apps/desktop/src/ipc/fixtures/`，按画板分文件，照抄原型。原型和真实内核的差别（例如全局指令的「6 / 6」、MCP 有常驻数）保留在示例数据里，以便和原型截图对比。各画板的示例数据有几处对不上（全局层有什么、tdd 与 project-harness 的差异行数等），文档各小节照各自画板写，没有强行统一。和原型对齐到哪一版记在 `prototype-sync.json`，用 `pnpm workflow accept` 改。
 - **看真实数据**：`cargo run -p fangcun-core --example ipc_snapshot -- target/ipc-snapshot.json`，再 `pnpm screens --snapshot target/ipc-snapshot.json`，图在 `apps/desktop/screens/real-*.png`。
 - **使用数据**：Claude Code 认 `Skill` 工具调用、用户输入的 `/命令`、`mcp__服务__工具`；Codex 认命令里读了 `…/skills/<名称>/SKILL.md`（插件缓存里的不算）和 `mcp__` 调用。Codex 的 MCP 调用本机没有样本。
