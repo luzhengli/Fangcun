@@ -7,7 +7,7 @@
 //! - **升级**：锁换到那一版（`pin` 的项清单里的 `pin` 一起改），再同步。可以连带其他项目，
 //!   每个项目各留一个快照（6.3「可更新」）。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,45 @@ pub(crate) struct UpstreamEntry {
     pub to_hash: String,
 }
 
+/// 单次用例内的 `fangcun.lock` 与真实路径缓存，避免循环中重复读取同一个项目的锁和重复 `canonicalize`。
+#[derive(Default)]
+pub(crate) struct LockCache {
+    locks: HashMap<PathBuf, Option<Lock>>,
+    canon: HashMap<PathBuf, PathBuf>,
+}
+
+impl LockCache {
+    pub fn canonical(&mut self, path: &Path) -> PathBuf {
+        if let Some(hit) = self.canon.get(path) {
+            return hit.clone();
+        }
+        let real = crate::scanner::fsutil::canonical(path);
+        self.canon.insert(path.to_path_buf(), real.clone());
+        real
+    }
+
+    pub fn insert(&mut self, root: &Path, lock: Option<Lock>) {
+        self.locks.insert(root.to_path_buf(), lock);
+    }
+
+    pub fn get(&mut self, root: &Path) -> Option<&Lock> {
+        self.locks
+            .entry(root.to_path_buf())
+            .or_insert_with(|| Lock::load(root).ok().flatten())
+            .as_ref()
+    }
+
+    pub fn still_behind(&mut self, entry: &UpstreamEntry) -> bool {
+        self.get(&entry.project)
+            .and_then(|l| {
+                l.skills
+                    .get(&entry.asset)
+                    .map(|s| s.hash.0 == entry.from_hash)
+            })
+            .unwrap_or(false)
+    }
+}
+
 impl UpstreamState {
     fn file(home: &FangcunHome) -> PathBuf {
         home.state_dir().join("upstream.toml")
@@ -82,36 +121,40 @@ impl UpstreamState {
         crate::materializer::write_atomic(&file, text.as_bytes(), None)
     }
 
-    /// 还没升级的：项目的锁仍在检查时那一版。
-    pub fn live(&self, asset: &str, to_commit: &str) -> Vec<&UpstreamEntry> {
+    /// 还没升级的：项目的锁仍在检查时那一版（复用单次调用内的锁缓存）。
+    pub fn live_cached(
+        &self,
+        asset: &str,
+        to_commit: &str,
+        locks: &mut LockCache,
+    ) -> Vec<&UpstreamEntry> {
         self.entries
             .iter()
             .filter(|e| e.asset == asset && e.to_commit == to_commit)
-            .filter(|e| still_behind(e))
+            .filter(|e| locks.still_behind(e))
             .collect()
     }
 
-    /// 这个项目的这一项现在能升到哪一版。
-    pub fn for_project(&self, root: &Path, asset: &str) -> Option<&UpstreamEntry> {
-        let wanted = crate::scanner::fsutil::canonical(root);
+    /// 是否仍有项目停在检查时的那一版（短路检查，避免为仅判断非空分配 Vec）。
+    pub fn has_live_cached(&self, asset: &str, to_commit: &str, locks: &mut LockCache) -> bool {
+        self.entries
+            .iter()
+            .filter(|e| e.asset == asset && e.to_commit == to_commit)
+            .any(|e| locks.still_behind(e))
+    }
+
+    /// 这个项目的这一项现在能升到哪一版（复用锁和真实路径缓存）。
+    pub fn for_project_cached(
+        &self,
+        root: &Path,
+        asset: &str,
+        locks: &mut LockCache,
+    ) -> Option<&UpstreamEntry> {
+        let wanted = locks.canonical(root);
         self.entries.iter().find(|e| {
-            e.asset == asset
-                && crate::scanner::fsutil::canonical(&e.project) == wanted
-                && still_behind(e)
+            e.asset == asset && locks.canonical(&e.project) == wanted && locks.still_behind(e)
         })
     }
-}
-
-fn still_behind(entry: &UpstreamEntry) -> bool {
-    Lock::load(&entry.project)
-        .ok()
-        .flatten()
-        .and_then(|l| {
-            l.skills
-                .get(&entry.asset)
-                .map(|s| s.hash.0 == entry.from_hash)
-        })
-        .unwrap_or(false)
 }
 
 /// 一次上游检查的结果。
@@ -146,8 +189,9 @@ fn short(commit: &str) -> String {
 }
 
 impl Kernel {
-    /// 上游检查（M1-16）。会联网拉 GitHub 来源。新出现的版本各记一条待处理。
+    /// 上游检查（M1-16、QA-10）。会联网拉 GitHub 来源并写 `upstream.toml` / 缓存，只读模式下严禁写入。
     pub fn check_upstream(&self) -> Result<UpstreamReport> {
+        self.require_write("check_upstream")?;
         let library = Library::open(&self.home)?;
         let sources = self.sources();
         let old = UpstreamState::load(&self.home).unwrap_or_default();
@@ -269,11 +313,24 @@ impl Kernel {
         })
     }
 
-    /// 检查器可更新块的数据：这个项目的这一项能升到哪一版、差异、别的项目。
-    pub(super) fn update_info(&self, root: &Path, asset: &str) -> Option<UpdateInfo> {
-        let state = UpstreamState::load(&self.home).ok()?;
-        let entry = state.for_project(root, asset)?;
-        let library = Library::open(&self.home).ok()?;
+    /// 检查器可更新块的数据（复用已加载的上游状态、资产库与锁缓存）。
+    pub(super) fn update_info_with(
+        &self,
+        root: &Path,
+        asset: &str,
+        state: &UpstreamState,
+        library: Option<&Library>,
+        locks: &mut LockCache,
+    ) -> Option<UpdateInfo> {
+        let entry = state.for_project_cached(root, asset, locks)?;
+        let owned_library;
+        let library = match library {
+            Some(lib) => lib,
+            None => {
+                owned_library = Library::open(&self.home).ok()?;
+                &owned_library
+            }
+        };
         let files = match (
             library
                 .locate(&crate::model::ContentHash(entry.from_hash.clone()))
@@ -287,12 +344,15 @@ impl Kernel {
             (Some(a), Some(b)) => diff::diff_dirs(Some(&a), &b),
             _ => Vec::new(),
         };
-        let wanted = crate::scanner::fsutil::canonical(root);
-        let others = state
-            .live(asset, &entry.to_commit)
+        let wanted = locks.canonical(root);
+        let live: Vec<&UpstreamEntry> = state
+            .live_cached(asset, &entry.to_commit, locks)
             .into_iter()
-            .filter(|e| crate::scanner::fsutil::canonical(&e.project) != wanted)
             .filter(|e| e.from_hash == entry.from_hash)
+            .collect();
+        let others = live
+            .into_iter()
+            .filter(|e| locks.canonical(&e.project) != wanted)
             .map(|e| {
                 let mode = crate::manifest::project_basics(&e.project)
                     .ok()
@@ -333,10 +393,27 @@ impl Kernel {
         lock: &mut Lock,
         assets: &[String],
     ) -> Result<Vec<String>> {
+        if assets.is_empty() {
+            return Ok(Vec::new());
+        }
         let state = UpstreamState::load(&self.home)?;
+        let drifted_assets: BTreeSet<String> = self
+            .drifts(root)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.asset)
+            .collect();
+        let mut locks = LockCache::default();
+        locks.insert(root, Some(lock.clone()));
         let mut rows = Vec::new();
         for asset in assets {
-            let Some(entry) = state.for_project(root, asset) else {
+            if drifted_assets.contains(asset) {
+                builder.note(PlanNote::warning(format!(
+                    "{asset} 存在未处理的本地修改，跳过升级以保护你的改动，请先处理本地修改"
+                )));
+                continue;
+            }
+            let Some(entry) = state.for_project_cached(root, asset, &mut locks) else {
                 builder.note(PlanNote::info(format!(
                     "{asset} 现在没有可升级的版本（已经升过，或要先做上游检查）"
                 )));
@@ -421,7 +498,7 @@ impl Kernel {
             .ok_or_else(|| Error::NotFound("要升级的项目".to_owned()))?;
         let state = UpstreamState::load(&self.home)?;
         let library = Library::open(&self.home)?;
-        let sources = self.sources();
+        let sources = self.sources_preview();
         let mut builder = PlanBuilder::new(
             String::new(),
             RecordKind::Upgrade,
@@ -429,17 +506,15 @@ impl Kernel {
         );
         let mut assets_all = BTreeSet::new();
         let mut any = false;
+        let mut locks = LockCache::default();
         for root in &roots {
+            let wanted = locks.canonical(root);
             let assets: Vec<String> = match asset {
                 Some(a) => vec![a.to_owned()],
                 None => state
                     .entries
                     .iter()
-                    .filter(|e| {
-                        crate::scanner::fsutil::canonical(&e.project)
-                            == crate::scanner::fsutil::canonical(root)
-                    })
-                    .filter(|e| still_behind(e))
+                    .filter(|e| locks.canonical(&e.project) == wanted && locks.still_behind(e))
                     .map(|e| e.asset.clone())
                     .collect(),
             };
@@ -462,6 +537,7 @@ impl Kernel {
             (true, 1) => format!("升级 {}", names.join("、")),
             (true, n) => format!("升级 {}（{n} 个项目）", names.join("、")),
         };
+        builder.defer_ingests(sources.take_deferred());
         builder.set_title(title);
         let builder = builder.command(command);
         Ok(self.issue(builder))
@@ -515,5 +591,7 @@ fn updatable_record(
             version: Some(to.to_owned()),
         }),
         finding: None,
+        irrevocable_reason: None,
+        revert_hint: None,
     }
 }

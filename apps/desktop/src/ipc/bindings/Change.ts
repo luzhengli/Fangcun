@@ -5,4 +5,8 @@ export type Change = { op: ChangeOp, path: string,
 /**
  * 这一行做什么，例如「链接到 tdd@a1b2c3」「新增键 mcpServers.github」。
  */
-detail: string, };
+detail: string, 
+/**
+ * 可选的脱敏统一差异预览（§6.1 #14，严守规则 9：已经过台账与敏感模式双重脱敏）。
+ */
+diff?: string | null, };

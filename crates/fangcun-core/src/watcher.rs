@@ -3,6 +3,7 @@
 //! 监听器只发现、只记录，不改任何受管文件。验收：Agent 改了 skill，五秒内出现漂移提示。
 //! 只在桌面应用里常驻；命令行每次运行时直接比对，不启动监听。
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -19,8 +20,17 @@ use crate::{Error, Result};
 pub enum KernelEvent {
     /// 受管副本被修改。
     DriftDetected { project: ProjectId, asset: String },
+    /// 项目的 `fangcun.toml` 或 `fangcun.lock` 被外部编辑（§6.1 #7）。
+    ManifestChanged { project: ProjectId },
     /// 活动记录有新增。界面据此刷新待处理数和活动页。
     JournalChanged,
+}
+
+/// 一条监听目标：路径与是否递归监听。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchSpec {
+    pub path: PathBuf,
+    pub recursive: bool,
 }
 
 /// 事件的接收方。外壳实现它。
@@ -46,21 +56,62 @@ const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
 impl Watcher {
     /// 开始监听。不存在的目录跳过。`on_change` 在监听器自己的线程里调。
     pub fn start(paths: Vec<PathBuf>, on_change: Arc<dyn Fn() + Send + Sync>) -> Result<Self> {
+        Self::start_with_paths(paths, Arc::new(move |_| on_change()))
+    }
+
+    /// 开始监听，并在防抖结束后把这段时间内汇总、去重后的变更路径列表交给 `on_change`，
+    /// 让内核只复核受影响的项目或正本，避免盲扫全部项目。
+    pub fn start_with_paths(
+        paths: Vec<PathBuf>,
+        on_change: Arc<dyn Fn(Vec<PathBuf>) + Send + Sync>,
+    ) -> Result<Self> {
+        let specs = paths
+            .into_iter()
+            .map(|path| WatchSpec {
+                path,
+                recursive: true,
+            })
+            .collect();
+        Self::start_with_specs(specs, on_change)
+    }
+
+    /// 按显式递归/非递归规格开始监听（用于对项目根目录非递归监听 `fangcun.toml`/`fangcun.lock`）。
+    pub fn start_with_specs(
+        specs: Vec<WatchSpec>,
+        on_change: Arc<dyn Fn(Vec<PathBuf>) + Send + Sync>,
+    ) -> Result<Self> {
         use notify::Watcher as _;
         let (tx, rx) = std::sync::mpsc::channel::<notify::Result<notify::Event>>();
         let mut inner = notify::recommended_watcher(tx)
             .map_err(|e| Error::Source(format!("文件监听启动失败：{e}")))?;
-        for path in paths.iter().filter(|p| p.exists()) {
+        let mut watched: BTreeSet<(PathBuf, bool)> = BTreeSet::new();
+        for spec in specs.into_iter().filter(|s| s.path.exists()) {
+            let mode = if spec.recursive {
+                notify::RecursiveMode::Recursive
+            } else {
+                notify::RecursiveMode::NonRecursive
+            };
+            if !watched.insert((spec.path.clone(), spec.recursive)) {
+                continue;
+            }
             inner
-                .watch(path, notify::RecursiveMode::Recursive)
-                .map_err(|e| Error::Source(format!("监听 {} 失败：{e}", path.display())))?;
+                .watch(&spec.path, mode)
+                .map_err(|e| Error::Source(format!("监听 {} 失败：{e}", spec.path.display())))?;
         }
         std::thread::Builder::new()
             .name("fangcun-watcher".to_owned())
             .spawn(move || {
-                while rx.recv().is_ok() {
-                    while rx.recv_timeout(QUIET).is_ok() {}
-                    on_change();
+                while let Ok(first) = rx.recv() {
+                    let mut changed = BTreeSet::new();
+                    if let Ok(event) = first {
+                        changed.extend(event.paths);
+                    }
+                    while let Ok(next) = rx.recv_timeout(QUIET) {
+                        if let Ok(event) = next {
+                            changed.extend(event.paths);
+                        }
+                    }
+                    on_change(changed.into_iter().collect());
                 }
             })
             .map_err(|e| Error::Source(format!("文件监听启动失败：{e}")))?;

@@ -48,10 +48,9 @@
     {
       "group": "正确性",
       "dimension": "界面交互",
-      "oracle": "前端测试 20 个",
+      "oracle": "前端 Vitest 单测 + Playwright Mode A/B E2E",
       "grade": "机判",
-      "when": "提交前、CI",
-      "trust": "覆盖很薄"
+      "when": "提交前、CI"
     },
     {
       "group": "正确性",
@@ -74,8 +73,8 @@
     },
     {
       "group": "守规矩",
-      "dimension": "组件里不写色值（规则 8 后半）",
-      "oracle": "designGuard.test.ts",
+      "dimension": "组件里不写色值与禁用 .module.css（规则 8 后半）",
+      "oracle": "designGuard.test.ts（Tailwind v4 正向白名单 + 0 .module.css）",
       "grade": "机判",
       "when": "提交前、CI"
     },

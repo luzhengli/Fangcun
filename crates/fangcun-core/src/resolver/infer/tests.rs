@@ -154,9 +154,9 @@ fn init_from_existing_writes_manifest_lock_and_registry() {
     assert_eq!(
         paths,
         [
-            f.proj.join("fangcun.toml"),
-            f.proj.join("fangcun.lock"),
-            f.home.projects_file(),
+            std::path::PathBuf::from("fangcun.toml"),
+            std::path::PathBuf::from("fangcun.lock"),
+            std::path::PathBuf::from("~/.fangcun/projects.toml"),
             std::path::PathBuf::from("钥匙串 · fangcun / github-token"),
         ]
     );
@@ -201,7 +201,7 @@ fn init_from_existing_writes_manifest_lock_and_registry() {
         .iter()
         .map(|t| t.as_str())
         .collect();
-    assert_eq!(targets, ["claude-code", "codex"]);
+    assert_eq!(targets, ["antigravity", "claude-code", "codex"]);
     let names: Vec<&str> = manifest.skills.keys().map(String::as_str).collect();
     assert_eq!(names, ["mine", "tdd"]);
     let tdd = &manifest.skills["tdd"];
@@ -281,7 +281,8 @@ fn init_from_existing_writes_manifest_lock_and_registry() {
 fn plain_init_writes_only_the_project_section() {
     let f = fixture("plain");
     let kernel = kernel(&f, Access::ReadWrite);
-    // 不是 git 仓库（.git 是空目录）：没有提交者，默认链接。
+    // 不是 git 仓库（.git 是空目录）：没有提交者；但默认目标含不跟随仓库外软链的 Antigravity（B18），
+    // 因此默认方式为 vendor（拷入仓库）。
     assert_eq!(kernel.suggest_mode(&f.proj).committers, 0);
     let plan = kernel.plan_init(&f.proj, false, None).unwrap();
     assert!(plan.notes.is_empty());
@@ -289,7 +290,7 @@ fn plain_init_writes_only_the_project_section() {
     let text = fs::read_to_string(f.proj.join("fangcun.toml")).unwrap();
     assert_eq!(
         text,
-        "[project]\ntargets = [\"claude-code\", \"codex\"]\nmode    = \"link\"\n"
+        "[project]\ntargets = [\"antigravity\", \"claude-code\", \"codex\"]\nmode    = \"vendor\"\n"
     );
 }
 
@@ -346,7 +347,7 @@ fn a_project_with_a_manifest_is_registered_when_found() {
     let plan = kernel.plan_init(&f.proj, true, None).unwrap();
     assert_eq!(plan.title, "为 proj 补上清单与锁");
     let paths: Vec<_> = plan.changes.iter().map(|c| c.path.clone()).collect();
-    assert_eq!(paths, [f.proj.join("fangcun.lock")]);
+    assert_eq!(paths, [std::path::PathBuf::from("fangcun.lock")]);
     assert!(plan.notes.iter().any(|n| n.text.contains("不再反推")));
 }
 

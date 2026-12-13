@@ -27,6 +27,8 @@ project-mcp = true
 # 项目 settings.json 设 off，两份一起消失，项目那份不会顶上来。
 # 开关的位置见下面「skill 开关」「MCP 开关」。
 per-project-disable = true
+# SKILL.md 含 disable-model-invocation: true 时仅手动 /<name> 触发，不占常驻估算。
+disable-model-invocation = true
 
 # ── Skills ──
 # 只有名称与描述常驻，全文在触发时才加载。

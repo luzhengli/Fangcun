@@ -143,7 +143,10 @@ fn file_diff(rel: &str, op: FileOp, old: &[u8], new: &[u8], executable: bool) ->
             truncated: 0,
         };
     };
-    let diff = TextDiff::from_lines(old_text, new_text);
+    // N14：对漂移/更新差异内容做脱敏，防止技能内意外含有的明文凭据经差异视图泄露。
+    let (old_safe, _) = crate::secrets::redact_text(old_text, &[]);
+    let (new_safe, _) = crate::secrets::redact_text(new_text, &[]);
+    let diff = TextDiff::from_lines(&old_safe, &new_safe);
     let mut lines = Vec::new();
     let mut added = 0u32;
     let mut removed = 0u32;
@@ -194,6 +197,52 @@ fn file_diff(rel: &str, op: FileOp, old: &[u8], new: &[u8], executable: bool) ->
         lines,
         truncated,
     }
+}
+
+/// 生成简洁的 unified diff 字符串，供脱敏后的 `Change.diff` 预览使用（§6.1 #14）。
+pub(crate) fn unified_lines(old: &str, new: &str, max_lines: usize) -> Option<String> {
+    let diff = TextDiff::from_lines(old, new);
+    let mut out = Vec::new();
+    let mut truncated = 0usize;
+    for group in diff.grouped_ops(2) {
+        let Some(first) = group.first() else {
+            continue;
+        };
+        let header = format!(
+            "@@ -{},{} +{},{} @@",
+            first.old_range().start + 1,
+            group.iter().map(|o| o.old_range().len()).sum::<usize>(),
+            first.new_range().start + 1,
+            group.iter().map(|o| o.new_range().len()).sum::<usize>(),
+        );
+        if out.len() < max_lines {
+            out.push(header);
+        }
+        for op in &group {
+            for change in diff.iter_changes(op) {
+                let prefix = match change.tag() {
+                    ChangeTag::Equal => ' ',
+                    ChangeTag::Insert => '+',
+                    ChangeTag::Delete => '-',
+                };
+                if out.len() < max_lines {
+                    out.push(format!(
+                        "{prefix}{}",
+                        change.value().trim_end_matches(['\n', '\r'])
+                    ));
+                } else {
+                    truncated += 1;
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    if truncated > 0 {
+        out.push(format!("…（另有 {truncated} 行未展开）"));
+    }
+    Some(out.join("\n"))
 }
 
 #[cfg(test)]

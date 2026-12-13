@@ -7,10 +7,11 @@ mod schema;
 
 pub use registry::AdapterRegistry;
 pub use schema::{
-    Adapter, Capabilities, ConfigList, EnvReference, FileFormat, InstallIndex, InstructionLocation,
-    LockFormat, LockRef, McpFields, McpLocation, McpSwitches, MergeMode, ObservedLocation, Pick,
-    Precedence, Requirement, RulesLocation, SessionFormat, SessionSource, SkillLocation,
-    SkillSwitches, SupportLevel, SwitchShape, ToolInfo, Walk,
+    Adapter, Capabilities, ConfigList, EnvReference, FileFormat, IncludeSyntax, InstallIndex,
+    InstructionLocation, LockFormat, LockRef, McpFields, McpLocation, McpSwitches, MergeMode,
+    ObservedLocation, Pick, PluginStateIndex, Precedence, Requirement, RuleTriggerMode,
+    RulesLocation, SessionFormat, SessionSource, SkillLocation, SkillSwitches, SupportLevel,
+    SwitchShape, ToolInfo, Walk,
 };
 
 use std::path::{Path, PathBuf};

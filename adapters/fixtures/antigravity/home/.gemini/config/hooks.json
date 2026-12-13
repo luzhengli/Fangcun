@@ -1,0 +1,14 @@
+{
+  "pre-commit-lint": {
+    "enabled": true,
+    "PreToolUse": [
+      { "matcher": "write_file", "hooks": [{ "command": "npm run lint" }] }
+    ]
+  },
+  "disabled-hook": {
+    "enabled": false,
+    "Stop": [
+      { "hooks": [{ "command": "echo bye" }] }
+    ]
+  }
+}

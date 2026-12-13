@@ -92,51 +92,147 @@ pub struct Redacted {
 /// 一个密钥的明文和名称：存快照时把明文换成 [`crate::secrets::marker`]。
 pub type Redaction = (String, crate::secrets::SecretValue);
 
-/// 把明文换成占位。返回换掉的密钥名称。短于 8 个字符的值不换，免得误伤普通文本。
-fn redact(bytes: &[u8], redactions: &[Redaction]) -> (Vec<u8>, Vec<String>) {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return (bytes.to_vec(), Vec::new());
+/// 快照里带编码信息的占位：还原时按原文件格式转义，避免密钥含引号/反斜杠时破坏 JSON 或 TOML（B07）。
+fn marker_json(name: &str) -> String {
+    format!("«fangcun-secret-json:{name}»")
+}
+
+fn marker_toml(name: &str) -> String {
+    format!("«fangcun-secret-toml:{name}»")
+}
+
+fn json_escape_inner(plain: &str) -> String {
+    serde_json::to_string(plain)
+        .map(|s| s.trim_matches('"').to_owned())
+        .unwrap_or_else(|_| plain.to_owned())
+}
+
+fn toml_escape_inner(plain: &str) -> String {
+    let v = toml_edit::Value::from(plain).to_string();
+    v.trim().trim_matches('"').to_owned()
+}
+
+/// 把明文换成编码感知占位（支持任意长度密钥），并核验配置文件中不残留未托管明文（B07）。
+fn redact(path: &Path, bytes: &[u8], redactions: &[Redaction]) -> Result<(Vec<u8>, Vec<String>)> {
+    let Ok(raw_text) = std::str::from_utf8(bytes) else {
+        return Ok((bytes.to_vec(), Vec::new()));
     };
-    let mut text = text.to_owned();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    let is_json = matches!(ext.as_deref(), Some("json" | "jsonc"));
+    let is_toml = matches!(ext.as_deref(), Some("toml"));
+
+    let mut sorted: Vec<&Redaction> = redactions.iter().collect();
+    sorted.sort_by_key(|(_, v)| std::cmp::Reverse(v.expose().len()));
+
+    let mut text = raw_text.to_owned();
     let mut names = Vec::new();
-    for (name, value) in redactions {
+    for (name, value) in sorted {
         let plain = value.expose();
-        if plain.len() < 8 {
+        if plain.is_empty() {
             continue;
         }
-        let escaped = serde_json::to_string(plain).unwrap_or_default();
-        let escaped = escaped.trim_matches('"');
         let mut hit = false;
-        for form in [plain, escaped] {
-            if text.contains(form) {
-                text = text.replace(form, &crate::secrets::marker(name));
+        if is_json {
+            let escaped = json_escape_inner(plain);
+            let m = marker_json(name);
+            let quoted = format!("\"{escaped}\"");
+            let quoted_m = format!("\"{m}\"");
+            if text.contains(&quoted) {
+                text = text.replace(&quoted, &quoted_m);
                 hit = true;
+            }
+            if plain.len() >= 4 {
+                for form in [escaped.as_str(), plain] {
+                    if !form.is_empty() && text.contains(form) {
+                        text = text.replace(form, &m);
+                        hit = true;
+                    }
+                }
+            }
+        } else if is_toml {
+            let escaped = toml_escape_inner(plain);
+            let m = marker_toml(name);
+            let quoted_double = format!("\"{escaped}\"");
+            let quoted_single = format!("'{plain}'");
+            if text.contains(&quoted_double) {
+                text = text.replace(&quoted_double, &format!("\"{m}\""));
+                hit = true;
+            }
+            if text.contains(&quoted_single) {
+                text = text.replace(&quoted_single, &format!("'{m}'"));
+                hit = true;
+            }
+            if plain.len() >= 4 {
+                for form in [escaped.as_str(), plain] {
+                    if !form.is_empty() && text.contains(form) {
+                        text = text.replace(form, &m);
+                        hit = true;
+                    }
+                }
+            }
+        } else {
+            let m = crate::secrets::marker(name);
+            if plain.len() >= 4 && text.contains(plain) {
+                text = text.replace(plain, &m);
+                hit = true;
+            } else if plain.len() < 4 {
+                for q in ['"', '\''] {
+                    let quoted = format!("{q}{plain}{q}");
+                    if text.contains(&quoted) {
+                        text = text.replace(&quoted, &format!("{q}{m}{q}"));
+                        hit = true;
+                    }
+                }
             }
         }
         if hit && !names.contains(name) {
             names.push(name.clone());
         }
     }
-    (text.into_bytes(), names)
+
+    // B07：结构化核验快照内容，禁止任何未托管的明文密钥落盘进入快照对象。
+    let uncovered = crate::secrets::find_unredacted_config_secrets(&text, path, &[])?;
+    if !uncovered.is_empty() {
+        return Err(Error::Blocked(format!(
+            "配置文件 {} 中存在未托管的明文密钥（{}），为防止明文进入快照已阻止操作；请先在收件箱迁移明文密钥后再重试",
+            path.display(),
+            uncovered.join("、")
+        )));
+    }
+
+    Ok((text.into_bytes(), names))
 }
 
-/// 快照里一个文件写入前的内容。换过明文的从钥匙串取回；钥匙串里没有时报错。
+/// 快照里一个文件写入前的内容。换过明文的从钥匙串取回并校验还原后的 SHA-256 哈希（B07）。
 pub fn content(
     home: &FangcunHome,
     entry: &Entry,
     secrets: &dyn crate::secrets::SecretStore,
 ) -> Result<Vec<u8>> {
+    content_with_secrets(home, entry, secrets).map(|(bytes, _)| bytes)
+}
+
+/// 读取快照内容的同时返回从钥匙串取出的所有明文，供回滚计划登记强制脱敏（B06/B07）。
+pub fn content_with_secrets(
+    home: &FangcunHome,
+    entry: &Entry,
+    secrets: &dyn crate::secrets::SecretStore,
+) -> Result<(Vec<u8>, Vec<Redaction>)> {
     let Saved::File { hash, .. } = &entry.state else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let Some(redacted) = &entry.redacted else {
-        return object(home, hash);
+        return Ok((object(home, hash)?, Vec::new()));
     };
     let bytes = object(home, &redacted.object)?;
     let mut text = String::from_utf8(bytes).map_err(|_| Error::Parse {
         origin: entry.path.display().to_string(),
         message: "快照不是文本".to_owned(),
     })?;
+    let mut used = Vec::new();
     for name in &redacted.secrets {
         let value = secrets.get(name)?.ok_or_else(|| {
             Error::Blocked(format!(
@@ -144,9 +240,41 @@ pub fn content(
                 entry.path.display()
             ))
         })?;
-        text = text.replace(&crate::secrets::marker(name), value.expose());
+        let plain = value.expose();
+        let json_m = marker_json(name);
+        if text.contains(&json_m) {
+            text = text.replace(&json_m, &json_escape_inner(plain));
+        }
+        let toml_m = marker_toml(name);
+        if text.contains(&toml_m) {
+            text = text.replace(&toml_m, &toml_escape_inner(plain));
+        }
+        let legacy_m = crate::secrets::marker(name);
+        if text.contains(&legacy_m) {
+            let ext = entry
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase());
+            let replacement = if matches!(ext.as_deref(), Some("json" | "jsonc")) {
+                json_escape_inner(plain)
+            } else if matches!(ext.as_deref(), Some("toml")) {
+                toml_escape_inner(plain)
+            } else {
+                plain.to_owned()
+            };
+            text = text.replace(&legacy_m, &replacement);
+        }
+        used.push((name.clone(), value));
     }
-    Ok(text.into_bytes())
+    let restored = text.into_bytes();
+    if sha256_hex(&restored) != *hash {
+        return Err(Error::Blocked(format!(
+            "钥匙串中的密钥值已变更，{} 还原内容与原快照校验和不符，已阻止回滚",
+            entry.path.display()
+        )));
+    }
+    Ok((restored, used))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,36 +294,52 @@ pub fn capture(
     paths: &[&Path],
     redactions: &[Redaction],
 ) -> Result<SnapshotId> {
+    let entries: Vec<(&Path, bool)> = paths.iter().map(|p| (*p, false)).collect();
+    capture_entries(home, scope, title, &entries, redactions)
+}
+
+/// 留一个快照，支持 `implied = true` 路径（父级曾为软链/文件，写入前必然为 `Absent`，B15）。
+pub fn capture_entries(
+    home: &FangcunHome,
+    scope: &SnapshotScope,
+    title: &str,
+    paths: &[(&Path, bool)],
+    redactions: &[Redaction],
+) -> Result<SnapshotId> {
     let scope = &scope.normalized();
     let objects = home.snapshots_dir().join("objects");
     let mut entries = Vec::new();
-    for path in paths {
+    for (path, implied) in paths {
         let mut redacted = None;
-        let state = match State::read(path)? {
-            State::Absent => Saved::Absent,
-            State::Dir => Saved::Dir,
-            State::Symlink(target) => Saved::Symlink { target },
-            State::File(_) => {
-                let bytes = fs::read(path).map_err(io(path))?;
-                let hash = sha256_hex(&bytes);
-                let (stored, names) = redact(&bytes, redactions);
-                let name = if names.is_empty() {
-                    hash.clone()
-                } else {
-                    let name = sha256_hex(&stored);
-                    redacted = Some(Redacted {
-                        object: name.clone(),
-                        secrets: names,
-                    });
-                    name
-                };
-                let object = objects.join(&name);
-                if !object.exists() {
-                    write_new(&objects, &object, &stored)?;
-                }
-                Saved::File {
-                    hash,
-                    mode: file_mode(path),
+        let state = if *implied {
+            Saved::Absent
+        } else {
+            match State::read(path)? {
+                State::Absent => Saved::Absent,
+                State::Dir => Saved::Dir,
+                State::Symlink(target) => Saved::Symlink { target },
+                State::File(_) => {
+                    let bytes = fs::read(path).map_err(io(path))?;
+                    let hash = sha256_hex(&bytes);
+                    let (stored, names) = redact(path, &bytes, redactions)?;
+                    let name = if names.is_empty() {
+                        hash.clone()
+                    } else {
+                        let name = sha256_hex(&stored);
+                        redacted = Some(Redacted {
+                            object: name.clone(),
+                            secrets: names,
+                        });
+                        name
+                    };
+                    let object = objects.join(&name);
+                    if !object.exists() {
+                        write_new(&objects, &object, &stored)?;
+                    }
+                    Saved::File {
+                        hash,
+                        mode: file_mode(path),
+                    }
                 }
             }
         };
@@ -355,17 +499,13 @@ pub fn object(home: &FangcunHome, hash: &str) -> Result<Vec<u8>> {
     fs::read(&path).map_err(io(&path))
 }
 
-/// 把一个路径还原成快照里的样子。只在应用到一半失败时用：这时路径上要是一个目录，
-/// 就是这次计划刚建的（里面的文件是推出来的路径，没有单独的快照），整个删掉。
+/// 把一个路径还原成快照里的样子（仅在应用到一半失败时调用；按反序先删子文件再删空目录，不盲删目录树）。
 pub fn restore(
     home: &FangcunHome,
     entry: &Entry,
     secrets: &dyn crate::secrets::SecretStore,
 ) -> Result<()> {
     let path = &entry.path;
-    if !matches!(entry.state, Saved::Dir) && State::read(path)? == State::Dir {
-        fs::remove_dir_all(path).map_err(io(path))?;
-    }
     match &entry.state {
         Saved::Absent => remove(path),
         Saved::Dir => {

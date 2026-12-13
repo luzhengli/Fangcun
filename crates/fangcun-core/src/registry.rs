@@ -27,25 +27,43 @@ pub struct RegisteredProject {
     pub registered: Timestamp,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct IgnoredProject {
+    /// 取消接入的项目根目录绝对路径：防止 `register_found` 扫描后自动加回。
+    pub path: PathBuf,
+    pub ignored: Timestamp,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct File {
     #[serde(default)]
     project: Vec<RegisteredProject>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ignored: Vec<IgnoredProject>,
+}
+
+fn load_file(home: &FangcunHome) -> Result<File> {
+    let file = home.projects_file();
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
+        Err(source) => return Err(Error::Io { path: file, source }),
+    };
+    toml::from_str(&text).map_err(|e| Error::Parse {
+        origin: file.display().to_string(),
+        message: e.to_string(),
+    })
 }
 
 /// 文件不存在时是空的。
 pub fn load(home: &FangcunHome) -> Result<Vec<RegisteredProject>> {
-    let file = home.projects_file();
-    let text = match fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => return Err(Error::Io { path: file, source }),
-    };
-    let parsed: File = toml::from_str(&text).map_err(|e| Error::Parse {
-        origin: file.display().to_string(),
-        message: e.to_string(),
-    })?;
-    Ok(parsed.project)
+    Ok(load_file(home)?.project)
+}
+
+/// 已忽略（取消接入）的项目列表。
+pub fn load_ignored(home: &FangcunHome) -> Result<Vec<IgnoredProject>> {
+    Ok(load_file(home)?.ignored)
 }
 
 /// 按真实路径比较：同一个项目经软链的不同写法算同一个。
@@ -54,31 +72,65 @@ pub fn contains(projects: &[RegisteredProject], root: &Path) -> bool {
     projects.iter().any(|p| canonical(&p.path) == wanted)
 }
 
-/// 加上这些项目之后登记表的全文。已经登记过的不重复加。按路径排序，同样的登记表总是同样的字节。
+/// 是否在忽略列表里（取消接入过的项目不再自动扫回）。
+pub fn is_ignored(ignored: &[IgnoredProject], root: &Path) -> bool {
+    let wanted = canonical(root);
+    ignored.iter().any(|p| canonical(&p.path) == wanted)
+}
+
+/// 加上这些项目之后登记表的全文。已经登记过的不重复加；显式重新登记时会从忽略列表移除。
+/// 按路径排序，同样的登记表总是同样的字节。
 pub fn with_registered(home: &FangcunHome, roots: &[PathBuf], at: &Timestamp) -> Result<String> {
-    let mut projects = load(home)?;
+    let mut file = load_file(home)?;
     for root in roots {
-        if !contains(&projects, root) {
-            projects.push(RegisteredProject {
+        let wanted = canonical(root);
+        file.ignored.retain(|p| canonical(&p.path) != wanted);
+        if !contains(&file.project, root) {
+            file.project.push(RegisteredProject {
                 path: root.clone(),
                 registered: at.clone(),
             });
         }
     }
-    projects.sort_by(|a, b| a.path.cmp(&b.path));
-    toml::to_string(&File { project: projects }).map_err(|e| Error::Parse {
+    file.project.sort_by(|a, b| a.path.cmp(&b.path));
+    file.ignored.sort_by(|a, b| a.path.cmp(&b.path));
+    toml::to_string(&file).map_err(|e| Error::Parse {
         origin: "登记表".to_owned(),
         message: e.to_string(),
     })
 }
 
-/// 自动登记带清单的仓库（F3）：直接写登记表，不出计划。没有要加的就不写。
+/// 取消接入一个项目：从 `[[project]]` 移除并记入 `[[ignored]]`，防止后续扫描自动登记回来。
+pub fn with_unregistered(home: &FangcunHome, root: &Path, at: &Timestamp) -> Result<String> {
+    let mut file = load_file(home)?;
+    let wanted = canonical(root);
+    file.project.retain(|p| canonical(&p.path) != wanted);
+    if !is_ignored(&file.ignored, root) {
+        file.ignored.push(IgnoredProject {
+            path: root.to_path_buf(),
+            ignored: at.clone(),
+        });
+    }
+    file.project.sort_by(|a, b| a.path.cmp(&b.path));
+    file.ignored.sort_by(|a, b| a.path.cmp(&b.path));
+    toml::to_string(&file).map_err(|e| Error::Parse {
+        origin: "登记表".to_owned(),
+        message: e.to_string(),
+    })
+}
+
+/// 自动登记带清单的仓库（F3）：直接写登记表，不出计划。已登记或已取消接入（忽略列表）的不加。
 pub fn register_found(home: &FangcunHome, roots: &[PathBuf]) -> Result<()> {
-    let projects = load(home)?;
-    if roots.iter().all(|root| contains(&projects, root)) {
+    let file = load_file(home)?;
+    let to_add: Vec<PathBuf> = roots
+        .iter()
+        .filter(|root| !contains(&file.project, root) && !is_ignored(&file.ignored, root))
+        .cloned()
+        .collect();
+    if to_add.is_empty() {
         return Ok(());
     }
-    let text = with_registered(home, roots, &Timestamp::now())?;
+    let text = with_registered(home, &to_add, &Timestamp::now())?;
     let path = home.projects_file();
     fs::create_dir_all(home.root()).map_err(|source| Error::Io {
         path: home.root().to_path_buf(),

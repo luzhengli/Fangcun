@@ -6,10 +6,13 @@
 //! 记的是体检。目录要等第一条记录才创建；写不进去时（例如没有权限），记录退回到本次运行的内存里，
 //! 不让体检因此失败。
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -140,6 +143,12 @@ pub struct Record {
     /// 体检报告一键动作留下的记录：处理的是哪条发现（M1-28）。没回滚就算已处理。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finding: Option<String>,
+    /// 不可通过快照自动撤销的原因（如推送回本地源仓库）；非空时时光机隐藏自动回滚按钮（QA-03）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub irrevocable_reason: Option<String>,
+    /// 不可自动撤销时的手动恢复命令指引，例如 `git -C '...' revert abc1234`（QA-03）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revert_hint: Option<String>,
 }
 
 /// 待处理记录指向的资产。
@@ -254,12 +263,145 @@ impl RecordFilter {
     }
 }
 
+fn kind_bit(kind: RecordKind) -> u16 {
+    match kind {
+        RecordKind::Sync => 1 << 0,
+        RecordKind::Drift => 1 << 1,
+        RecordKind::Upgrade => 1 << 2,
+        RecordKind::Updatable => 1 << 3,
+        RecordKind::Adopt => 1 << 4,
+        RecordKind::Rollback => 1 << 5,
+        RecordKind::Checkup => 1 << 6,
+        RecordKind::Verify => 1 << 7,
+        RecordKind::Secret => 1 << 8,
+    }
+}
+
+/// 把文本切分成资产名称记号，与 `kernel::item_state::recent_named` 完全同口径。
+pub(crate) fn for_each_asset_token(text: &str, mut visit: impl FnMut(&str)) {
+    for part in text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '@')) {
+        if let Some(token) = part.split('@').next()
+            && !token.is_empty()
+        {
+            visit(token);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    mtime_secs: i64,
+    mtime_nanos: u32,
+    len: u64,
+}
+
+fn stat_file(path: &PathBuf) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let (mtime_secs, mtime_nanos) = match modified.duration_since(UNIX_EPOCH) {
+        Ok(d) => (
+            i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+            d.subsec_nanos(),
+        ),
+        Err(e) => {
+            let d = e.duration();
+            (
+                -i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                d.subsec_nanos(),
+            )
+        }
+    };
+    Some(FileStamp {
+        mtime_secs,
+        mtime_nanos,
+        len: meta.len(),
+    })
+}
+
+/// 缓存好的只读活动快照：已按时间倒序排列、已结算回滚状态，并附类型位图与资产倒排索引。
+#[derive(Debug)]
+pub(crate) struct JournalSnapshot {
+    pub records: Vec<Record>,
+    has_kind_mask: u16,
+    token_index: HashMap<String, Vec<usize>>,
+}
+
+impl JournalSnapshot {
+    fn build(persisted: &[Record], memory: &[Record]) -> Self {
+        let mut records = Vec::with_capacity(persisted.len() + memory.len());
+        records.extend(persisted.iter().cloned());
+        records.extend(memory.iter().cloned());
+        // 时间只精确到秒：同一秒里的按写入的先后，后写的在前。
+        records.reverse();
+        records.sort_by(|a, b| b.at.cmp(&a.at));
+        mark_rolled_back(&mut records);
+
+        let mut has_kind_mask = 0u16;
+        let mut token_index: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, record) in records.iter().enumerate() {
+            has_kind_mask |= kind_bit(record.kind);
+            let mut add = |token: &str| {
+                if let Some(list) = token_index.get_mut(token) {
+                    if list.last().copied() != Some(idx) {
+                        list.push(idx);
+                    }
+                } else {
+                    token_index.insert(token.to_owned(), vec![idx]);
+                }
+            };
+            for file in &record.files {
+                for_each_asset_token(&file.path, &mut add);
+                if let Some(note) = &file.note {
+                    for_each_asset_token(note, &mut add);
+                }
+            }
+            for_each_asset_token(&record.title, &mut add);
+        }
+        Self {
+            records,
+            has_kind_mask,
+            token_index,
+        }
+    }
+
+    pub fn has_kind(&self, kind: RecordKind) -> bool {
+        (self.has_kind_mask & kind_bit(kind)) != 0
+    }
+
+    /// 提到任意一个 `wanted` 名称的记录下标（倒序、去重）。
+    pub fn matching_indices(&self, wanted: &[String]) -> Vec<usize> {
+        let mut out = Vec::new();
+        for name in wanted {
+            if let Some(list) = self.token_index.get(name.as_str()) {
+                out.extend_from_slice(list);
+            }
+        }
+        if out.len() > 1 {
+            out.sort_unstable();
+            out.dedup();
+        }
+        out
+    }
+}
+
+#[derive(Debug)]
+struct CachedJournal {
+    file_stamp: Option<FileStamp>,
+    memory_version: u64,
+    persisted_raw: Vec<Record>,
+    snapshot: Arc<JournalSnapshot>,
+}
+
 #[derive(Debug)]
 pub struct Journal {
     dir: PathBuf,
     file: PathBuf,
     /// 没写进磁盘的记录。
     memory: Mutex<Vec<Record>>,
+    memory_version: AtomicU64,
+    /// 按 `(mtime_ns, len)` 校验的内存解析缓存；外部进程（如 CLI）追加时自动失效。
+    cache: RwLock<Option<CachedJournal>>,
+    write_lock: Mutex<()>,
 }
 
 impl Journal {
@@ -270,35 +412,82 @@ impl Journal {
             file: dir.join(RECORDS_FILE),
             dir,
             memory: Mutex::new(Vec::new()),
+            memory_version: AtomicU64::new(0),
+            cache: RwLock::new(None),
+            write_lock: Mutex::new(()),
         }
+    }
+
+    /// 获取带倒排索引的只读快照；磁盘文件未变且内存记录未增时零 IO、零 JSON 解析。
+    pub(crate) fn read_snapshot(&self) -> Result<Arc<JournalSnapshot>> {
+        let file_stamp = stat_file(&self.file);
+        let mem_ver = self.memory_version.load(Ordering::Acquire);
+        {
+            let guard = self
+                .cache
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = guard.as_ref()
+                && cached.file_stamp == file_stamp
+                && cached.memory_version == mem_ver
+            {
+                return Ok(Arc::clone(&cached.snapshot));
+            }
+        }
+
+        let mut guard = self
+            .cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file_stamp = stat_file(&self.file);
+        let mem_ver = self.memory_version.load(Ordering::Acquire);
+        if let Some(cached) = guard.as_ref()
+            && cached.file_stamp == file_stamp
+            && cached.memory_version == mem_ver
+        {
+            return Ok(Arc::clone(&cached.snapshot));
+        }
+
+        let persisted_raw = match guard.as_ref() {
+            Some(cached) if cached.file_stamp == file_stamp => cached.persisted_raw.clone(),
+            _ => self.persisted()?,
+        };
+        let memory = self.memory.lock().map(|m| m.clone()).unwrap_or_default();
+        let snapshot = Arc::new(JournalSnapshot::build(&persisted_raw, &memory));
+        *guard = Some(CachedJournal {
+            file_stamp,
+            memory_version: mem_ver,
+            persisted_raw,
+            snapshot: Arc::clone(&snapshot),
+        });
+        Ok(snapshot)
     }
 
     /// 新的在前。被回滚过的写入状态是「已回滚」：记录只追加，状态从后来的回滚记录算出来。
     pub fn read(&self, filter: &RecordFilter) -> Result<Vec<Record>> {
-        let mut records = self.persisted()?;
-        if let Ok(memory) = self.memory.lock() {
-            records.extend(memory.iter().cloned());
+        let snapshot = self.read_snapshot()?;
+        if filter.kind.is_none() && filter.project.is_none() {
+            return Ok(snapshot.records.clone());
         }
-        // 时间只精确到秒：同一秒里的按写入的先后，后写的在前。
-        records.reverse();
-        records.sort_by(|a, b| b.at.cmp(&a.at));
-        mark_rolled_back(&mut records);
-        records.retain(|r| filter.matches(r));
-        Ok(records)
+        Ok(snapshot
+            .records
+            .iter()
+            .filter(|r| filter.matches(r))
+            .cloned()
+            .collect())
     }
 
     /// 按编号找一条，状态已经算好。
     pub fn find(&self, id: &str) -> Result<Option<Record>> {
-        Ok(self
-            .read(&RecordFilter::default())?
-            .into_iter()
-            .find(|r| r.id == id))
+        let snapshot = self.read_snapshot()?;
+        Ok(snapshot.records.iter().find(|r| r.id == id).cloned())
     }
 
     /// 待处理总数。侧栏「活动」旁的数字和菜单栏角标用它，不受筛选影响。
     pub fn pending_count(&self) -> Result<u32> {
-        let pending = self
-            .read(&RecordFilter::default())?
+        let snapshot = self.read_snapshot()?;
+        let pending = snapshot
+            .records
             .iter()
             .filter(|r| r.status == RecordStatus::Pending)
             .count();
@@ -321,30 +510,34 @@ impl Journal {
     pub fn remember(&self, record: Record) {
         if let Ok(mut memory) = self.memory.lock() {
             memory.push(record);
+            self.memory_version.fetch_add(1, Ordering::Release);
         }
     }
 
     /// 一共有几条，包括以前运行留下的。新记录的编号用它保证唯一。
     pub fn count(&self) -> usize {
-        self.all().len()
+        self.read_snapshot()
+            .map(|s| s.records.len())
+            .unwrap_or_else(|_| self.memory.lock().map(|m| m.len()).unwrap_or(0))
     }
 
     /// 有没有任何一条某类记录，包括以前运行留下的。
     pub fn has_kind(&self, kind: RecordKind) -> bool {
-        self.all().iter().any(|r| r.kind == kind)
+        self.read_snapshot()
+            .map(|s| s.has_kind(kind))
+            .unwrap_or_else(|_| {
+                self.memory
+                    .lock()
+                    .is_ok_and(|m| m.iter().any(|r| r.kind == kind))
+            })
     }
 
-    /// 磁盘上的加内存里的。磁盘上的读不出来时只算内存里的。
-    fn all(&self) -> Vec<Record> {
-        let mut records = self.persisted().unwrap_or_default();
-        if let Ok(memory) = self.memory.lock() {
-            records.extend(memory.iter().cloned());
-        }
-        records
-    }
-
-    /// 追加一行到 `journal/records.jsonl`，目录不在就建。
+    /// 追加一行到 `journal/records.jsonl`，目录不在就建，并增量更新内存缓存。
     pub fn append(&self, record: &Record) -> Result<()> {
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let io = |path: &PathBuf| {
             let path = path.clone();
             move |source| Error::Io { path, source }
@@ -355,12 +548,36 @@ impl Journal {
             message: e.to_string(),
         })?;
         line.push('\n');
+        let written = line.len() as u64;
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.file)
             .map_err(io(&self.file))?;
-        file.write_all(line.as_bytes()).map_err(io(&self.file))
+        file.write_all(line.as_bytes()).map_err(io(&self.file))?;
+        drop(file);
+
+        // 若内存缓存此前和磁盘一致且没有别的进程并发插写，增量追加避免下次全量解析 JSONL。
+        let new_stamp = stat_file(&self.file);
+        let mut guard = self
+            .cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = guard.as_mut() {
+            let old_len = cached.file_stamp.map_or(0, |s| s.len);
+            let new_len = new_stamp.map_or(0, |s| s.len);
+            if new_len == old_len.saturating_add(written) {
+                cached.persisted_raw.push(record.clone());
+                let mem_ver = self.memory_version.load(Ordering::Acquire);
+                let memory = self.memory.lock().map(|m| m.clone()).unwrap_or_default();
+                cached.file_stamp = new_stamp;
+                cached.memory_version = mem_ver;
+                cached.snapshot = Arc::new(JournalSnapshot::build(&cached.persisted_raw, &memory));
+            } else {
+                *guard = None;
+            }
+        }
+        Ok(())
     }
 
     fn persisted(&self) -> Result<Vec<Record>> {
@@ -409,6 +626,8 @@ mod tests {
             output: None,
             subject: None,
             finding: None,
+            irrevocable_reason: None,
+            revert_hint: None,
         }
     }
 
@@ -541,5 +760,33 @@ mod tests {
         };
         assert!(filter.matches(&record("x", "t", RecordKind::Updatable)));
         assert!(!filter.matches(&record("y", "t", RecordKind::Sync)));
+    }
+
+    #[test]
+    fn external_process_append_invalidates_cached_journal() {
+        let root = std::env::temp_dir().join(format!("fangcun-journal-ext-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = FangcunHome::at(&root);
+        let j1 = Journal::open(&home);
+        j1.record(record("a", "2026-11-14T01:00:00Z", RecordKind::Checkup))
+            .unwrap();
+        assert_eq!(j1.count(), 1);
+        assert!(j1.has_kind(RecordKind::Checkup));
+        assert!(!j1.has_kind(RecordKind::Sync));
+
+        // 模拟 CLI 独立进程直接追加同一文件，j1 必须通过 stat 立即感知到新记录。
+        let j2 = Journal::open(&home);
+        j2.record(record("b", "2026-11-14T02:00:00Z", RecordKind::Sync))
+            .unwrap();
+        assert_eq!(j1.count(), 2);
+        assert!(j1.has_kind(RecordKind::Sync));
+        let ids: Vec<String> = j1
+            .read(&RecordFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, ["b", "a"]);
+        let _ = fs::remove_dir_all(&root);
     }
 }

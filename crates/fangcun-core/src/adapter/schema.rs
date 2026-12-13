@@ -40,8 +40,9 @@ pub struct Adapter {
     /// 「其他加载项」：插件、Hook、斜杠命令、子代理。只看不管。
     #[serde(default)]
     pub observed: Vec<ObservedLocation>,
-    /// 会话记录，用来统计触发次数和发现项目。
-    pub sessions: Option<SessionSource>,
+    /// 会话记录，用来统计触发次数和发现项目。支持 `[sessions]` 单对象或 `[[sessions]]` 多目录。
+    #[serde(default, deserialize_with = "deserialize_sessions")]
+    pub sessions: Vec<SessionSource>,
     /// 路径里的变量：`$名称/…` 先取同名环境变量，没有就用这里的默认值。例如 `CODEX_HOME`。
     #[serde(default)]
     pub path_vars: std::collections::BTreeMap<String, String>,
@@ -53,6 +54,13 @@ pub struct Adapter {
     /// `disabledMcpServers`。没有这种列表、但服务表里有停用字段的工具（Codex），按项目停用写那个字段。
     #[serde(default)]
     pub mcp_switches: Vec<McpSwitches>,
+}
+
+impl Adapter {
+    /// 工具是否声明了 `follows-symlinks = false`（不支持或未放行仓外软链，同步应默认 `vendor` 模式，B18）。
+    pub fn disallows_symlinks(&self) -> bool {
+        self.capabilities.as_ref().and_then(|c| c.follows_symlinks) == Some(false)
+    }
 }
 
 /// 一份配置里的 skill 开关。多项匹配时后面的赢。
@@ -84,6 +92,8 @@ pub enum SwitchShape {
     #[default]
     List,
     Map,
+    /// 字符串数组，例如 Antigravity `.agents/skills.json` 的 `exclude`。
+    StringList,
 }
 
 /// 一份配置里按名字停用 MCP 服务的字符串数组。键路径里的 `{project}` 换成项目根目录。
@@ -151,6 +161,8 @@ pub struct Capabilities {
     pub project_mcp: Option<bool>,
     /// 是否支持按项目停用。
     pub per_project_disable: Option<bool>,
+    /// 是否遵循 `SKILL.md` 的 `disable-model-invocation: true`（仅手动触发、常驻为 0）。
+    pub disable_model_invocation: Option<bool>,
 }
 
 /// 项目层的位置从哪些目录找。
@@ -177,6 +189,9 @@ pub struct SkillLocation {
     pub lock: Option<LockRef>,
     /// 目录里的 skill 一律算这个来源，例如工具自带的系统 skill 写 `builtin:codex`。锁里查得到时以锁为准。
     pub source: Option<String>,
+    /// 只读发现目录（例如工具内置目录或向后兼容旧目录 `.agent/skills`）：不纳入写入范围，同步不往里写。
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -204,6 +219,28 @@ pub enum Pick {
     First,
 }
 
+/// 指令与规则文件里引用其他文件的语法。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IncludeSyntax {
+    /// 裸 `@路径`（Claude Code）。
+    #[default]
+    BareAt,
+    /// Markdown `@[label](path)`（Antigravity）；裸 `@路径` 不内联。
+    MarkdownAtLink,
+}
+
+/// 规则目录里 frontmatter 触发模式的解析方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuleTriggerMode {
+    /// 默认（Claude Code / Cursor）：有 `paths` frontmatter 算按需，否则常驻。
+    #[default]
+    Paths,
+    /// Antigravity 规则四态：`always_on` | `model_decision` | `glob` | `manual`；缺或非法则静默不加载。
+    Antigravity,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct InstructionLocation {
@@ -222,11 +259,16 @@ pub struct InstructionLocation {
     pub personal: Vec<String>,
     /// 合并后的上限，超出的部分工具不加载。
     pub max_bytes: Option<u64>,
+    /// 单个文件的上限（展开引用后），超出的部分按行截断，例如 Antigravity 的 24,000 B。
+    pub max_file_bytes: Option<u64>,
     /// 追加到 `names` 后面的文件名，从另一份配置里读。
     pub extra_names: Option<ConfigList>,
-    /// 文件里的 `@路径` 会把那个文件一起带进来，最多跟几层。0 表示不展开。
+    /// 文件里的引用语法把目标文件一起带进来，最多跟几层。0 表示不展开。
     #[serde(default)]
     pub import_depth: u32,
+    /// 引用展开语法：默认裸 `@路径`，Antigravity 是 `@[label](path)`。
+    #[serde(default)]
+    pub include_syntax: IncludeSyntax,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -237,6 +279,22 @@ pub struct RulesLocation {
     /// 规则文件的扩展名，默认 `md`。Cursor 是 `mdc`。
     #[serde(default = "default_rule_extension")]
     pub extension: String,
+    /// 项目层规则从哪些目录找。默认只看项目根。
+    #[serde(default)]
+    pub walk: Walk,
+    /// 最大递归层数。`Some(1)` 表示严格平铺 1 层，忽略子目录（Antigravity）。
+    pub max_depth: Option<u32>,
+    /// frontmatter 触发模式。
+    #[serde(default)]
+    pub trigger_mode: RuleTriggerMode,
+    /// 单文件字节上限（展开引用后）。
+    pub max_file_bytes: Option<u64>,
+    /// 引用展开语法。
+    #[serde(default)]
+    pub include_syntax: IncludeSyntax,
+    /// 引用展开深度。
+    #[serde(default)]
+    pub import_depth: u32,
 }
 
 fn default_rule_extension() -> String {
@@ -281,12 +339,23 @@ pub struct McpFields {
     pub args: String,
     pub env: String,
     pub url: String,
-    /// 停用开关的字段名，值为 `false` 时不加载。没有这个开关的工具不写。
+    /// `url` 的兼容别名，例如 Antigravity 首选 `serverUrl`、兼容 `url`。
+    #[serde(default)]
+    pub url_aliases: Vec<String>,
+    /// 正向停用开关的字段名，值为 `false` 时不加载（例如 Codex 的 `enabled`）。
     pub enabled: Option<String>,
+    /// 反向停用开关的字段名，值为 `true` 时不加载（例如 Antigravity 的 `disabled`）。
+    pub disabled: Option<String>,
     /// 提交进仓库的配置怎么在 `env` 里引用环境变量（M1-17），例如 Claude Code 的 `${NAME}`。
     pub env_reference: Option<EnvReference>,
     /// 没有 `env-reference` 的工具：按名字从启动它的环境里转发变量的列表字段，例如 Codex 的 `env_vars`。
     pub env_forward: Option<String>,
+    /// 工具是否默认懒加载 MCP 工具定义（Antigravity 默认只注入名称清单，仅 eager 工具注入完整 schema）。
+    #[serde(default)]
+    pub lazy_by_default: bool,
+    /// 可能存放明文密钥的容器字段，例如 `["env", "headers", "oauth.clientSecret"]`。
+    #[serde(default)]
+    pub secret_containers: Vec<String>,
 }
 
 /// `env` 的值写成「前缀 + 变量名 + 后缀」，例如 `${` `GITHUB_TOKEN` `}`。
@@ -327,13 +396,23 @@ pub enum MergeMode {
     Fields,
 }
 
+/// 目录型插件的启停状态表，例如 Antigravity `~/.gemini/config/config.json` 下的 `plugins.<dir>.enabled`。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct PluginStateIndex {
+    pub file: String,
+    pub format: FileFormat,
+    pub key: Vec<String>,
+    pub enabled_field: String,
+}
+
 /// 「其他加载项」的一处来源。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct ObservedLocation {
     pub kind: ObservedKind,
     pub scope: Scope,
-    /// 目录：每个 `.md` 文件一项。
+    /// 目录：每个 `.md` 文件一项；插件目录为每个含插件清单的子目录一项；子代理同时识别 `<name>/agent.md`。
     pub dir: Option<String>,
     /// 配置文件：键路径下的对象，每个键一项。
     pub file: Option<String>,
@@ -342,6 +421,10 @@ pub struct ObservedLocation {
     pub key: Vec<String>,
     /// 插件：从安装清单里找每个插件带的 skill，写进说明。
     pub install_index: Option<InstallIndex>,
+    /// 目录型插件的启停状态配置文件（只读查询，绝不纳入写入范围）。
+    pub plugin_state: Option<PluginStateIndex>,
+    /// 固定附注，例如旧版工作流的迁移提示。
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -361,4 +444,24 @@ pub enum SessionFormat {
     /// `~/.codex/sessions/<年>/<月>/<日>/rollout-*.jsonl`：`session_meta` 带 `cwd`；
     /// skill 触发是命令里读了 `<名称>/SKILL.md`，MCP 调用是 `mcp__<服务>__<工具>`。
     CodexRolloutJsonl,
+    /// `~/.gemini/{antigravity,antigravity-cli,antigravity-ide}`：只读 SQLite `conversation_summaries.db`
+    /// 加 `brain/<id>/.system_generated/logs/transcript.jsonl`。
+    AntigravitySqliteJsonl,
+}
+
+fn deserialize_sessions<'de, D>(deserializer: D) -> Result<Vec<SessionSource>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(SessionSource),
+        Many(Vec<SessionSource>),
+    }
+    match Option::<OneOrMany>::deserialize(deserializer)? {
+        None => Ok(Vec::new()),
+        Some(OneOrMany::One(s)) => Ok(vec![s]),
+        Some(OneOrMany::Many(list)) => Ok(list),
+    }
 }

@@ -861,12 +861,15 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "fangcun-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "fangcun-core"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "notify",
  "rusqlite",
  "security-framework",

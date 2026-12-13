@@ -1,0 +1,7 @@
+{
+  "skills": {
+    "same-scope-dup": { "source": "acme/shared-skills" },
+    "grill-me": { "source": "acme/shared-skills" },
+    "excluded-skill": { "source": "acme/shared-skills" }
+  }
+}

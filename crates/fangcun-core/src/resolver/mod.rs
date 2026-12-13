@@ -15,11 +15,11 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::adapter::{Adapter, MergeMode};
-use crate::model::{AssetKind, AssetState, ObservedKind, Scope, SyncMode, TokenEstimate, ToolId};
-use crate::scanner::fsutil::display_path;
-use crate::scanner::{
-    Collected, InstructionFile, McpEntry, Scan, SkillCopy, group_global_skills, short_hash,
+use crate::model::{
+    AssetKind, AssetState, ObservedKind, RuleTrigger, Scope, SyncMode, TokenEstimate, ToolId,
 };
+use crate::scanner::fsutil::display_path;
+use crate::scanner::{Collected, InstructionFile, McpEntry, Scan, SkillCopy, short_hash};
 
 mod infer;
 mod lock;
@@ -60,6 +60,16 @@ pub struct Declaration {
     pub effective: bool,
 }
 
+/// 单工具近 30 天在本项目的触发次数（跨工具聚合防误关，Blocker-6）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ToolUsage {
+    pub tool: ToolId,
+    pub tool_name: String,
+    pub triggers: u32,
+}
+
 /// 生效上下文列表里的一行。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +107,9 @@ pub struct EffectiveItem {
     pub reason: String,
     /// 近 30 天在本项目被触发的次数。指令文件不统计，为空。
     pub triggers: Option<u32>,
+    /// 全部完整支持工具近 30 天在本项目的触发次数（防单工具视角误关，Blocker-6）。
+    #[serde(default)]
+    pub tool_usage: Vec<ToolUsage>,
     /// 写入了哪些文件（6.3 检查器第 5 条）：方寸实际物化的路径与软链指向、按键合并的配置项，
     /// 从台账取。方寸没写过的为空。
     pub files: Vec<String>,
@@ -112,6 +125,27 @@ pub struct EffectiveItem {
     pub overridden_by: Option<String>,
     /// 「在本项目停用」（6.3 全局税、7.4）。只有全局层的 skill 与 MCP 有，内核按清单和适配器填。
     pub disable: Option<DisableOption>,
+    /// Antigravity 规则四态触发方式；普通指令/技能/MCP 为 `None`。
+    #[serde(default)]
+    pub rule_trigger: Option<RuleTrigger>,
+    /// `trigger: glob` 的匹配模式。
+    #[serde(default)]
+    pub rule_globs: Option<String>,
+    /// 是否触发了大小截断（Codex 32 KiB 合并上限或 Antigravity 24 KB 单文件上限）。
+    #[serde(default)]
+    pub truncated: bool,
+    /// 指令文件来自项目根目录的上层目录（Claude Code `walk = ancestors`）。
+    #[serde(default)]
+    pub above_root: bool,
+    /// `SKILL.md` 声明了 `disable-model-invocation: true`（仅手动触发、常驻为 0）。
+    #[serde(default)]
+    pub manual_only: bool,
+    /// MCP 服务在该工具下默认按需懒加载工具定义（Antigravity）。
+    #[serde(default)]
+    pub lazy: bool,
+    /// MCP 配置中含有疑似明文密钥（覆盖 `env`/`headers`/`oauth.clientSecret`，绝不暴露值）。
+    #[serde(default)]
+    pub has_plaintext_secret: bool,
 }
 
 /// 检查器的漂移块：差异和三种处理能不能用。
@@ -227,8 +261,15 @@ pub fn attach_disable(
                     .as_ref()
                     .and_then(|f| f.enabled.as_ref())
                     .is_some());
-        let unsupported =
-            (!supported || mcp_unsupported).then(|| format!("{tool_name} 不支持按项目停用"));
+        let unsupported = if !supported {
+            Some(format!("{tool_name} 不支持按项目停用"))
+        } else if mcp_unsupported {
+            Some(format!(
+                "{tool_name} 不支持按项目停用全局 MCP，如需关闭请前往全局层操作"
+            ))
+        } else {
+            None
+        };
         let same_name: Vec<&String> = if item.kind == AssetKind::Skill {
             names.iter().filter(|n| below.contains(n)).collect()
         } else {
@@ -243,6 +284,15 @@ pub fn attach_disable(
                     .collect::<Vec<_>>()
                     .join("、")
             ))
+        } else if item.kind == AssetKind::Skill
+            && adapter.skill_switches.iter().any(|s| {
+                s.scope == Scope::Project && s.shape == crate::adapter::SwitchShape::StringList
+            })
+        {
+            Some(
+                "停用记录会写入项目 .agents/skills.json 并随仓库提交给团队；若项目内有同名技能也会一并隐藏"
+                    .to_owned(),
+            )
         } else if item.kind == AssetKind::Mcp && !adapter.mcp_switches.is_empty() {
             Some(format!(
                 "{tool_name} 没有能提交的按项目开关，停用写在本机，每台机器同步时各自写"
@@ -250,10 +300,11 @@ pub fn attach_disable(
         } else {
             None
         };
+        let idle = item.triggers == Some(0) && item.tool_usage.iter().all(|u| u.triggers == 0);
         item.disable = Some(DisableOption {
             names,
             active,
-            idle: item.triggers == Some(0),
+            idle,
             unsupported,
             note,
         });
@@ -455,44 +506,110 @@ fn instructions(
 
 fn instruction_item(file: &InstructionFile, home: &Path, tool_name: &str) -> EffectiveItem {
     let resident = file.resident;
-    let counted = !file.on_demand && !file.truncated;
-    let (label, reason) = if file.truncated {
-        (
-            "超出大小上限".to_owned(),
-            format!("{tool_name} 合并指令文件有大小上限，到这一份已经超出。超出的部分不会加载。"),
-        )
-    } else if file.on_demand {
-        (
-            "按需加载".to_owned(),
-            "这条规则声明了 paths，只有碰到匹配的文件时才加载。不计入常驻。".to_owned(),
-        )
-    } else if let Some(target) = &file.mirror_of {
-        (
-            format!("镜像自 {target}"),
+    let (counted, label, reason) = match file.rule_trigger {
+        Some(RuleTrigger::Invalid) => (
+            false,
+            "配置有误 · 未加载".to_owned(),
             format!(
-                "这份文件指向 {target}，{tool_name} 读它时读到的是 {target} 的全文。每次会话都加载。"
+                "{}。{tool_name} 会静默忽略这份规则，不会加载。",
+                file.invalid_reason
+                    .as_deref()
+                    .unwrap_or("缺少或写错了 frontmatter 的 trigger 字段")
             ),
-        )
-    } else if file.fallback {
-        (
-            "代替首选文件".to_owned(),
-            format!("项目里没有 {tool_name} 首选的指令文件，所以改读这一份。每次会话都加载全文。"),
-        )
-    } else if file.above_root {
-        (
-            "上层目录".to_owned(),
+        ),
+        Some(RuleTrigger::AlwaysOn) if file.file_truncated => (
+            true,
+            "始终生效 · 超限截断".to_owned(),
             format!(
-                "它在项目根目录上面的目录里，{tool_name} 从工作目录往上逐层读取。每次会话都加载全文。"
+                "规则声明了 trigger: always_on，但展开后超过单文件上限（{} 字节），{tool_name} 会按行边界截断尾部。",
+                file.max_file_bytes.unwrap_or(24_000)
             ),
-        )
-    } else {
-        (
-            "全文加载".to_owned(),
+        ),
+        Some(RuleTrigger::AlwaysOn) => (
+            true,
+            "始终生效 · 常驻全文".to_owned(),
+            format!("规则声明了 trigger: always_on，{tool_name} 每次会话都会加载全文。"),
+        ),
+        Some(RuleTrigger::ModelDecision) => (
+            true,
+            "智能按需 · 仅索引常驻".to_owned(),
             format!(
-                "{tool_name} 在{}层读到这份指令文件。每次会话都加载全文。",
-                scope_name(file.scope)
+                "规则声明了 trigger: model_decision，{tool_name} 每次会话仅把路径与描述放进上下文索引，正文由模型按需读取。"
             ),
-        )
+        ),
+        Some(RuleTrigger::Glob) => {
+            let label = match file.rule_globs.as_deref().map(str::trim) {
+                Some(g) if !g.is_empty() => format!("按文件触发 ({g})"),
+                _ => "按文件触发".to_owned(),
+            };
+            (
+                false,
+                label,
+                format!(
+                    "规则声明了 trigger: glob，仅在操作匹配 {} 的文件时加载，不占常驻。",
+                    file.rule_globs.as_deref().unwrap_or("指定规则")
+                ),
+            )
+        }
+        Some(RuleTrigger::Manual) => (
+            false,
+            "手动引用".to_owned(),
+            "规则声明了 trigger: manual，仅在对话中显式 @ 提及时加载，不占常驻。".to_owned(),
+        ),
+        None => {
+            let counted = !file.on_demand && (!file.truncated || file.file_truncated);
+            let (label, reason) = if file.file_truncated {
+                (
+                    "超限截断".to_owned(),
+                    format!(
+                        "这份指令文件展开后超过 {tool_name} 单文件上限（{} 字节），超出部分会被按行边界截断。",
+                        file.max_file_bytes.unwrap_or(24_000)
+                    ),
+                )
+            } else if file.truncated {
+                (
+                    "超出大小上限".to_owned(),
+                    format!(
+                        "{tool_name} 合并指令文件有大小上限，到这一份已经超出。超出的部分不会加载。"
+                    ),
+                )
+            } else if file.on_demand {
+                (
+                    "按需加载".to_owned(),
+                    "这条规则声明了 paths，只有碰到匹配的文件时才加载。不计入常驻。".to_owned(),
+                )
+            } else if let Some(target) = &file.mirror_of {
+                (
+                    format!("镜像自 {target}"),
+                    format!(
+                        "这份文件指向 {target}，{tool_name} 读它时读到的是 {target} 的全文。每次会话都加载。"
+                    ),
+                )
+            } else if file.fallback {
+                (
+                    "代替首选文件".to_owned(),
+                    format!(
+                        "项目里没有 {tool_name} 首选的指令文件，所以改读这一份。每次会话都加载全文。"
+                    ),
+                )
+            } else if file.above_root {
+                (
+                    "上层目录".to_owned(),
+                    format!(
+                        "它在项目根目录上面的目录里，{tool_name} 从工作目录往上逐层读取。每次会话都加载全文。"
+                    ),
+                )
+            } else {
+                (
+                    "全文加载".to_owned(),
+                    format!(
+                        "{tool_name} 在{}层读到这份指令文件。每次会话都加载全文。",
+                        scope_name(file.scope)
+                    ),
+                )
+            };
+            (counted, label, reason)
+        }
     };
     let location = display_path(&file.path, home);
     let mut reason = reason;
@@ -522,6 +639,7 @@ fn instruction_item(file: &InstructionFile, home: &Path, tool_name: &str) -> Eff
         declared: declarations(&present, Some(file.scope)),
         reason,
         triggers: None,
+        tool_usage: Vec::new(),
         files: Vec::new(),
         secrets: Vec::new(),
         recent: Vec::new(),
@@ -529,6 +647,13 @@ fn instruction_item(file: &InstructionFile, home: &Path, tool_name: &str) -> Eff
         update: None,
         overridden_by: None,
         disable: None,
+        rule_trigger: file.rule_trigger,
+        rule_globs: file.rule_globs.clone(),
+        truncated: file.truncated,
+        above_root: file.above_root,
+        manual_only: false,
+        lazy: false,
+        has_plaintext_secret: false,
     }
 }
 
@@ -539,6 +664,84 @@ fn local_source(scan: &Scan, skill: &SkillCopy) -> Option<String> {
         .find(|r| r.real_dir == skill.real_dir)
         .and_then(|r| r.project.as_deref())
         .map(|root| format!("local:{}", crate::scanner::project_name(root)))
+}
+
+/// 从项目的 `fangcun.lock` 与 `fangcun.toml`（以及 `fangcun.local.toml`）收集受管 skill 的来源，
+/// 防止 `vendor` 模式同步后的项目技能误报「来源未知」（QA-14）。
+fn managed_skill_sources(project_root: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for file in [
+        crate::paths::MANIFEST_FILE,
+        crate::paths::LOCAL_MANIFEST_FILE,
+    ] {
+        if let Ok(text) = std::fs::read_to_string(project_root.join(file))
+            && let Ok(manifest) = crate::manifest::parse_manifest(file, &text)
+        {
+            for (name, decl) in manifest.skills {
+                if !decl.source.is_empty() {
+                    out.insert(name, decl.source);
+                }
+            }
+        }
+    }
+    if let Ok(Some(lock)) = crate::manifest::Lock::load(project_root) {
+        for (name, locked) in lock.skills {
+            if !locked.source.is_empty() {
+                out.insert(name, locked.source);
+            }
+        }
+    }
+    out
+}
+
+/// 跨全部完整支持工具聚合某组资产在本项目近 30 天的触发次数（Blocker-6）。
+fn cross_tool_usage(
+    scan: &Scan,
+    project_root: &Path,
+    kind: AssetKind,
+    names: &[&str],
+) -> Vec<ToolUsage> {
+    scan.tools
+        .iter()
+        .map(|tool| {
+            let triggers: u32 = names
+                .iter()
+                .map(|name| {
+                    scan.usage
+                        .projects_using(tool, kind, name)
+                        .get(project_root)
+                        .copied()
+                        .unwrap_or(0)
+                })
+                .sum();
+            ToolUsage {
+                tool: tool.clone(),
+                tool_name: scan.tool_name(tool).to_owned(),
+                triggers,
+            }
+        })
+        .collect()
+}
+
+fn trigger_sentence_with_tools(
+    triggers: u32,
+    tool_usage: &[ToolUsage],
+    current: &ToolId,
+) -> String {
+    let base = trigger_sentence(triggers);
+    let others: Vec<String> = tool_usage
+        .iter()
+        .filter(|u| u.tool != *current && u.triggers > 0)
+        .map(|u| format!("{} {} 次", u.tool_name, u.triggers))
+        .collect();
+    if others.is_empty() {
+        base
+    } else {
+        format!(
+            "{base}其他工具近 30 天在本项目触发过：{}。",
+            others.join("、")
+        )
+    }
 }
 
 fn skills(
@@ -553,6 +756,7 @@ fn skills(
     let tool_name = adapter.tool.name.as_str();
     let home = scan.home.as_path();
     let priority = &adapter.precedence.skills;
+    let managed_sources = managed_skill_sources(project_root);
     let usage_for = |name: &str| -> u32 {
         scan.usage
             .projects_using(tool, AssetKind::Skill, name)
@@ -560,16 +764,28 @@ fn skills(
             .copied()
             .unwrap_or(0)
     };
+    let resolve_source = |copy: &SkillCopy| -> Option<String> {
+        copy.source
+            .clone()
+            .or_else(|| {
+                (copy.scope != Scope::Global)
+                    .then(|| managed_sources.get(&copy.name).cloned())
+                    .flatten()
+            })
+            .or_else(|| local_source(scan, copy))
+    };
 
-    // 同名的各份，按实际目录去重：多处软链指向同一目标只算一份。
+    // 同名的各份，按实际目录去重：多处软链指向同一目标只算一份；同层保留适配器声明顺序（G4）。
     let mut by_name: BTreeMap<&str, Vec<&SkillCopy>> = BTreeMap::new();
     let mut rows: Vec<EffectiveItem> = Vec::new();
     for skill in global.skills.iter().chain(project.skills.iter()) {
         if let Some(switch) = &skill.disabled_by {
-            let mut item = single_global(skill, usage_for(&skill.name), tool_name, home);
+            let tu = cross_tool_usage(scan, project_root, AssetKind::Skill, &[&skill.name]);
+            let mut item = single_global(skill, usage_for(&skill.name), tu, tool, tool_name, home);
             let mut present = BTreeMap::new();
             present.insert(skill.scope, display_path(&skill.dir, home));
             item.scope = skill.scope;
+            item.source = resolve_source(skill);
             item.state = None;
             item.label = "已停用".to_owned();
             item.counted = false;
@@ -584,7 +800,7 @@ fn skills(
         }
     }
 
-    // 只有全局层、没有同名冲突的 skill，按来源合成一组再出行。
+    // 只有全局层、没有同名冲突的 skill，逐项独立成行（不再按来源折叠合并，如 lark-*）。
     let mut plain_global: Vec<&SkillCopy> = Vec::new();
     for (name, copies) in &by_name {
         let scopes: BTreeSet<Scope> = copies.iter().map(|c| c.scope).collect();
@@ -598,19 +814,36 @@ fn skills(
                 .entry(copy.scope)
                 .or_insert_with(|| display_path(&copy.dir, home));
         }
-        let win = if copies.len() > 1 {
+        let win_scope = if copies.len() > 1 {
             winner(priority, &scopes)
         } else {
             copies.first().map(|c| c.scope)
         };
-        let winner_id = win.and_then(|w| copies.iter().find(|c| c.scope == w).map(|c| skill_id(c)));
-        for copy in copies {
+        // 同层多份不同 `real_dir` 时，按适配器目录声明顺序（copies 中先出现者）胜出（G4）。
+        let winner_idx = win_scope.and_then(|w| copies.iter().position(|c| c.scope == w));
+        let winner_copy = winner_idx.map(|idx| copies[idx]);
+        let winner_id = winner_copy.map(skill_id);
+        let tu = cross_tool_usage(scan, project_root, AssetKind::Skill, &[name]);
+        for (idx, copy) in copies.iter().enumerate() {
             let triggers = usage_for(name);
-            let source = copy.source.clone().or_else(|| local_source(scan, copy));
-            let overridden = copies.len() > 1 && win.is_some() && Some(copy.scope) != win;
-            let both = copies.len() > 1 && win.is_none();
-            let (state, label, reason) = if overridden {
-                let w = win.unwrap_or(Scope::Global);
+            let source = resolve_source(copy);
+            let overridden = copies.len() > 1 && winner_idx.is_some() && Some(idx) != winner_idx;
+            let both = copies.len() > 1 && winner_idx.is_none();
+            let same_scope_win = winner_copy.is_some_and(|w| w.scope == copy.scope);
+            let (state, label, reason) = if overridden && same_scope_win {
+                let win_loc = winner_copy
+                    .map(|w| display_path(&w.dir, home))
+                    .unwrap_or_default();
+                (
+                    Some(AssetState::Overridden),
+                    format!("被同{}层高优目录覆盖", scope_name(copy.scope)),
+                    format!(
+                        "{tool_name} 在{}层多个目录里都发现了同名 skill，按查找顺序优先加载 {win_loc}，这一份不加载。",
+                        scope_name(copy.scope)
+                    ),
+                )
+            } else if overridden {
+                let w = win_scope.unwrap_or(Scope::Global);
                 (
                     Some(AssetState::Overridden),
                     format!("被{}层同名项覆盖", scope_name(w)),
@@ -632,16 +865,45 @@ fn skills(
             } else if copies.len() > 1 {
                 let others: Vec<&str> = scopes
                     .iter()
-                    .filter(|s| Some(**s) != win)
+                    .filter(|s| Some(**s) != win_scope)
                     .map(|s| scope_name(*s))
                     .collect();
+                if others.is_empty() {
+                    let losers: Vec<String> = copies
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| Some(*i) != winner_idx)
+                        .map(|(_, c)| display_path(&c.dir, home))
+                        .collect();
+                    (
+                        None,
+                        format!("优先于同{}层其他目录", scope_name(copy.scope)),
+                        format!(
+                            "{tool_name} 在{}层多个目录里都发现了同名 skill，按查找顺序优先加载这一份，覆盖了 {}。{}",
+                            scope_name(copy.scope),
+                            losers.join("、"),
+                            trigger_sentence_with_tools(triggers, &tu, tool)
+                        ),
+                    )
+                } else {
+                    (
+                        None,
+                        format!("覆盖{}层同名项", others.join("、")),
+                        format!(
+                            "{tool_name} 遇到同名 skill 时{}，所以这一份生效。{}",
+                            priority_text(priority),
+                            trigger_sentence_with_tools(triggers, &tu, tool)
+                        ),
+                    )
+                }
+            } else if copy.disable_model_invocation {
                 (
                     None,
-                    format!("覆盖{}层同名项", others.join("、")),
+                    "仅手动触发 · 不占常驻".to_owned(),
                     format!(
-                        "{tool_name} 遇到同名 skill 时{}，所以这一份生效。{}",
-                        priority_text(priority),
-                        trigger_sentence(triggers)
+                        "SKILL.md 声明了 disable-model-invocation: true，仅支持手动 /{} 触发，不注入每轮上下文索引，常驻为 0。{}",
+                        copy.name,
+                        trigger_sentence_with_tools(triggers, &tu, tool)
                     ),
                 )
             } else if source.is_none() {
@@ -651,17 +913,17 @@ fn skills(
                     format!(
                         "{tool_name} 在{}层读到它，但内容哈希与任何已知来源都不匹配。{}",
                         scope_name(copy.scope),
-                        trigger_sentence(triggers)
+                        trigger_sentence_with_tools(triggers, &tu, tool)
                     ),
                 )
             } else {
                 (
                     None,
-                    trigger_label(triggers, copy.scope),
+                    trigger_label_with_tools(triggers, copy.scope, &tu, tool),
                     format!(
                         "{tool_name} 在{}层读到它，名称与描述常驻上下文。{}",
                         scope_name(copy.scope),
-                        trigger_sentence(triggers)
+                        trigger_sentence_with_tools(triggers, &tu, tool)
                     ),
                 )
             };
@@ -678,83 +940,42 @@ fn skills(
                 state,
                 label,
                 resident: Some(copy.resident),
-                counted: !overridden,
+                counted: !overridden && !copy.disable_model_invocation,
                 location: display_path(&copy.dir, home),
                 link_target: copy.link_target.as_ref().map(|t| display_path(t, home)),
                 source,
                 has_scripts: copy.has_scripts,
                 members: Vec::new(),
                 command: None,
-                declared: declarations(&present, if both { Some(copy.scope) } else { win }),
+                declared: declarations(&present, if both { Some(copy.scope) } else { win_scope }),
                 reason,
                 triggers: Some(triggers),
+                tool_usage: tu.clone(),
                 files: Vec::new(),
                 secrets: Vec::new(),
                 recent: Vec::new(),
                 drift: None,
                 update: None,
+                rule_trigger: None,
+                rule_globs: None,
+                truncated: false,
+                above_root: false,
+                manual_only: copy.disable_model_invocation,
+                lazy: false,
+                has_plaintext_secret: false,
             });
         }
     }
 
-    for group in group_global_skills(&plain_global) {
-        let triggers: u32 = group.members.iter().map(|m| usage_for(&m.name)).sum();
-        let first = group.members[0];
+    // 每个全局 skill 独立成行展示，保留各自的 id、常驻、触发统计、跨工具使用与按项目停用选项（Wave 2 Item 1）。
+    for skill in plain_global {
+        let triggers = usage_for(&skill.name);
+        let tu = cross_tool_usage(scan, project_root, AssetKind::Skill, &[&skill.name]);
+        let mut item = single_global(skill, triggers, tu, tool, tool_name, home);
         let mut present = BTreeMap::new();
-        if group.members.len() == 1 {
-            let mut item = single_global(first, triggers, tool_name, home);
-            item.source = first.source.clone();
-            present.insert(Scope::Global, item.location.clone());
-            item.declared = declarations(&present, Some(Scope::Global));
-            rows.push(item);
-            continue;
-        }
-        let resident: u32 = group.members.iter().map(|m| m.resident.0).sum();
-        let dir = first
-            .dir
-            .parent()
-            .map(|p| display_path(p, home))
-            .unwrap_or_default();
-        let location = format!("{dir}/{}", group.label);
-        present.insert(Scope::Global, location.clone());
-        let unused = triggers == 0;
-        rows.push(EffectiveItem {
-            id: format!("skill-group:{}", group.label),
-            name: format!("{} 等 {} 项", first.name, group.members.len()),
-            kind: AssetKind::Skill,
-            version: None,
-            scope: Scope::Global,
-            bundle: None,
-            state: None,
-            label: if unused {
-                "本项目从未使用".to_owned()
-            } else {
-                format!("近 30 天触发 {triggers} 次")
-            },
-            resident: Some(TokenEstimate(resident)),
-            counted: true,
-            location,
-            link_target: None,
-            source: group.source.clone(),
-            has_scripts: group.members.iter().any(|m| m.has_scripts),
-            members: group.members.iter().map(|m| m.name.clone()).collect(),
-            command: None,
-            declared: declarations(&present, Some(Scope::Global)),
-            reason: format!(
-                "这 {} 个 skill 来自 {}，都在全局层，名称与描述常驻每个项目。{}",
-                group.members.len(),
-                group.source.as_deref().unwrap_or("同一来源"),
-                trigger_sentence(triggers)
-            ),
-            triggers: Some(triggers),
-            files: Vec::new(),
-            secrets: Vec::new(),
-            recent: Vec::new(),
-            drift: None,
-            update: None,
-            overridden_by: None,
-            disable: None,
-        });
+        present.insert(Scope::Global, item.location.clone());
+        item.declared = declarations(&present, Some(Scope::Global));
+        rows.push(item);
     }
 
     rows.sort_by(|a, b| {
@@ -780,10 +1001,24 @@ fn skill_id(copy: &SkillCopy) -> String {
     format!("skill:{}:{}", copy.name, copy.dir.display())
 }
 
-fn trigger_label(triggers: u32, scope: Scope) -> String {
+fn trigger_label_with_tools(
+    triggers: u32,
+    scope: Scope,
+    tool_usage: &[ToolUsage],
+    current: &ToolId,
+) -> String {
     if triggers > 0 {
-        format!("近 30 天触发 {triggers} 次")
-    } else if scope == Scope::Global {
+        return format!("近 30 天触发 {triggers} 次");
+    }
+    let other_total: u32 = tool_usage
+        .iter()
+        .filter(|u| u.tool != *current)
+        .map(|u| u.triggers)
+        .sum();
+    if other_total > 0 {
+        return format!("其他工具近 30 天触发 {other_total} 次");
+    }
+    if scope == Scope::Global {
         "本项目从未使用".to_owned()
     } else {
         "近 30 天未触发".to_owned()
@@ -798,23 +1033,40 @@ fn trigger_sentence(triggers: u32) -> String {
     }
 }
 
-fn single_global(copy: &SkillCopy, triggers: u32, tool_name: &str, home: &Path) -> EffectiveItem {
-    let (state, label, reason) = if copy.source.is_none() {
+fn single_global(
+    copy: &SkillCopy,
+    triggers: u32,
+    tool_usage: Vec<ToolUsage>,
+    tool: &ToolId,
+    tool_name: &str,
+    home: &Path,
+) -> EffectiveItem {
+    let (state, label, reason) = if copy.disable_model_invocation {
+        (
+            None,
+            "仅手动触发 · 不占常驻".to_owned(),
+            format!(
+                "SKILL.md 声明了 disable-model-invocation: true，仅支持手动 /{} 触发，不注入每轮上下文索引，常驻为 0。{}",
+                copy.name,
+                trigger_sentence_with_tools(triggers, &tool_usage, tool)
+            ),
+        )
+    } else if copy.source.is_none() {
         (
             Some(AssetState::UnknownSource),
             "未收录".to_owned(),
             format!(
                 "{tool_name} 在全局层读到它，但尚未纳入资产库，无法追踪来源与版本。{}",
-                trigger_sentence(triggers)
+                trigger_sentence_with_tools(triggers, &tool_usage, tool)
             ),
         )
     } else {
         (
             None,
-            trigger_label(triggers, Scope::Global),
+            trigger_label_with_tools(triggers, Scope::Global, &tool_usage, tool),
             format!(
                 "{tool_name} 在全局层读到它，每个项目都会加载它的名称与描述。{}",
-                trigger_sentence(triggers)
+                trigger_sentence_with_tools(triggers, &tool_usage, tool)
             ),
         )
     };
@@ -828,7 +1080,7 @@ fn single_global(copy: &SkillCopy, triggers: u32, tool_name: &str, home: &Path) 
         state,
         label,
         resident: Some(copy.resident),
-        counted: true,
+        counted: !copy.disable_model_invocation,
         location: display_path(&copy.dir, home),
         link_target: copy.link_target.as_ref().map(|t| display_path(t, home)),
         source: copy.source.clone(),
@@ -838,6 +1090,7 @@ fn single_global(copy: &SkillCopy, triggers: u32, tool_name: &str, home: &Path) 
         declared: Vec::new(),
         reason,
         triggers: Some(triggers),
+        tool_usage,
         files: Vec::new(),
         secrets: Vec::new(),
         recent: Vec::new(),
@@ -845,20 +1098,123 @@ fn single_global(copy: &SkillCopy, triggers: u32, tool_name: &str, home: &Path) 
         update: None,
         overridden_by: None,
         disable: None,
+        rule_trigger: None,
+        rule_globs: None,
+        truncated: false,
+        above_root: false,
+        manual_only: copy.disable_model_invocation,
+        lazy: false,
+        has_plaintext_secret: false,
     }
 }
 
+/// MCP 启动命令或远程地址的展示文本，自动脱敏内嵌凭据（URL userinfo / query 密钥 / CLI 参数，N14）。
 pub fn mcp_command(entry: &McpEntry) -> Option<String> {
     match (&entry.command, &entry.url) {
-        (Some(command), _) => Some(
-            std::iter::once(command.as_str())
-                .chain(entry.args.iter().map(String::as_str))
-                .collect::<Vec<_>>()
-                .join(" "),
-        ),
-        (None, Some(url)) => Some(url.clone()),
+        (Some(command), _) => {
+            let mut parts: Vec<String> = Vec::with_capacity(entry.args.len() + 1);
+            parts.push(redact_command_token(command));
+            let mut redact_next = false;
+            for arg in &entry.args {
+                if redact_next {
+                    parts.push(crate::secrets::REDACTED_PLACEHOLDER.to_owned());
+                    redact_next = false;
+                    continue;
+                }
+                if is_secret_flag(arg) {
+                    parts.push(arg.clone());
+                    redact_next = true;
+                } else {
+                    parts.push(redact_command_token(arg));
+                }
+            }
+            Some(parts.join(" "))
+        }
+        (None, Some(url)) => Some(redact_url(url)),
         _ => None,
     }
+}
+
+fn is_secret_flag(arg: &str) -> bool {
+    let stripped = arg.trim_start_matches('-');
+    if stripped.len() == arg.len() || stripped.contains('=') {
+        return false;
+    }
+    crate::secrets::is_secret_key_name(stripped)
+}
+
+fn redact_command_token(token: &str) -> String {
+    if token.starts_with("http://") || token.starts_with("https://") {
+        return redact_url(token);
+    }
+    if let Some((lhs, rhs)) = token.split_once('=') {
+        let key = lhs.trim_start_matches('-');
+        if !rhs.trim().is_empty()
+            && (is_secret_flag(&format!("--{key}"))
+                || crate::secrets::looks_like_secret(key, rhs)
+                || crate::secrets::looks_like_arg_secret(token))
+        {
+            return format!("{lhs}={}", crate::secrets::REDACTED_PLACEHOLDER);
+        }
+    }
+    if let Some((hk, hv)) = token.split_once(':')
+        && crate::secrets::looks_like_header_secret(hk.trim(), hv.trim())
+    {
+        return format!("{hk}: {}", crate::secrets::REDACTED_PLACEHOLDER);
+    }
+    if crate::secrets::looks_like_arg_secret(token) {
+        return crate::secrets::REDACTED_PLACEHOLDER.to_owned();
+    }
+    token.to_owned()
+}
+
+fn redact_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let (authority_and_path, query_and_frag) = match rest.split_once('?') {
+        Some((before, after)) => (before, Some(after)),
+        None => (rest, None),
+    };
+    let (authority, path) = match authority_and_path.split_once('/') {
+        Some((a, p)) => (a, Some(p)),
+        None => (authority_and_path, None),
+    };
+    let clean_authority = match authority.rsplit_once('@') {
+        Some((_, host)) => format!("{}@{host}", crate::secrets::REDACTED_PLACEHOLDER),
+        None => authority.to_owned(),
+    };
+    let mut out = format!("{scheme}://{clean_authority}");
+    if let Some(p) = path {
+        out.push('/');
+        out.push_str(p);
+    }
+    if let Some(qf) = query_and_frag {
+        let (query, frag) = match qf.split_once('#') {
+            Some((q, f)) => (q, Some(f)),
+            None => (qf, None),
+        };
+        let clean_pairs: Vec<String> = query
+            .split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((k, v))
+                    if !v.is_empty()
+                        && (is_secret_flag(&format!("--{k}"))
+                            || crate::secrets::looks_like_secret(k, v)) =>
+                {
+                    format!("{k}={}", crate::secrets::REDACTED_PLACEHOLDER)
+                }
+                _ => pair.to_owned(),
+            })
+            .collect();
+        out.push('?');
+        out.push_str(&clean_pairs.join("&"));
+        if let Some(f) = frag {
+            out.push('#');
+            out.push_str(f);
+        }
+    }
+    out
 }
 
 fn mcp(
@@ -930,6 +1286,7 @@ fn mcp(
                     entry.inactive.clone().unwrap_or_default()
                 ),
                 triggers: None,
+                tool_usage: Vec::new(),
                 files: Vec::new(),
                 secrets: Vec::new(),
                 recent: Vec::new(),
@@ -937,6 +1294,13 @@ fn mcp(
                 update: None,
                 overridden_by: None,
                 disable: None,
+                rule_trigger: None,
+                rule_globs: None,
+                truncated: false,
+                above_root: false,
+                manual_only: false,
+                lazy: entry.lazy_by_default,
+                has_plaintext_secret: entry.has_plaintext_secret(),
             });
         }
         if entries.is_empty() {
@@ -960,6 +1324,7 @@ fn mcp(
             .get(project_root)
             .copied()
             .unwrap_or(0);
+        let tu = cross_tool_usage(scan, project_root, AssetKind::Mcp, &[name]);
         let winner_id = win.and_then(|w| entries.iter().find(|e| e.scope == w).map(|e| mcp_id(e)));
         // 按字段合并：从优先级最低的一层开始，逐层用写了的字段盖上去。
         let merged: Option<McpEntry> =
@@ -995,10 +1360,7 @@ fn mcp(
                 (Some(m), true) => m,
                 _ => *entry,
             };
-            let secret = entry
-                .env
-                .iter()
-                .any(|(k, v)| crate::scanner::looks_like_secret(k, v));
+            let secret = entry.has_plaintext_secret();
             let (state, label, reason) = if overridden && fields_merge {
                 let w = win.unwrap_or(Scope::Global);
                 (
@@ -1031,6 +1393,8 @@ fn mcp(
                     "配置里有明文密钥".to_owned()
                 } else if calls > 0 {
                     format!("近 30 天调用 {calls} 次")
+                } else if entry.lazy_by_default {
+                    "默认按需加载".to_owned()
                 } else {
                     "本项目从未调用".to_owned()
                 };
@@ -1039,11 +1403,25 @@ fn mcp(
                 } else {
                     ""
                 };
+                let lazy_note = if entry.lazy_by_default {
+                    if entry.eager_tools.is_empty() {
+                        format!(
+                            "{tool_name} 默认按需加载 MCP 工具定义，常驻开销较轻；工具数量需连接服务后才知，不估算常驻。"
+                        )
+                    } else {
+                        format!(
+                            "{tool_name} 默认按需加载 MCP 工具定义，仅标记提前加载的工具（{}）会每轮占上下文。",
+                            entry.eager_tools.join("、")
+                        )
+                    }
+                } else {
+                    "工具定义要启动服务才读得到，不估算它的常驻。".to_owned()
+                };
                 (
                     None,
                     label,
                     format!(
-                        "{tool_name} 在{}层的 {} 里读到它，每次会话启动这个服务。{merge_note}工具定义要启动服务才读得到，M0 不估算它的常驻。",
+                        "{tool_name} 在{}层的 {} 里读到它。{merge_note}{lazy_note}",
                         scope_name(entry.scope),
                         display_path(&entry.file, home)
                     ),
@@ -1071,11 +1449,19 @@ fn mcp(
                 declared: declarations(&present, win),
                 reason,
                 triggers: Some(calls),
+                tool_usage: tu.clone(),
                 files: Vec::new(),
                 secrets: Vec::new(),
                 recent: Vec::new(),
                 drift: None,
                 update: None,
+                rule_trigger: None,
+                rule_globs: None,
+                truncated: false,
+                above_root: false,
+                manual_only: false,
+                lazy: entry.lazy_by_default,
+                has_plaintext_secret: secret,
             });
         }
     }
@@ -1108,4 +1494,181 @@ pub fn explain(context: &EffectiveContext, tool_name: &str, asset: &str) -> Opti
         declared: item.declared.clone(),
         reason: item.reason.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ContentHash;
+    use std::path::PathBuf;
+
+    fn sample_mcp(command: Option<&str>, args: &[&str], url: Option<&str>) -> McpEntry {
+        McpEntry {
+            tool: ToolId::from(ToolId::ANTIGRAVITY),
+            scope: Scope::Project,
+            name: "demo".to_owned(),
+            file: PathBuf::from("/tmp/mcp_config.json"),
+            key: "mcpServers.demo".to_owned(),
+            command: command.map(str::to_owned),
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+            env: Vec::new(),
+            headers: Vec::new(),
+            oauth_client_secret: None,
+            url: url.map(str::to_owned),
+            enabled: true,
+            disabled_by: None,
+            defines: Vec::new(),
+            inactive: None,
+            eager_tools: Vec::new(),
+            lazy_by_default: true,
+            hash: ContentHash(String::new()),
+            project: None,
+        }
+    }
+
+    #[test]
+    fn n14_mcp_command_redacts_cli_secrets_and_url_credentials() {
+        // 正常命令与 URL 原样保留。
+        assert_eq!(
+            mcp_command(&sample_mcp(
+                Some("npx"),
+                &["-y", "@playwright/mcp@1.0.0"],
+                None
+            ))
+            .as_deref(),
+            Some("npx -y @playwright/mcp@1.0.0")
+        );
+        assert_eq!(
+            mcp_command(&sample_mcp(None, &[], Some("https://api.example.com/mcp/"))).as_deref(),
+            Some("https://api.example.com/mcp/")
+        );
+
+        // 内嵌 CLI 凭据与 URL 凭据必须打码。
+        let cli_secret = mcp_command(&sample_mcp(
+            Some("node"),
+            &[
+                "srv.js",
+                "--token=sk-secret-value-123456",
+                "--api-key",
+                "ghp_abcdef1234567890",
+            ],
+            None,
+        ))
+        .unwrap();
+        assert!(
+            !cli_secret.contains("sk-secret-value-123456"),
+            "{cli_secret}"
+        );
+        assert!(!cli_secret.contains("ghp_abcdef1234567890"), "{cli_secret}");
+        assert!(cli_secret.contains("--token=[REDACTED]"), "{cli_secret}");
+        assert!(cli_secret.contains("--api-key [REDACTED]"), "{cli_secret}");
+
+        let url_secret = mcp_command(&sample_mcp(
+            None,
+            &[],
+            Some(
+                "https://user:supersecret123@api.example.com/mcp?api_key=sk-secret-1234567890&v=1",
+            ),
+        ))
+        .unwrap();
+        assert!(!url_secret.contains("supersecret123"), "{url_secret}");
+        assert!(!url_secret.contains("sk-secret-1234567890"), "{url_secret}");
+        assert_eq!(
+            url_secret,
+            "https://[REDACTED]@api.example.com/mcp?api_key=[REDACTED]&v=1"
+        );
+    }
+
+    #[test]
+    fn global_same_source_skills_render_independently_never_grouped() {
+        let base = std::env::temp_dir().join(format!(
+            "fangcun-resolver-lark-independent-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let proj = home.join("demo");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let lark_names = ["lark-base", "lark-calendar", "lark-doc", "lark-im"];
+        let skills_root = home.join(".agents/skills");
+        for name in lark_names {
+            let dir = skills_root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Feishu {name} integration.\n---\nbody\n"),
+            )
+            .unwrap();
+        }
+        // 写入同一来源的 skills-lock.json，此前会触发 group_global_skills 折叠成 `lark-*`。
+        let lock_skills: BTreeMap<&str, serde_json::Value> = lark_names
+            .iter()
+            .map(|n| (*n, serde_json::json!({ "source": "larksuite/cli" })))
+            .collect();
+        std::fs::write(
+            home.join(".agents/.skill-lock.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "version": 3,
+                "skills": lock_skills,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let adapters = crate::adapter::AdapterRegistry::builtin().unwrap();
+        let options = crate::scanner::ScanOptions {
+            project_roots: vec![proj.clone()],
+        };
+        let scan = crate::scanner::scan(&adapters, &home, &options);
+        let agy = adapters.get(&ToolId::from(ToolId::ANTIGRAVITY)).unwrap();
+        let empty = Collected::default();
+        let project_collected = scan
+            .project_items
+            .get(&proj)
+            .and_then(|m| m.get(&agy.tool.id))
+            .unwrap_or(&empty);
+        let mut ctx = effective_context(&scan, agy, project_collected, &proj);
+        attach_disable(&mut ctx, agy, &crate::manifest::DisableSection::default());
+
+        let skill_items: Vec<&EffectiveItem> = ctx
+            .items
+            .iter()
+            .filter(|i| i.kind == AssetKind::Skill && i.scope == Scope::Global)
+            .collect();
+        for expected in lark_names {
+            let item = skill_items
+                .iter()
+                .find(|i| i.name == expected)
+                .unwrap_or_else(|| panic!("应独立呈现全局 skill `{expected}`"));
+            assert!(
+                !item.id.starts_with("skill-group:"),
+                "不应生成折叠组 ID：{}",
+                item.id
+            );
+            assert!(
+                item.members.is_empty(),
+                "独立全局 skill 不应包含折叠成员：{:?}",
+                item.members
+            );
+            assert_eq!(item.source.as_deref(), Some("larksuite/cli"));
+            assert!(item.resident.is_some_and(|r| r.0 > 0));
+            assert_eq!(item.triggers, Some(0));
+            assert!(!item.tool_usage.is_empty());
+            let disable = item
+                .disable
+                .as_ref()
+                .expect("全局 skill 应带独立按项目停用选项");
+            assert_eq!(disable.names, vec![expected.to_owned()]);
+        }
+        assert!(
+            ctx.items
+                .iter()
+                .all(|i| !i.id.starts_with("skill-group:") && !i.name.contains("等 ")),
+            "工作台不应出现任何折叠合并后的 skill 行：{:?}",
+            ctx.items.iter().map(|i| &i.name).collect::<Vec<_>>()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

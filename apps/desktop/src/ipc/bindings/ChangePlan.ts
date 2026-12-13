@@ -25,4 +25,16 @@ notes: Array<PlanNote>,
  * 不能应用：例如回滚时有文件被后来的变更改过（6.7 回滚规则第 6 条）。原因在 `notes` 里，
  * 界面把「应用」置灰。
  */
-blocked: boolean, };
+blocked: boolean, 
+/**
+ * 计划是否包含钥匙串写入（回滚预览须提醒钥匙串条目不会自动删除）。
+ */
+writesKeychain: boolean, 
+/**
+ * 计划是否包含不可通过快照自动撤销的外部变更（如推送回本地源仓库、覆写钥匙串）。
+ */
+irrevocable: boolean, 
+/**
+ * 计划触及的主项目目录以外的展示路径（例如 `~/.claude.json`），供前端底条判断是否升级确认弹层。
+ */
+externalPaths?: Array<string>, };

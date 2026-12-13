@@ -19,6 +19,7 @@ apps/desktop/src-tauri      Tauri 外壳：把内核用例暴露成命令      c
 
 | 路径 | 内容 |
 | --- | --- |
+| `DESIGN.md` | 「墨格 2.0 · Ink & Mineral」视觉与动效规范正本（零紫色板、52px 窗口外壳对齐、图标、搜索与动效） |
 | `crates/fangcun-core/` | 内核库。全部业务逻辑在这里 |
 | `crates/fangcun-cli/` | 命令行。解析参数、调内核、打印结果 |
 | `apps/desktop/src-tauri/` | 桌面外壳。打开内核、暴露命令、转发事件 |
@@ -36,13 +37,13 @@ apps/desktop/src-tauri      Tauri 外壳：把内核用例暴露成命令      c
 
 1. **业务逻辑只在内核。** 外壳和命令行只做参数转换和输出。界面能做的事命令行都能做，行为一致（7.1）。
 2. **外壳只调 `Kernel`。** 不直接用内核下面的模块。一个用例一个方法。
-3. **只写写入范围，写前留快照**（7.5，M1-pre-05）。外壳用 `Kernel::open_configured` 打开内核：默认 `Access::ReadWrite`；`~/.fangcun/settings.toml` 里 `read-only = true` 或命令行 `--read-only` 时 `Access::ReadOnly`，写入用例直接返回 `Error::ReadOnly`，有测试守着，只写 `~/.fangcun/journal`（D-15）。可写时，`materializer::WriteScope` 只认三处：`~/.fangcun`、`~/.fangcun/projects.toml` 里登记的项目（不含 `.git` 下）、完整支持的工具在适配器里声明的、主目录下的全局与个人位置；企业托管目录和 `/etc` 不写。全局层的移除、降级只对已收编的项开放，由各用例在出计划时查。打开内核不创建任何目录。
-4. **写入先出计划。** 写入用例一律返回 `ChangePlan`，只有 `Kernel::apply` 落盘。方寸目录以外的文件只有 `materializer` 能改（4.6 第 3、4、5 条）。计划的动作留在内核里，界面拿到的只有编号、标题和每一行；`apply` 只认内核自己出过、还没应用的计划。
+3. **只写写入范围，写前留快照**（7.5，M1-pre-05）。外壳用 `Kernel::open_configured` 打开内核：默认 `Access::ReadWrite`；`~/.fangcun/settings.toml` 里 `read-only = true` 或命令行 `--read-only` 时 `Access::ReadOnly`，一切写入用例（含 `check_upstream`、`search_assets(market=true)` 与漂移 `library/staging` 导出）直接返回 `Error::ReadOnly`，有全路径测试守着，只写 `~/.fangcun/journal`（D-15）。可写时，`materializer::WriteScope` 先执行 `ALWAYS_DENIED_REL`、适配器 `read_only`/`builtin:` 与认证文件拦截，再放行三处：`~/.fangcun`、`~/.fangcun/projects.toml` 登记的项目（不含 `.git`、`is_tool_config_dir` 拒绝把 `~/.gemini`/`~/.codex`/`~/.claude`/`~/.agents`/`$HOME`/`/` 登记为项目）、完整支持工具在适配器里声明的全局与个人位置；全局写入经 `check_global` 额外拦截软链逃逸或指向项目内的全局目录。企业托管目录和 `/etc` 不写。打开内核不创建任何目录。
+4. **写入先出计划。** 写入用例一律返回 `ChangePlan`，干跑严禁产生磁盘副作用（入库与本地源仓库提交经 `PlanBody.ingests` / `PendingPromotion` 延后到 `apply`）；只有 `Kernel::apply` 在 `apply_lock` 串行保护下落盘，且计划编号高 16 位编码单调 `Kernel` 代次防重开撞号。方寸目录以外的文件只有 `materializer` 能改（4.6 第 3、4、5 条）。计划动作留在内核里，`apply` 只认本代次内核签发且未应用的计划。
 5. **内核不写死任何工具的路径或格式。** 一律从适配器查（7.3）。
 6. **界面只经 `ipc/` 取数据。** 不给界面加文件、子进程、网络权限。CSP 是 `default-src 'self'`，界面发不出外部请求，零遥测由此保证。原型里的 Google Fonts 不搬进来。
 7. **类型从内核单向流到界面。** `pnpm bindings` 把 Rust 类型导出到 `apps/desktop/src/ipc/bindings/`，不手改、不在前端另写一份。
-8. **颜色只用「墨格」token。** `styles/tokens.css` 的取值由测试逐项比对原型，组件里不写色值。
-9. **密钥的值不过 IPC、不进日志、不进快照。** 用 `SecretValue` 包着，`Debug` 不输出内容。
+8. **颜色只用「墨格 2.0」token（`DESIGN.md`）。** 桌面端采用 Tailwind CSS v4（`@theme inline` + `--color-*: initial;` / `--animate-*: initial;`）与零 `.module.css`，`styles/tokens.css` 经 `tokens.test.ts` 与仓库根目录 `DESIGN.md` 1:1 校验，正向白名单 `designGuard.test.ts`（含 Zero-Purple HSL Guard，封禁 `210°–345°` 紫/蓝紫/紫红色相带）拦截组件与页面里的硬编码色值、任意值绕过、非法动效与禁用工程词。
+9. **密钥的值不过 IPC、不进日志、不进快照。** 用 `SecretValue` 包着，`Debug` 不输出内容；`secrets.rs` 统一覆盖 `env`、`headers`、`oauth.clientSecret` 与 CLI 参数明文检测及结构化 AST 脱敏（`Change.diff`、`library::diff`、`inspect_observed` 全链路双重清洗），快照落盘前阻断残余未纳管明文并用编码感知占位符保护，由规则 9 序列化零明文回归测试守卫。
 10. **不用会 panic 的占位。** 没实现的地方返回 `Error::NotImplemented("模块::函数")`，clippy 禁了 `todo!` 和 `unimplemented!`。
 
 ## 内核
@@ -79,7 +80,7 @@ model  paths  error                        纯类型，不做 IO
 
 **扫描缓存**：第一次调只读用例时全盘扫描一次（读近 30 天的会话记录、各工具的全局层、发现的项目），结果存在 `Kernel` 里，后面的用例都读它。`Kernel::rescan` 重新扫描，对应侧栏的「重新体检」。桌面应用的每次扫描、命令行的 `doctor` 记一条体检记录，写进 `~/.fangcun/journal/records.jsonl`；命令行 `status`、`why` 顺带的扫描不记。
 
-**工具分两种**：适配器 `support = "full"` 的（Claude Code、Codex）进项目页、全局页、使用数据，对应 `Scan::tools`；`scan-only` 的只参加体检，`Scan::global`、`Scan::project_items` 按全部工具（`Scan::scanned_tools`）收集。
+**工具分两种**：适配器 `support = "full"` 的（**Claude Code、Codex、Antigravity** 三工具）进项目页、全局与技能库、使用数据，对应 `Scan::tools`；`scan-only` 的只参加体检，`Scan::global`、`Scan::project_items` 按全部工具（`Scan::scanned_tools`）收集（`checkup` 过滤未安装的 `scan-only` 工具防误报分发不齐）。
 
 **项目从哪来**：M0 没有登记。项目是近 30 天会话记录里出现过的工作目录，往上归到 git 根目录；主目录本身、临时目录、主目录下的点目录不算。命令行另外把当前目录加进来。
 
@@ -98,51 +99,48 @@ model  paths  error                        纯类型，不做 IO
 
 错误过 IPC 时是 `{ code, message }`。界面按 `code` 分支，`message` 原样展示。
 
-写入命令成对：`plan_*`（`plan_sync`、`plan_init`、`plan_adopt`、`plan_finding`、`plan_rollback`、`plan_rollback_record`、`plan_drift`、`plan_remove_global`、`plan_add`）出计划，`apply_plan` 落盘。`search_assets` 是 ⌘K 的搜索，`market` 为真才联网。外壳另有三个不属于内核用例的命令：`pick_directory`（「添加项目…」，外壳用 tauri-plugin-dialog 弹选文件夹面板，capabilities 不开它的权限，界面调不到插件）、`settings` / `save_settings`（只读开关变了时 `AppState::reopen` 换一个新内核）。应用菜单「设置…」（⌘,）发 `open-settings` 事件，界面切到 `/settings`。
+目前桌面外壳通过 `commands.rs` + `main.rs` 暴露 **41 个 Tauri IPC 命令**（97 个 `ts-rs` 类型导出），涵盖只读查询、风险分级写入计划、钥匙串迁移（零明文仅传引用名）、本地来源管理、受限观测读取与系统辅助：
 
-内核事件（漂移、活动记录新增）：外壳启动时 `AppState::watch` 按 `Kernel::watch_paths` 开监听，有变化就 `Kernel::refresh_drift`，新的事件以 `kernel-event` 发给界面，`AppShell` 收到后让查询失效；`apply_plan` 之后重设监听目录。启动时另在后台做一次上游检查（`AppState::check_upstream_in_background`）。
+- 写入命令成对：`plan_*`（`plan_sync`、`plan_init`、`plan_unregister_project`、`plan_adopt`、`plan_adopt_with_scope`、`plan_adopt_and_remove_global`、`plan_finding`、`plan_secret_migrate`、`plan_rollback`、`plan_rollback_record`、`plan_drift`、`plan_remove_global`、`plan_demote_global`、`plan_add`、`plan_add_custom_mcp`、`plan_lock`、`plan_export_skills_lock`、`plan_update`）出计划，`apply_plan` 落盘。另有 `check_upstream`、`add_local_source`、`bind_asset_source` 等写入/配置命令，全量受 `require_write` 守卫。
+- 只读查询与观测命令：`overview`、`projects`、`effective_context`、`manifest_view`、`history`、`doctor`、`rescan`、`global_overview`、`library_overview`、`log`、`status`、`why`、`suggest_mode`、`secret_finding_status`、`secrets`、`local_sources`、`inspect_observed`（严格适配器白名单 + 反 TOCTOU + AST 脱敏 + 64KB 截断）、`search_assets`（`market=true` 时需写权限）、`recheck_project`（基于 `fangcun.toml`/`fangcun.lock` 内容哈希指纹校准）。
+- 外壳系统辅助命令：`pick_directory`（tauri-plugin-dialog 弹选目录，capabilities 不向前端放开插件权限）、`reveal_settings`（`open -R`）、`settings` / `save_settings`（切换只读模式时 `AppState::reopen` 换新代次内核）。应用菜单「设置…」（`⌘,`）发 `open-settings` 事件开关居中设置浮层；窗口 `WindowEvent::Focused(true)` 触发 `recheck_on_focus`；`tray.rs` 驱动菜单栏常驻单色模板图标与待处理脉冲深链。
 
-菜单栏图标、`⌘K` 命令面板都还没有，实现时在外壳里加。
+内核事件（漂移、清单变更 `ManifestChanged`、活动记录新增）：外壳启动时 `AppState::watch` 按 `Kernel::watch_specs` 监听受管资产、全局目录以及各项目 `fangcun.toml` / `fangcun.lock`，有变化时增量刷新并推送 `kernel-event`；`apply_plan` 之后静默刷新内存扫描缓存（`refresh_scan_silently`，不额外写 `Checkup` 记录）并重设监听目录。启动时在后台线程做预热扫描，上游检查延后 3 秒执行。
 
 ## 界面
 
 ```
 src/
-  app/          入口：路由表、全局 provider
-  shell/        窗口骨架（6.1）：整窗工具栏、侧栏、导航定义
-  pages/        每个页面一个目录，对应一张原型画板
-  components/   跨页面复用的组件
+  app/          入口：路由表（appRouter.tsx 懒加载 + routeChunks.ts 预取 + router.tsx 同步测试路由）
+  shell/        窗口骨架（6.1）：AppShell（单一 <main>、Tauri overlay 检测）、PageHeader（52px 锁高接缝 + 红绿灯避让 + 全顶栏拖拽 + ReadOnlyBanner 挂载）、Sidebar（三空间 + 我的项目 + 桌面可收起）、nav.ts
+  pages/        业务页：welcome/、inbox/、project/、shared/、timemachine/
+  components/
+    ui/         shadcn/ui 风格 + Radix UI 基础原语（Button、Badge、Switch、Dialog、Sheet、InfoPopover、DropdownMenu、Tabs、Toast、Card、SearchInput、cn）
+    modals/     居中浮层弹窗（SettingsModal、CommandPalette、AddAssetModal、WorkflowModals、GovernanceModals、ModalHost）
+    DetailDrawer.tsx / Icons.tsx（单色 1.5px 内联 SVG，Lucide 齿轮/FolderPlus/PanelLeft，零 Emoji）
   ipc/          到内核的唯一通道
-    bindings/   内核导出的类型，不手改
-    commands.ts 命令表与带类型的调用
-    queries.ts  查询 hook 与查询键
-    fixtures/   示例数据，照抄原型
-  state/        界面自己的状态（zustand）
-  styles/       tokens.css（照抄原型）、base.css
+    bindings/   内核导出的 ts-rs 类型（97 个），不手改
+    commands.ts 41 个带类型 IPC 调用
+    queries.ts  TanStack Query hook、作用域精准失效与 fail-closed 只读判断
+    fixtures/   有状态三工具示例数据（store.ts / snapshot.ts），发布版不包含
+  lib/          纯格式化与前端密钥预检辅助（format.ts 等）
+  state/        界面本地状态（zustand：drafts.ts、modals.ts、toast.ts、ui.ts）
+  styles/       tokens.css（与根目录 DESIGN.md 1:1 同步的 4 象限「墨格 2.0」零紫色板）、base.css（Tailwind v4 `@theme inline` + 受控 `fc-*` 动效）、tokens.test.ts、designGuard.test.ts
 ```
 
-- **两种状态分开放。** 内核的数据走 TanStack Query，键集中在 `ipc/queries.ts`。只属于窗口的状态（侧栏折叠、待应用的同步计划）放 `state/`。
-- **样式用 CSS Modules 加 token。** 不引入第二套设计系统。原型是行内样式，实现时改写成模块样式，尺寸照抄。
-- **工具栏与页面标题**（方寸 2，批 8）：工具栏由外壳画（`shell/Toolbar.tsx`），页面不要自己画页头，用 `<PageToolbar title subtitle mono tag crumb>` 放标题，子元素放进右侧控件区。项目页选中一项时传 `crumb`，标题变面包屑。控件样式从 `components/controls.module.css` 取（`c.b`、`c.primary`、`c.quiet`、`c.danger`、`c.small`、`c.icon`、`c.seg`、`c.kbd`、`c.tag`），说明文字用 `InfoTip`，目标工具用 `ToolPicker`。
-- **决定卡片**（批 9）：`components/DecisionCard.tsx` 的 `DecisionCard`（标题、量化、正文、底部一行）、`Options`（单选，推荐项排第一）、`WriteList`（「会写入 · N 处」）、`Done`（完成和撤销）。卡片要用的计划用 `useQuery` 向内核要，点按钮用 `state/plan.ts` 的 `applyInline` 写，它会重取查询、出带撤销的提示条。放进 `Inspector` 的 `decision`，排在「为什么」之后、字段表之前。检查器是纵向 flex 容器，卡片和其他带 `overflow: hidden` 的块要 `flex: none`，否则会被压到 0 高（截图看不见、`innerText` 却有字）。
-- **同步计划分组**：`PlanRequest.group` 给每一行一个原因，可「移出计划」；`title`、`sub` 覆盖面板标题。项目页的分法见 `ProjectView.openSync`。
-- **侧栏**：`useSidebar()` 返回 `shown`、`peek`、`toggle`、`close`。宽窗口里开关把侧栏整个藏起（`ui.sidebarCollapsed`）；窄于 960px 时侧栏默认收起，开关让它浮出（`ui.sidebarPeek`），点外面、Esc、点导航项都收起。
-- **token**：只用方寸 2 的名字（`--win`、`--side`、`--insp`、`--raised`、`--fill-1…3`、`--k1…3` 等），和原型 `DesignSystem.dc.html` 的 `.fc`、`.fc.dark` 逐项一致（`tokens.test.ts` 把关）。旧「墨格」名字的别名段批 12 已删。
-- **页面自己摆「列表 + 检查器」。** 骨架只管工具栏和侧栏，因为套装页的左栏和别的页不一样。
-- **跨页面的组件先写一次。** `components/` 里已有：检查器 `Inspector`（6.1 统一结构，含 `Section`、`ReadOnlyAction`）、状态 `StatusDot`/`StatusBadge`（圆点加短标签，语气见 `tone.ts`）、层级刻度 `ScopeTicks`、预算条 `BudgetBar`、目标工具 `ToolSwitch`、变更计划弹窗与提示条 `PlanHost`、登记弹窗 `RegisterHost`（后两个挂在 `AppShell` 上，全应用一份）。
-- **写入一律走 `state/plan.ts`。** 页面调 `usePlan().preview({ load, done, after?, back?, undoable? })`：`load` 向内核要计划，`PlanHost` 弹窗、应用、让查询失效、出提示条；提示条的「撤销」先出 `plan_rollback_record` 的计划。登记先经 `state/register.ts` 问物化方式。
-- **页面的公共版式** 在 `pages/page.module.css`：页头、列表栏、行、芯片、按钮、空状态。
-- **还没接上内核用例的写入按钮置灰**，用 `ReadOnlyAction` 写一句为什么。
+- **最低平台要求**：`tauri.conf.json` 锁 `minimumSystemVersion: "13.3"`，`apps/desktop/vite.config.ts` 设 `build.target: "safari16.4"`，Homebrew cask 设 `>= :ventura` 并在 `caveats` 写明 macOS 13.3+。
+- **两种状态分开放**：内核数据走 TanStack Query（`ipc/queries.ts`），支持按多项目数组精准失效（`invalidateAfterWrite`）；窗口本地状态放 `state/`（`drafts.ts` 按项目隔离暂存且带单调 `version` 防止异步清掉新编辑；`modals.ts`、`toast.ts`、`ui.ts` 持久化桌面侧栏收起态）。
+- **「墨格 2.0」Tailwind CSS v4 + Radix UI 底座（零 `.module.css`、零紫）**：仓库根目录 `DESIGN.md` 为视觉与动效唯一规范正本；通过 `@tailwindcss/vite` 引入完整 Tailwind v4（含 Preflight），`base.css` 使用 `@theme inline` 清空默认色板与动效，以徽墨 `--cta` + 石青绿 `--accent` + 古铜 `--unk` 及 6 个 `fc-*` 受控动效（遵循 `prefers-reduced-motion: reduce`）构建；`tokens.test.ts` 与 `designGuard.test.ts`（正向白名单 + Zero-Purple HSL Guard + 5 组绕过反例）自动守卫；侧栏与全站 `PageHeader` 严格锁定 `52px` 接缝、避让 macOS 红绿灯区并全顶栏可拖拽；全局 skill 在 `global.rs` 与 `resolver/mod.rs` 均按单个资产独立展示，不再按前缀折叠合并。
+- **风险分级写入与真实计划预览**：轻量编辑经项目页底部 `ApplyDock` 合并预览与 `stale-plan` 内联重算；中高风险弹窗（`WorkflowModals` / `GovernanceModals` / `AddAssetModal`）全部展示真实内核 `plan.notes` 与 `plan.changes`，加载中/出错/空变更/被阻断时禁用确认。`UpgradeModal` 锁定触发项目复选框并按精确 `from→to` 版本键绑定脚本复核门禁。
 
-| 路由 | 页面 | 设计文档 | 原型画板 |
-| --- | --- | --- | --- |
-| `/projects`、`/projects/:projectId` | `pages/project` | 6.3 | `Main` |
-| `/checkup` | `pages/checkup` | 6.2 | `Checkup` |
-| `/library` | `pages/library` | 6.4 | `Library` |
-| `/bundles` | `pages/bundles` | 6.5 | `Bundles` |
-| `/global` | `pages/global` | 6.6 | `Global` |
-| `/activity` | `pages/activity` | 6.7 | `Activity` |
-| `/settings` | `pages/settings` | 6.1「设置」 | `Settings` |
+| 路由 | 页面 | 设计文档 |
+| --- | --- | --- |
+| `/`、`/welcome` | `pages/welcome`（零项目空状态 5 秒速览） | 6.2 |
+| `/inbox`（别名 `/checkup`） | `pages/inbox`（体检发现与跨项目待处理唯一收件箱） | 6.2 |
+| `/projects`、`/projects/:projectId` | `pages/project`（46px 预算条 + `AgentDropdown` + `ApplyDock` + 清单/历史） | 6.3 |
+| `/shared`（别名 `/global`、`/library`） | `pages/shared`（全局共享 / 本机资产库双页签） | 6.4、6.6 |
+| `/timemachine`（别名 `/activity`） | `pages/timemachine`（快照时间线与回滚） | 6.7 |
+| 居中浮层（`⌘,` 开关） | `components/modals/SettingsModal.tsx` | 6.1「设置」 |
 
 ## 照着原型实现一个页面
 
@@ -242,6 +240,33 @@ CI 在 `.github/workflows/ci.yml`：跑 `pnpm check`，检查类型绑定与内�
 - **只读模式**：界面用 `useReadOnly()`（`ipc/queries.ts`）判断，「同步」和计划面板的「应用」据此变灰；内核在只读时本来就出不了写入计划。
 - **外壳命令**：只做系统动作、不碰业务的放在 `src-tauri/src/commands.rs`，例如 `pick_directory`、`reveal_settings`（`open -R`）。
 - **窗口按钮**：`tauri.conf.json` 的 `trafficLightPosition.y` 按 tao 的算法，按钮中心约在 y + 1.75pt。方寸 2 侧栏顶行和工具栏都高 52px，目标中线 26pt，现在是 x 20、y 24.25（还没实测）。用 `pnpm window-shot` 量。
+- **内核缓存与并发**：
+  - `UsageCache`（`scanner/usage.rs`）：64KB 缓冲 + `memchr` 预过滤 + `std::thread::scope` 并行扫日志，按 `(mtime, len)` 缓存并带 2 秒 racy 窗口与时间窗口校验；只读模式（`Access::ReadOnly`）绝不落盘。
+  - `DirHashCache`（`library/content.rs`、`scanner/fsutil.rs`）：`hash_and_inspect_dir` 单遍同时算目录哈希与脚本标记，目录状态树缓存带 2 秒 racy 窗口；`Kernel::apply` 写前核对仍走不缓存的 `State::read`，写后按前缀清 `dir_hashes` 与 `drift_cache`。
+  - `JournalSnapshot`（`journal.rs`）：按 `(mtime, len)` 校验外部追加，写后增量更新，维护按事件类型位图与资产名倒排索引；SQLite 索引（`library/index.rs`）schema v2 建 `idx_versions_asset_seq (asset_id, seq)`，WAL 仅在 `open_rw` 开启，只读打开不创建也不写入数据库文件。
+  - `Kernel.scan` 用 `RwLock<Option<CachedScan>>` 加独立 `scan_build` 锁：重扫在锁外构建再原子替换 `Arc<Scan>`，不阻塞并发读；`Watcher::start_with_paths` 仅按变更路径局部刷新 `DriftCache`（`refresh_drift_paths`）；`manifest_view` 单次按需读 `store.names()` 避免重复访问钥匙串；Tauri `.setup()` 把预热扫描与文件监听挪出主线程、上游检查延后 3 秒。
+- **桌面端路由、失效与渲染不变量**：
+  - **路由分块与测试**：`app/appRouter.tsx` + `app/routeChunks.ts` 懒加载 6 个次级路由并配悬停/空闲预取，`vite.config.ts` 拆 `vendor-react`/`router`/`query`；`app/router.tsx` 保留同步 `routes` 供单测同步断言。
+  - **写后失效与事件合并**：`AppShell` 对 `kernel-event` 做 80ms 合并防抖，走 `ipc/queries.ts` 的作用域精准失效（`invalidateForKernelEvents` / `invalidateAfterWrite`）；`PlanHost` 与内联写入立即更新反馈并异步刷新，不阻塞关闭；短生命周期查询用 `TRANSIENT_GC_MS`（60 秒），「同步 · N」复用 `syncPlan` 缓存（`getOrFetchSyncPlan`）；`useSaveSettings` 仅在 `readOnly` 变化时失效业务查询。
+  - **零重渲染交互与桌面快捷键**：双向悬停高亮走 `state/hover.ts` 直接切换 `data-hl` 属性（`useHoverHighlight`），吸顶阴影走 `components/useStickyShadow.ts` 切换 `data-stuck`，均不触发 React 重渲染；`ActivityPage` 筛选改客户端全量缓存过滤、`RollbackCard` 键盘预览带 120ms 防抖；Tauri 原生「显示」菜单经事件（`open-palette`、`toggle-sidebar`、`toggle-inspector`、`open-settings`）驱动 `AppShell`，全局快捷键（`⌘K`、`⌃⌘S`、`⌥⌘0`、`⌘[`/`⌘]`、`⌘1`–`⌘4`）在弹层打开或焦点在输入控件内时让行。
+  - **共享决定卡片与截图定位守卫**：`components/ItemDecisions.tsx` 抽出 `DriftDecisionCard`、`UpdateDecisionCard` 与 `DriftDoneCard`，同时供 `ProjectPage`（`mode="stage"` + 轻双路 `onApplyNow`）与 `ActivityPage`（`mode="inline"` 就地处理）复用；`UpdateDecisionCard` 按 `item.id:from:to` 设内部 `key`，确保每次切换资产或目标版本都重新执行含脚本差异的必查复核门禁，且点击与 `⌘↩` 共用同一门禁；侧栏暂存徽标文案用「暂存 N」、登记弹窗提交按钮带独立 `aria-label="登记"`（`⌘↩` 键帽 `aria-hidden`），避免 `scenes.mjs` 宽松子串匹配撞车。
+  - **多工具对比模式（D-45）**：`useUi.compareTools` 默认 `false`（保住单工具默认布局与基线对比），`ToolPicker` 经 `allowCompare` 按需开放「对比全部工具」开关；`ProjectPage` 与 `GlobalPage` 开启后经 `useQueries` 并行拉取全部 `support === "full"` 工具的数据并按 `(kind, canonicalName)` 合并并列展示状态点与差异高亮。
+- **Phase 3 原子下沉、清单直改、CLI 与菜单栏（D-43～D-45）**：
+  - **`Kernel::plan_demote_global`（D-43）**：单份跨项目原子变更计划同时把全局资产写入各选定项目清单/锁/同步文件并移出全局；`PlanBuilder` 维护 `planned_bytes` 与 `planned_secret` 对共享文件（如含密钥的 `~/.claude.json`）做同文件写入合并，各范围独立留快照并支持一键整笔逐字节回滚。
+  - **清单核心声明直改与 CLI 一等公民（D-44）**：`ManifestEdit` 扩展 `SetVersion`、`SetBudget`、`Remove`，由 `manifest::apply_edits` 经 `toml_edit` 保注释改写并走 `Kernel::plan_sync_with` 重算锁与同步；CLI 全局 `--json` 直接序列化内核 DTO（`secret ls/set/rm --json` 仅输出元数据、绝不输出密钥值，守规则 9），`fangcun disable` / `enable` 复用同一 `ManifestEdit` 路径。
+  - **菜单栏常驻与可选通知（D-45）**：`src-tauri/src/tray.rs` 内嵌 36×36（18pt@2x）单色「方中之方」模板图（常规与右上角待处理小圆点两态，`icon_as_template(true)` 自动适配深浅色），点击待处理项唤起主窗并发出 `"navigate"` 事件（payload 为百分比编码的 `/activity?record=…` 路由）由 `AppShell` 导航；`Settings.notify_drift` 默认 `false`（`#[serde(default)]` 兼容旧配置），仅在开启时用 `osascript` `on run argv` 参数化发送系统通知，零注入风险。
+
+- **Antigravity 原生适配器与护栏 A–D（`adapters/antigravity.toml`、`materializer/{scope,jsonc,sync,global_remove}.rs`、`scanner/{collect,usage,checkup}.rs`）**：
+  - **护栏 A（写入范围与内置只读）**：`scope.rs` 在检查 `Own/Project/Global` 前优先拒绝 `ALWAYS_DENIED_REL`（认证凭据、`.gemini/config/config.json`、`mcp_oauth_tokens.json`、`antigravity-cli/settings.json`、`settings.json` 等）、`read_only: true`（如 `.agent/skills`）与 `builtin:` 路径；`is_tool_config_dir` 阻止把 `~/.gemini`/`~/.codex`/`~/.claude`/`~/.agents` 登记为项目；`check_global` 阻止软链逃逸或指向项目内的全局目录误伤项目文件。
+  - **护栏 B（JSONC 保注释编辑与零明文）**：`materializer/jsonc.rs` 采用基于字节跨度的 CST 修补 + 语义往返核对（递归拒绝重复键、拒绝有损丢注释重写、安全处理多字节 UTF-8 与截断转义）；Antigravity 缺少环境变量引用语法与个人层，同步绝不向 `.agents/mcp_config.json` 落盘明文密钥（跳过敏感变量并发诚实告警）；无法无损编辑的 JSONC 直接阻断整笔 `plan_sync` 事务且不提交账本。
+  - **护栏 C（扩展凭据面与规则 9）**：`secrets.rs` 统一覆盖 `env`、`headers`、`oauth.clientSecret` 与 CLI 参数（`--token=...`、`--api-key val`、`-H "Authorization: ..."`、URL 凭据），`check_name` 永不回显输入且拒绝凭据前缀；远程 URL MCP 标 `adoptable: false`。
+  - **护栏 D（指令、共享目录与 G8 `follows-symlinks = false`）**：`sync_instructions` 对 `IncludeSyntax::MarkdownAtLink` 绝不生成裸 `@AGENTS.md`，且同步指令前先做项目相对路径与逃逸软链校验；`global_remove.rs` 检查 `~/.agents/skills/` 等跨工具共享目录并合并告警受影响工具（Codex + Antigravity）与项目，禁止删除 `builtin:` 技能；因 Antigravity 阻断仓库外软链，`follows-symlinks = false` 使含 Antigravity 目标的项目默认采用 `vendor` 模式，显式选 `link` 时在 `plan_init` 与 `plan_sync` 均发告警。
+  - **G1–G7 解析与会话统计**：支持四态/无效规则（`RuleTrigger` + `FindingCategory::InvalidRule`）、24,000 B 行边界截断、`SwitchShape::StringList`（`.agents/skills.json` `exclude`）、同层优先级按适配器声明序消歧（`~/.gemini/config/skills` > `~/.agents/skills`）、`disable-model-invocation: true` 手动技能计 `0.0k`、多目录 `[[sessions]]` 只读 `rusqlite` `conversation_summaries.db` + SIMD `transcript.jsonl` 流式扫描与 `UsageCache`。
+- **规则 9 全链路脱敏、实时迁移与 Codex 跨模型审查安全加固**：
+  - **结构化 AST 脱敏与 `inspect_observed`**：`secrets::redact_structured_text` 对 JSON/JSONC/TOML 按 AST 递归脱敏并叠加已知钥匙串明文表；`inspect_observed` 校验可信项目根、锚定白名单规范路径、屏蔽凭据目录与敏感文件、检查 `(dev, ino)` 与二次规范化防 TOCTOU，先对上限 1MB 的结构化配置完整解析脱敏再按 UTF-8 边界截断至 64KB（解析失败或超限拒绝展示）；`Change.diff` 省略 `~/.claude.json`、`library::diff::file_diff` 同步脱敏。
+  - **明文密钥实时迁移与并发事务（`materializer/secret_migrate.rs`、`materializer/mod.rs`、`kernel/mod.rs`）**：`collect_hits_live` 强制实时重读目标配置文件（不信扫描缓存）；未接入项目支持原子完成接入 + 写入 `fangcun.toml`/`fangcun.lock`/台账 + 写入 `~/.claude.json` 个人层使后续连续 `plan_sync` 幂等不断连；`apply` 全事务由 `apply_lock` 串行化，`plan.id` 高 16 位编码单调代次防重开撞号；钥匙串写入带 `expected_hash` 乐观前置校验（碰撞或指纹变化返回 `StalePlan`）及文件写入失败时的钥匙串补偿回滚。
+  - **快照安全与零 `remove_tree` 回滚（`materializer/{snapshot,rollback}.rs`）**：快照使用编码感知占位符（`«fangcun-secret-json:...»` / `«fangcun-secret-toml:...»`）无损支持任意长度与含引号/反斜杠密钥；持久化快照前运行 `find_unredacted_config_secrets` 阻断遗留未纳管明文；恢复时校验字节 SHA-256 与快照哈希一致并登记进计划脱敏表；彻底删除 `remove_tree()`，`implied` 路径纳入快照记录，含快照后用户新增文件的目录予以保留并告警（阻断级告警排在保留告警之前）；`Promote` 标记 `irrevocable_reason` 与 `revert_hint`，阻断假回滚。
+  - **干跑零副作用、聚焦内容哈希校准与本地源重验**：`plan_adopt`、`plan_add`、`plan_drift(Promote)` 延后入库与 git 提交至 `apply`；`apply` 后静默刷新内存 `Scan`（不增记 `Checkup`）并记录 `manifest_stamps` 内容哈希指纹（`recheck_project` 精确检出同秒编辑与 `fangcun.lock` 删除）；`Sources::local_dir` 每次使用前通过 `validate_local_dir` 重验防事后替换软链逃逸；`Access::ReadOnly` 阻断 `check_upstream`、`search_assets(market=true)`、`fetch_github` 与漂移 `library.staging()` 导出。
 
 ## 还没定的工程选型
 

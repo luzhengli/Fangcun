@@ -9,12 +9,18 @@
     "includes": [
       "**",
       "!prototype",
+      "!adapters/fixtures",
       "!apps/desktop/src/ipc/bindings",
       "!apps/desktop/src/styles/tokens.css",
       "!apps/desktop/src-tauri/gen",
       "!tools/prototype-preview",
       "!**/*.md"
     ]
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
   },
   "formatter": {
     "indentStyle": "space",

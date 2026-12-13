@@ -2,21 +2,62 @@
 //!
 //! 输出是给人看的中文纯文本，路径、哈希原样打印。估算值一律标「估算」。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use fangcun_core::global::GlobalItemRef;
 use fangcun_core::journal::{FileOp, Record, RecordFilter, RecordStatus, Trigger};
+use fangcun_core::kernel::UpstreamReport;
 use fangcun_core::library::diff::DiffKind;
+use fangcun_core::manifest::ManifestEdit;
 use fangcun_core::materializer::drift::DriftChoice;
-use fangcun_core::materializer::{ChangeOp, ChangePlan};
+use fangcun_core::materializer::{Applied, ChangeOp, ChangePlan};
 use fangcun_core::model::{
     AssetKind, NoteTone, ProjectId, Scope, SnapshotId, SyncMode, TokenEstimate, ToolId,
 };
 use fangcun_core::resolver::{DriftInfo, EffectiveContext, Explanation, scope_name};
 use fangcun_core::scanner::{CheckupReport, FindingCategory, FindingStatus, format_k};
 use fangcun_core::{Error, Kernel, Result};
+use serde::Serialize;
 
 use crate::cli::{Cli, Command, DriftAction, ExportFormat, SecretAction};
+
+/// 写入命令在 `--json` 模式下的统一输出结构：计划 + 是否已应用及快照结果。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanOutcome<'a> {
+    plan: &'a ChangePlan,
+    applied: Option<Applied>,
+}
+
+/// `fangcun drift --json` 列表项。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DriftJson {
+    asset: String,
+    #[serde(flatten)]
+    info: DriftInfo,
+}
+
+/// `fangcun secret set/rm --json` 输出（绝不包含密钥值）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SecretMutation<'a> {
+    name: &'a str,
+    op: &'static str,
+    changed: bool,
+}
+
+fn write_json<T: Serialize>(out: &mut dyn Write, value: &T) -> Result<()> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| Error::Parse {
+        origin: "json".to_owned(),
+        message: e.to_string(),
+    })?;
+    writeln!(out, "{text}").map_err(|source| Error::Io {
+        path: PathBuf::from("<stdout>"),
+        source,
+    })
+}
 
 pub fn run(cli: Cli) -> Result<()> {
     let cwd = current_project()?;
@@ -24,18 +65,39 @@ pub fn run(cli: Cli) -> Result<()> {
     let kernel = Kernel::open_configured(cli.read_only)?
         .with_origin(Trigger::Cli)
         .with_project(&cwd);
+    let mut stdout = std::io::stdout().lock();
+    execute(&kernel, &cwd, cli, &mut stdout)
+}
+
+fn execute(kernel: &Kernel, cwd: &Path, cli: Cli, out: &mut dyn Write) -> Result<()> {
+    let json = cli.json;
+    let yes = cli.yes;
 
     match cli.command {
-        Command::Doctor => print_doctor(&kernel.doctor()?),
-        Command::Init { from_existing } => {
-            let root = project_root_of(&cwd);
-            let mode = ask_mode(&kernel, &root, cli.yes);
-            let plan = kernel.plan_init(&root, from_existing, mode)?;
-            confirm_and_apply(&kernel, &plan, cli.yes)?;
+        Command::Doctor => {
+            let report = kernel.doctor()?;
+            if json {
+                write_json(out, &report)?;
+            } else {
+                print_doctor(&report);
+            }
         }
-        Command::Status => print_status(&kernel, &cwd)?,
+        Command::Init { from_existing } => {
+            let root = project_root_of(cwd);
+            let mode = ask_mode(kernel, &root, yes || json);
+            let plan = kernel.plan_init(&root, from_existing, mode)?;
+            confirm_and_apply(kernel, &plan, yes, json, out)?;
+        }
+        Command::Status => {
+            let root = project_root_of(cwd);
+            if json {
+                write_json(out, &kernel.status(&root)?)?;
+            } else {
+                print_status(kernel, cwd)?;
+            }
+        }
         Command::Drift { asset, action } => {
-            let root = project_root_of(&cwd);
+            let root = project_root_of(cwd);
             match (asset, action) {
                 (Some(asset), Some(action)) => {
                     let choice = match action {
@@ -44,75 +106,174 @@ pub fn run(cli: Cli) -> Result<()> {
                         DriftAction::Fork => DriftChoice::Fork,
                     };
                     let plan = kernel.plan_drift(&root, &asset, choice)?;
-                    confirm_and_apply(&kernel, &plan, cli.yes)?;
+                    confirm_and_apply(kernel, &plan, yes, json, out)?;
                 }
-                (asset, _) => print_drift(&kernel.drift_report(&root, asset.as_deref())?),
+                (asset, _) => {
+                    let report = kernel.drift_report(&root, asset.as_deref())?;
+                    if json {
+                        let items: Vec<DriftJson> = report
+                            .into_iter()
+                            .map(|(asset, info)| DriftJson { asset, info })
+                            .collect();
+                        write_json(out, &items)?;
+                    } else {
+                        print_drift(&report);
+                    }
+                }
             }
         }
         Command::Add { asset } => {
-            let plan = kernel.plan_add(&project_root_of(&cwd), &asset)?;
-            confirm_and_apply(&kernel, &plan, cli.yes)?;
-        }
-        Command::Adopt { asset } => {
-            let plan = kernel.plan_adopt(&asset)?;
-            confirm_and_apply(&kernel, &plan, cli.yes)?;
+            let plan = kernel.plan_add(&project_root_of(cwd), &asset)?;
+            confirm_and_apply(kernel, &plan, yes, json, out)?;
         }
         Command::Remove {
             assets,
             global: _,
             tool,
+            move_to,
         } => {
-            let items: Vec<GlobalItemRef> = assets
-                .into_iter()
-                .map(|name| GlobalItemRef { kind: None, name })
-                .collect();
-            let tool = tool.map(ToolId);
-            let plan = kernel.plan_remove_global(tool.as_ref(), &items)?;
-            confirm_and_apply(&kernel, &plan, cli.yes)?;
+            let plan = if !move_to.is_empty() {
+                let targets = resolve_target_projects(kernel, &move_to)?;
+                kernel.plan_demote_global(&assets, &targets)?
+            } else {
+                let items: Vec<GlobalItemRef> = assets
+                    .into_iter()
+                    .map(|name| GlobalItemRef { kind: None, name })
+                    .collect();
+                let tool = tool.map(ToolId);
+                kernel.plan_remove_global(tool.as_ref(), &items)?
+            };
+            confirm_and_apply(kernel, &plan, yes, json, out)?;
+        }
+        Command::Disable { asset, project } => {
+            let root = resolve_project_arg(project.as_deref(), cwd);
+            let kind = kernel.infer_disable_kind(&root, &asset, false)?;
+            let plan = kernel.plan_sync_with(
+                &root,
+                &[ManifestEdit::Disable {
+                    kind,
+                    names: vec![asset],
+                }],
+            )?;
+            confirm_and_apply(kernel, &plan, yes, json, out)?;
+        }
+        Command::Enable { asset, project } => {
+            let root = resolve_project_arg(project.as_deref(), cwd);
+            let kind = kernel.infer_disable_kind(&root, &asset, true)?;
+            let plan = kernel.plan_sync_with(
+                &root,
+                &[ManifestEdit::Enable {
+                    kind,
+                    names: vec![asset],
+                }],
+            )?;
+            confirm_and_apply(kernel, &plan, yes, json, out)?;
+        }
+        Command::Adopt { asset } => {
+            let plan = kernel.plan_adopt(&asset)?;
+            confirm_and_apply(kernel, &plan, yes, json, out)?;
         }
         Command::Lock => {
-            let plan = kernel.plan_lock(&project_root_of(&cwd))?;
-            confirm_and_apply(&kernel, &plan, cli.yes)?;
+            let plan = kernel.plan_lock(&project_root_of(cwd))?;
+            confirm_and_apply(kernel, &plan, yes, json, out)?;
         }
         Command::Export {
             format: ExportFormat::SkillsLock,
         } => {
-            let plan = kernel.plan_export_skills_lock(&project_root_of(&cwd))?;
-            confirm_and_apply(&kernel, &plan, cli.yes)?;
+            let plan = kernel.plan_export_skills_lock(&project_root_of(cwd))?;
+            confirm_and_apply(kernel, &plan, yes, json, out)?;
         }
         Command::Sync { frozen } => {
-            let root = project_root_of(&cwd);
+            let root = project_root_of(cwd);
             // CI 用：先校验锁与清单一致，不一致就失败，不写任何文件。
             if frozen {
                 kernel.verify_frozen(&root)?;
-                println!("锁与清单一致。");
+                if !json {
+                    println!("锁与清单一致。");
+                }
             }
             let plan = kernel.plan_sync(&root)?;
-            confirm_and_apply(&kernel, &plan, cli.yes)?;
+            confirm_and_apply(kernel, &plan, yes, json, out)?;
         }
         Command::Update {
             asset,
             dry_run,
             projects,
-        } => update(&kernel, &cwd, asset.as_deref(), dry_run, &projects, cli.yes)?,
+        } => update(
+            kernel,
+            cwd,
+            asset.as_deref(),
+            dry_run,
+            &projects,
+            yes,
+            json,
+            out,
+        )?,
         Command::Rollback { snapshot } => {
-            let plan = kernel.plan_rollback(&project_root_of(&cwd), SnapshotId(snapshot))?;
-            confirm_and_apply(&kernel, &plan, cli.yes)?;
+            let plan = kernel.plan_rollback(&project_root_of(cwd), SnapshotId(snapshot))?;
+            confirm_and_apply(kernel, &plan, yes, json, out)?;
         }
-        Command::Log => print_log(&kernel.log(&RecordFilter::default())?),
+        Command::Log => {
+            let records = kernel.log(&RecordFilter::default())?;
+            if json {
+                write_json(out, &records)?;
+            } else {
+                print_log(&records);
+            }
+        }
         Command::Why { asset, global } => {
-            let root = project_root_of(&cwd);
+            let root = project_root_of(cwd);
             let project = if global { None } else { Some(root.as_path()) };
-            print_why(&kernel.why(project, &asset)?);
+            let explanations = kernel.why(project, &asset)?;
+            if json {
+                write_json(out, &explanations)?;
+            } else {
+                print_why(&explanations);
+            }
         }
-        Command::Secret { action } => secret(&kernel, action, cli.yes)?,
+        Command::Secret { action } => secret(kernel, action, yes, json, out)?,
     }
 
     Ok(())
 }
 
+fn resolve_project_arg(project: Option<&Path>, cwd: &Path) -> PathBuf {
+    match project {
+        Some(dir) if dir.join(fangcun_core::paths::MANIFEST_FILE).is_file() => dir.to_path_buf(),
+        Some(dir) => project_root_of(dir),
+        None => project_root_of(cwd),
+    }
+}
+
+fn resolve_target_projects(kernel: &Kernel, specs: &[String]) -> Result<Vec<PathBuf>> {
+    let mut all: Option<Vec<fangcun_core::kernel::ProjectSummary>> = None;
+    let mut out = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let candidate = Path::new(spec);
+        if candidate.is_dir() {
+            out.push(candidate.to_path_buf());
+            continue;
+        }
+        let projects = match &all {
+            Some(list) => list,
+            None => {
+                let loaded = kernel.projects()?;
+                all.insert(loaded)
+            }
+        };
+        let found = projects
+            .iter()
+            .find(|p| p.registered && (p.name == *spec || p.id.0 == *spec))
+            .map(|p| PathBuf::from(&p.id.0))
+            .ok_or_else(|| Error::NotFound(format!("已登记的项目 {spec}")))?;
+        out.push(found);
+    }
+    Ok(out)
+}
+
 /// `fangcun update`（F6、第 5 节）：先做上游检查（联网），`--dry-run` 只列差异，否则出升级计划。
 /// `--projects` 写项目名，按已登记的项目找；不写时是当前项目。
+#[allow(clippy::too_many_arguments)]
 fn update(
     kernel: &Kernel,
     cwd: &Path,
@@ -120,10 +281,25 @@ fn update(
     dry_run: bool,
     projects: &[String],
     yes: bool,
+    json: bool,
+    out: &mut dyn Write,
 ) -> Result<()> {
     let report = kernel.check_upstream()?;
-    for error in &report.errors {
-        println!("! 没查到：{error}");
+    if dry_run && json {
+        let filtered = UpstreamReport {
+            items: report
+                .items
+                .into_iter()
+                .filter(|i| asset.is_none_or(|a| a == i.asset))
+                .collect(),
+            errors: report.errors,
+        };
+        return write_json(out, &filtered);
+    }
+    if !json {
+        for error in &report.errors {
+            println!("! 没查到：{error}");
+        }
     }
     let items: Vec<_> = report
         .items
@@ -131,43 +307,55 @@ fn update(
         .filter(|i| asset.is_none_or(|a| a == i.asset))
         .collect();
     if items.is_empty() {
+        if json {
+            let empty_plan = kernel.plan_update(asset, &[])?;
+            return write_json(
+                out,
+                &PlanOutcome {
+                    plan: &empty_plan,
+                    applied: None,
+                },
+            );
+        }
         println!("没有可更新的项。");
         return Ok(());
     }
-    for item in &items {
-        println!(
-            "{}  {} → {}  {}{}",
-            item.asset,
-            item.from,
-            item.to,
-            item.projects.join("、"),
-            if item.scripts {
-                "  ‼ 含脚本变更"
-            } else {
-                ""
-            }
-        );
-        for file in &item.files {
-            let mark = match file.op {
-                FileOp::Add => "+",
-                FileOp::Remove => "−",
-                _ => "~",
-            };
-            let script = if file.script { "  ‼ 脚本" } else { "" };
+    if !json {
+        for item in &items {
             println!(
-                "  {mark} {}  +{} −{}{script}",
-                file.path, file.added, file.removed
+                "{}  {} → {}  {}{}",
+                item.asset,
+                item.from,
+                item.to,
+                item.projects.join("、"),
+                if item.scripts {
+                    "  ‼ 含脚本变更"
+                } else {
+                    ""
+                }
             );
-            if dry_run {
-                for line in &file.lines {
-                    use fangcun_core::library::diff::DiffKind;
-                    let prefix = match line.kind {
-                        DiffKind::Hunk => "",
-                        DiffKind::Context => "    ",
-                        DiffKind::Add => "  + ",
-                        DiffKind::Remove => "  - ",
-                    };
-                    println!("    {prefix}{}", line.text);
+            for file in &item.files {
+                let mark = match file.op {
+                    FileOp::Add => "+",
+                    FileOp::Remove => "−",
+                    _ => "~",
+                };
+                let script = if file.script { "  ‼ 脚本" } else { "" };
+                println!(
+                    "  {mark} {}  +{} −{}{script}",
+                    file.path, file.added, file.removed
+                );
+                if dry_run {
+                    for line in &file.lines {
+                        use fangcun_core::library::diff::DiffKind;
+                        let prefix = match line.kind {
+                            DiffKind::Hunk => "",
+                            DiffKind::Context => "    ",
+                            DiffKind::Add => "  + ",
+                            DiffKind::Remove => "  - ",
+                        };
+                        println!("    {prefix}{}", line.text);
+                    }
                 }
             }
         }
@@ -180,31 +368,46 @@ fn update(
             project_root_of(cwd).to_string_lossy().into_owned(),
         )]
     } else {
-        let all = kernel.projects()?;
-        projects
-            .iter()
-            .map(|name| {
-                all.iter()
-                    .find(|p| p.registered && (p.name == *name || p.id.0 == *name))
-                    .map(|p| p.id.clone())
-                    .ok_or_else(|| Error::NotFound(format!("已登记的项目 {name}")))
-            })
-            .collect::<Result<_>>()?
+        resolve_target_projects(kernel, projects)?
+            .into_iter()
+            .map(|p| ProjectId(p.to_string_lossy().into_owned()))
+            .collect()
     };
     let plan = kernel.plan_update(asset, &ids)?;
-    confirm_and_apply(kernel, &plan, yes)
+    confirm_and_apply(kernel, &plan, yes, json, out)
 }
 
 /// `fangcun secret`（F6、9.3）：值只从终端或标准输入读，不打印、不进记录。
-fn secret(kernel: &Kernel, action: SecretAction, yes: bool) -> Result<()> {
+fn secret(
+    kernel: &Kernel,
+    action: SecretAction,
+    yes: bool,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
     use fangcun_core::materializer::SecretOp;
-    use std::io::{BufRead, IsTerminal, Write};
+    use std::io::{BufRead, IsTerminal};
 
     match action {
         SecretAction::Set { name } => {
             fangcun_core::secrets::check_name(&name)?;
             let value = read_secret(&name)?;
             let op = kernel.secret_set(&name, &value)?;
+            if json {
+                let op_name = match op {
+                    SecretOp::Store => "store",
+                    SecretOp::Replace => "replace",
+                    SecretOp::Delete => "delete",
+                };
+                return write_json(
+                    out,
+                    &SecretMutation {
+                        name: &name,
+                        op: op_name,
+                        changed: true,
+                    },
+                );
+            }
             match op {
                 SecretOp::Store => println!("已存入钥匙串：{name}。值不记录。"),
                 _ => println!("已替换钥匙串里的 {name}。值不记录。"),
@@ -214,7 +417,17 @@ fn secret(kernel: &Kernel, action: SecretAction, yes: bool) -> Result<()> {
         SecretAction::Rm { name } => {
             fangcun_core::secrets::check_name(&name)?;
             if !yes {
-                if !std::io::stdin().is_terminal() {
+                if json || !std::io::stdin().is_terminal() {
+                    if json {
+                        return write_json(
+                            out,
+                            &SecretMutation {
+                                name: &name,
+                                op: "delete",
+                                changed: false,
+                            },
+                        );
+                    }
                     println!("没有删除：不在终端里运行。确认后加 --yes 再运行一次。");
                     return Ok(());
                 }
@@ -227,7 +440,18 @@ fn secret(kernel: &Kernel, action: SecretAction, yes: bool) -> Result<()> {
                     return Ok(());
                 }
             }
-            if kernel.secret_remove(&name)? {
+            let removed = kernel.secret_remove(&name)?;
+            if json {
+                return write_json(
+                    out,
+                    &SecretMutation {
+                        name: &name,
+                        op: "delete",
+                        changed: removed,
+                    },
+                );
+            }
+            if removed {
                 println!("已删除钥匙串里的 {name}。");
             } else {
                 println!("钥匙串里本来就没有 {name}。");
@@ -235,6 +459,9 @@ fn secret(kernel: &Kernel, action: SecretAction, yes: bool) -> Result<()> {
         }
         SecretAction::Ls => {
             let all = kernel.secrets()?;
+            if json {
+                return write_json(out, &all);
+            }
             if all.is_empty() {
                 println!(
                     "没有密钥：已登记项目的清单里没有 secret: 引用，钥匙串里也没有方寸的条目。"
@@ -321,8 +548,47 @@ fn ask_mode(kernel: &Kernel, root: &Path, yes: bool) -> Option<SyncMode> {
 
 /// 先打印变更计划，再问「应用？[y/N]」（第 5 节）。`--yes` 不问；不在终端里又没加
 /// `--yes` 时只打印不写，免得被脚本或 Agent 调用时卡在提问上。
-fn confirm_and_apply(kernel: &Kernel, plan: &ChangePlan, yes: bool) -> Result<()> {
-    use std::io::{BufRead, IsTerminal, Write};
+/// `--json` 模式下输出纯净 JSON（`{ plan, applied }`），非 `--yes` 时仅输出计划不落盘。
+fn confirm_and_apply(
+    kernel: &Kernel,
+    plan: &ChangePlan,
+    yes: bool,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    use std::io::{BufRead, IsTerminal};
+
+    if json {
+        if plan.blocked {
+            write_json(
+                out,
+                &PlanOutcome {
+                    plan,
+                    applied: None,
+                },
+            )?;
+            return Err(Error::Blocked(
+                "这份计划不能应用，原因见上面的提示".to_owned(),
+            ));
+        }
+        if plan.changes.is_empty() || !yes {
+            return write_json(
+                out,
+                &PlanOutcome {
+                    plan,
+                    applied: None,
+                },
+            );
+        }
+        let applied = kernel.apply(plan)?;
+        return write_json(
+            out,
+            &PlanOutcome {
+                plan,
+                applied: Some(applied),
+            },
+        );
+    }
 
     println!("{}", plan.title);
     for note in &plan.notes {
@@ -397,6 +663,7 @@ fn category_name(category: FindingCategory) -> &'static str {
         FindingCategory::Inconsistent => "不一致",
         FindingCategory::Detached => "脱节",
         FindingCategory::Secret => "密钥",
+        FindingCategory::InvalidRule => "规则配置有误",
     }
 }
 
@@ -443,7 +710,13 @@ fn print_doctor(report: &CheckupReport) {
         }
         match (finding.status, finding.ready) {
             (FindingStatus::Resolved, _) => println!("  已处理 · 已留快照"),
-            (_, true) => println!("  → {}", finding.action),
+            (_, true) => {
+                if let Some(asset) = finding.id.strip_prefix("duplicate:") {
+                    println!("  → {}（可运行 fangcun adopt {asset}）", finding.action);
+                } else {
+                    println!("  → {}", finding.action);
+                }
+            }
             (_, false) => match finding.category {
                 FindingCategory::GlobalTax => {
                     println!(
@@ -651,9 +924,7 @@ fn print_log(records: &[Record]) {
         }
     }
     println!();
-    println!(
-        "记录保存在 ~/.fangcun/journal。M0 只记体检：桌面应用启动、重新体检、fangcun doctor。"
-    );
+    println!("记录保存在 ~/.fangcun/journal。");
 }
 
 fn trigger_name(trigger: Trigger) -> &'static str {
@@ -663,5 +934,249 @@ fn trigger_name(trigger: Trigger) -> &'static str {
         Trigger::Watcher => "文件监听",
         Trigger::UpstreamCheck => "上游检查",
         Trigger::FirstLaunch => "首次启动",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use fangcun_core::Access;
+    use fangcun_core::paths::FangcunHome;
+    use std::fs;
+    use std::sync::Arc;
+
+    fn run_cli(kernel: &Kernel, cwd: &Path, args: &[&str]) -> Result<String> {
+        let cli = Cli::try_parse_from(args).expect("CLI 参数应合法");
+        let mut buf = Vec::new();
+        execute(kernel, cwd, cli, &mut buf)?;
+        Ok(String::from_utf8(buf).expect("UTF-8"))
+    }
+
+    #[test]
+    fn json_flag_emits_valid_json_and_disable_enable_roundtrip_works() {
+        let base = std::env::temp_dir().join(format!("fangcun-cli-d44-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let user_home = base.join("home");
+        let proj = user_home.join("demo");
+        fs::create_dir_all(proj.join(".git")).unwrap();
+        let global_skill = user_home.join(".claude/skills/lark-doc");
+        fs::create_dir_all(&global_skill).unwrap();
+        fs::write(
+            global_skill.join("SKILL.md"),
+            "---\nname: lark-doc\ndescription: doc\n---\nbody\n",
+        )
+        .unwrap();
+        fs::write(
+            proj.join("fangcun.toml"),
+            "[project]\ntargets = [\"claude-code\"]\nmode = \"link\"\n",
+        )
+        .unwrap();
+        fs::write(proj.join("fangcun.lock"), "version = 1\n").unwrap();
+
+        let home = FangcunHome::at(user_home.join(".fangcun"));
+        fs::create_dir_all(home.root()).unwrap();
+        fs::write(
+            home.projects_file(),
+            format!(
+                "[[project]]\npath = \"{}\"\nregistered = \"2026-12-13T00:00:00Z\"\n",
+                proj.display()
+            ),
+        )
+        .unwrap();
+
+        let secrets: Arc<dyn fangcun_core::secrets::SecretStore> =
+            Arc::new(fangcun_core::secrets::MemoryStore::default());
+        let kernel = Kernel::with_home(home, Access::ReadWrite)
+            .unwrap()
+            .with_origin(Trigger::Cli)
+            .with_user_home(&user_home)
+            .with_project(&proj)
+            .with_secret_store(secrets);
+
+        // 1. 只读命令 --json 输出均为合法 JSON。
+        let doc_json: serde_json::Value = serde_json::from_str(
+            &run_cli(&kernel, &proj, &["fangcun", "--json", "doctor"]).unwrap(),
+        )
+        .unwrap();
+        assert!(doc_json.get("findings").is_some());
+
+        let status_json: serde_json::Value = serde_json::from_str(
+            &run_cli(&kernel, &proj, &["fangcun", "status", "--json"]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status_json["hasManifest"], true);
+
+        let log_json: serde_json::Value =
+            serde_json::from_str(&run_cli(&kernel, &proj, &["fangcun", "log", "--json"]).unwrap())
+                .unwrap();
+        assert!(log_json.is_array());
+
+        let why_json: serde_json::Value = serde_json::from_str(
+            &run_cli(&kernel, &proj, &["fangcun", "why", "lark-doc", "--json"]).unwrap(),
+        )
+        .unwrap();
+        assert!(why_json.is_array());
+
+        let drift_json: serde_json::Value = serde_json::from_str(
+            &run_cli(&kernel, &proj, &["fangcun", "drift", "--json"]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(drift_json, serde_json::json!([]));
+
+        let secret_json: serde_json::Value = serde_json::from_str(
+            &run_cli(&kernel, &proj, &["fangcun", "secret", "ls", "--json"]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(secret_json, serde_json::json!([]));
+
+        // 2. disable 不带 --yes 仅出计划不落盘；带 --yes 落盘并返回 applied + snapshots。
+        let dry_disable: serde_json::Value = serde_json::from_str(
+            &run_cli(
+                &kernel,
+                &proj,
+                &[
+                    "fangcun",
+                    "disable",
+                    "lark-doc",
+                    "--project",
+                    proj.to_str().unwrap(),
+                    "--json",
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(dry_disable["applied"].is_null());
+        assert!(
+            !fs::read_to_string(proj.join("fangcun.toml"))
+                .unwrap()
+                .contains("[disable]")
+        );
+
+        let applied_disable: serde_json::Value = serde_json::from_str(
+            &run_cli(
+                &kernel,
+                &proj,
+                &[
+                    "fangcun",
+                    "disable",
+                    "lark-doc",
+                    "--project",
+                    proj.to_str().unwrap(),
+                    "--yes",
+                    "--json",
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(applied_disable["applied"]["record"].is_string());
+        let toml_disabled = fs::read_to_string(proj.join("fangcun.toml")).unwrap();
+        assert!(toml_disabled.contains("[disable]") && toml_disabled.contains("lark-doc"));
+
+        // 3. enable --yes --json 恢复并清掉空 [disable]。
+        let applied_enable: serde_json::Value = serde_json::from_str(
+            &run_cli(
+                &kernel,
+                &proj,
+                &[
+                    "fangcun",
+                    "enable",
+                    "lark-doc",
+                    "--project",
+                    proj.to_str().unwrap(),
+                    "--yes",
+                    "--json",
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(applied_enable["applied"]["record"].is_string());
+        assert!(
+            !fs::read_to_string(proj.join("fangcun.toml"))
+                .unwrap()
+                .contains("[disable]")
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_global_move_to_demotes_via_cli_and_emits_json() {
+        let base = std::env::temp_dir().join(format!("fangcun-cli-d43-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let user_home = base.join("home");
+        let proj = user_home.join("demo");
+        fs::create_dir_all(proj.join(".git")).unwrap();
+        fs::write(
+            proj.join("fangcun.toml"),
+            "[project]\ntargets = [\"claude-code\"]\nmode = \"link\"\n",
+        )
+        .unwrap();
+        fs::write(proj.join("fangcun.lock"), "version = 1\n").unwrap();
+        fs::write(
+            user_home.join(".claude.json"),
+            r#"{"mcpServers":{"demo-mcp":{"command":"echo","args":["hi"]}}}"#,
+        )
+        .unwrap();
+
+        let home = FangcunHome::at(user_home.join(".fangcun"));
+        fs::create_dir_all(home.root()).unwrap();
+        fs::write(
+            home.projects_file(),
+            format!(
+                "[[project]]\npath = \"{}\"\nregistered = \"2026-12-13T00:00:00Z\"\n",
+                proj.display()
+            ),
+        )
+        .unwrap();
+
+        let secrets: Arc<dyn fangcun_core::secrets::SecretStore> =
+            Arc::new(fangcun_core::secrets::MemoryStore::default());
+        let k1 = Kernel::with_home(home.clone(), Access::ReadWrite)
+            .unwrap()
+            .with_origin(Trigger::Cli)
+            .with_user_home(&user_home)
+            .with_project(&proj)
+            .with_secret_store(Arc::clone(&secrets));
+        let adopt = k1.plan_adopt("demo-mcp").unwrap();
+        k1.apply(&adopt).unwrap();
+
+        let k2 = Kernel::with_home(home, Access::ReadWrite)
+            .unwrap()
+            .with_origin(Trigger::Cli)
+            .with_user_home(&user_home)
+            .with_project(&proj)
+            .with_secret_store(secrets);
+        let out = run_cli(
+            &k2,
+            &proj,
+            &[
+                "fangcun",
+                "remove",
+                "demo-mcp",
+                "--global",
+                "--move-to",
+                proj.to_str().unwrap(),
+                "--yes",
+                "--json",
+            ],
+        )
+        .unwrap();
+        let val: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(val["applied"]["record"].is_string());
+        assert!(
+            fs::read_to_string(proj.join("fangcun.toml"))
+                .unwrap()
+                .contains("[mcp.demo-mcp]")
+        );
+        let claude_after: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(user_home.join(".claude.json")).unwrap())
+                .unwrap();
+        assert!(claude_after["mcpServers"].get("demo-mcp").is_none());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

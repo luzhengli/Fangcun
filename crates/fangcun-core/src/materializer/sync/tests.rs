@@ -1166,6 +1166,8 @@ fn record_ids_stay_unique_across_kernels() {
 
 // 批 6：MCP 入库、从全局移除、fangcun add、体检的处理进度。
 mod batch6;
+// Redesign B 安全底座、P0/P1 与 Antigravity Guard B/C/D 回归测试。
+mod redesign_b;
 
 /// 资产库页（6.4、M1-42）：锁里固定的版本列出项目，全局层来源未知的等着收编，收编后进库。
 #[test]
@@ -1225,4 +1227,245 @@ fn library_overview_lists_pins_and_unknowns() {
         stray.versions
     );
     assert_eq!(view.unknown, 0);
+}
+
+/// D-43：全局下沉（含 MCP 明文密钥共享 `~/.claude.json` 与多项目 skill）单份原子计划 + 一键整笔回滚。
+#[test]
+fn demote_global_moves_skill_and_mcp_to_multiple_projects_and_rolls_back_atomically() {
+    let f = fixture("demote-global");
+    let proj2 = f.user_home.join("proj2");
+    fs::create_dir_all(proj2.join(".git")).unwrap();
+    write(&proj2.join("AGENTS.md"), "# 规则\n");
+    write(&proj2.join("fangcun.toml"), &manifest("link", "", false));
+    crate::registry::register_found(&f.home, &[f.proj.clone(), proj2.clone()]).unwrap();
+
+    // 1. 两个项目先初始化锁。
+    let k = kernel(&f);
+    lock_and_sync(&k, &f, &manifest("link", "", false));
+    let lock2 = k.plan_lock(&proj2).unwrap();
+    k.apply(&lock2).unwrap();
+    let sync2 = k.plan_sync(&proj2).unwrap();
+    k.apply(&sync2).unwrap();
+
+    // 2. 全局未收录 skill 必须报 NotAdopted。
+    let global_skill = f.user_home.join(".claude/skills/tdd");
+    write(
+        &global_skill.join("SKILL.md"),
+        "---\nname: tdd\ndescription: tdd\n---\nbody\n",
+    );
+    let k = kernel(&f);
+    assert!(matches!(
+        k.plan_demote_global(&["tdd".to_owned()], &[f.proj.clone(), proj2.clone()]),
+        Err(crate::Error::NotAdopted(_))
+    ));
+
+    // 3. 全局放入带明文密钥的 MCP（~/.claude.json）先收编进资产库，再原子下沉到两个项目。
+    let claude_json = f.user_home.join(".claude.json");
+    let orig_claude_json = r#"{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {
+        "GITHUB_TOKEN": "ghp_demote_secret_123456"
+      }
+    },
+    "keep-me": {
+      "command": "echo",
+      "args": ["ok"]
+    }
+  }
+}
+"#;
+    write(&claude_json, orig_claude_json);
+    let secrets: std::sync::Arc<dyn crate::secrets::SecretStore> =
+        std::sync::Arc::new(crate::secrets::MemoryStore::default());
+    let k = kernel(&f).with_secret_store(std::sync::Arc::clone(&secrets));
+    let adopt_mcp = k.plan_adopt("github").unwrap();
+    k.apply(&adopt_mcp).unwrap();
+
+    let k = kernel(&f).with_secret_store(std::sync::Arc::clone(&secrets));
+    let demote_mcp = k
+        .plan_demote_global(&["github".to_owned()], &[f.proj.clone(), proj2.clone()])
+        .unwrap();
+    assert!(!demote_mcp.blocked, "{:?}", demote_mcp.notes);
+    let applied_mcp = k.apply(&demote_mcp).unwrap();
+    assert!(
+        applied_mcp.snapshots.len() >= 3,
+        "应为全局层与两个目标项目各留一份快照：{:?}",
+        applied_mcp.snapshots
+    );
+
+    // 验证：全局 mcpServers.github 已移除且 keep-me 仍在；两个项目的个人层与 .mcp.json 均已同步写入。
+    let after_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert!(after_json["mcpServers"].get("github").is_none());
+    assert!(after_json["mcpServers"].get("keep-me").is_some());
+    for root in [&f.proj, &proj2] {
+        let m = fs::read_to_string(root.join("fangcun.toml")).unwrap();
+        assert!(m.contains("[mcp.github]"), "{m}");
+        let mcp_json = fs::read_to_string(root.join(".mcp.json")).unwrap();
+        assert!(mcp_json.contains("${GITHUB_TOKEN}"), "{mcp_json}");
+        assert!(!mcp_json.contains("ghp_demote_secret_123456"));
+        let key = root.to_string_lossy().into_owned();
+        assert_eq!(
+            after_json["projects"][&key]["mcpServers"]["github"]["env"]["GITHUB_TOKEN"],
+            "ghp_demote_secret_123456"
+        );
+    }
+
+    // 整笔原子回滚：恢复全局 github，清除两个项目的清单与个人层条目。
+    let rb = k.plan_rollback_record(&applied_mcp.record).unwrap();
+    assert!(!rb.blocked, "{:?}", rb.notes);
+    k.apply(&rb).unwrap();
+    assert_eq!(fs::read_to_string(&claude_json).unwrap(), orig_claude_json);
+    for root in [&f.proj, &proj2] {
+        let m = fs::read_to_string(root.join("fangcun.toml")).unwrap();
+        assert!(!m.contains("[mcp.github]"), "{m}");
+    }
+    assert!(
+        !fs::read_to_string(f.proj.join(".mcp.json"))
+            .unwrap()
+            .contains("github")
+    );
+    assert!(!proj2.join(".mcp.json").exists());
+
+    // 4. 再测带来源的全局 skill 下沉到两个项目 + 原子回滚。
+    let library = crate::library::Library::open(&f.home).unwrap();
+    let sources = crate::library::source::Sources::open(&f.home)
+        .with_github_base(format!("file://{}", f.base.join("github").display()));
+    let resolved = sources
+        .resolve_skill(
+            &library,
+            "tdd",
+            &crate::model::SourceRef("github:acme/skills".to_owned()),
+            None,
+            None,
+        )
+        .unwrap();
+    let obj = library.locate(&resolved.version.hash).unwrap().unwrap();
+    fs::remove_dir_all(&global_skill).unwrap();
+    std::os::unix::fs::symlink(&obj, &global_skill).unwrap();
+
+    let k = kernel(&f);
+    let demote_skill = k
+        .plan_demote_global(&["tdd".to_owned()], &[f.proj.clone(), proj2.clone()])
+        .unwrap();
+    assert!(!demote_skill.blocked, "{:?}", demote_skill.notes);
+    let applied_skill = k.apply(&demote_skill).unwrap();
+    assert!(!global_skill.exists());
+    for root in [&f.proj, &proj2] {
+        assert!(root.join(".agents/skills/tdd").exists());
+        assert!(root.join(".claude/skills/tdd").exists());
+        assert!(
+            fs::read_to_string(root.join("fangcun.toml"))
+                .unwrap()
+                .contains("tdd =")
+        );
+    }
+    let rb_skill = k.plan_rollback_record(&applied_skill.record).unwrap();
+    assert!(!rb_skill.blocked, "{:?}", rb_skill.notes);
+    k.apply(&rb_skill).unwrap();
+    assert!(fs::symlink_metadata(&global_skill).is_ok());
+    for root in [&f.proj, &proj2] {
+        assert!(!root.join(".agents/skills/tdd").exists());
+        assert!(
+            !fs::read_to_string(root.join("fangcun.toml"))
+                .unwrap()
+                .contains("tdd =")
+        );
+    }
+}
+
+/// D-44：ManifestEdit 的 SetVersion / SetBudget / Remove 通过 plan_sync_with 走变更计划、快照与回滚。
+#[test]
+fn manifest_direct_edits_set_version_budget_and_remove_apply_and_rollback() {
+    use crate::manifest::ManifestEdit;
+    use crate::model::{AssetKind, VersionPolicy};
+
+    let f = fixture("manifest-direct-edits");
+    let k = kernel(&f);
+    lock_and_sync(&k, &f, &manifest("link", TDD_DECL, false));
+
+    let lock_before = crate::manifest::Lock::load(&f.proj).unwrap().unwrap();
+    let commit = lock_before.skills["tdd"].commit.clone().unwrap();
+    let short_pin = commit[..7].to_owned();
+
+    // 1. SetBudget + SetVersion(Pin 当前提交)：离线换约束并改常驻预算。
+    let plan1 = k
+        .plan_sync_with(
+            &f.proj,
+            &[
+                ManifestEdit::SetBudget { budget: Some(7500) },
+                ManifestEdit::SetVersion {
+                    kind: AssetKind::Skill,
+                    name: "tdd".to_owned(),
+                    policy: VersionPolicy::Pin(short_pin.clone()),
+                },
+            ],
+        )
+        .unwrap();
+    assert!(!plan1.blocked, "{:?}", plan1.notes);
+    let applied1 = k.apply(&plan1).unwrap();
+
+    let toml1 = fs::read_to_string(f.proj.join("fangcun.toml")).unwrap();
+    assert!(toml1.contains("budget = 7500"), "{toml1}");
+    assert!(toml1.contains(&format!("pin = \"{short_pin}\"")), "{toml1}");
+    let lock1 = crate::manifest::Lock::load(&f.proj).unwrap().unwrap();
+    assert_eq!(lock1.skills["tdd"].pin.as_deref(), Some(short_pin.as_str()));
+    assert_eq!(lock1.skills["tdd"].track, None);
+    let ctx = k
+        .effective_context(
+            &f.proj,
+            &crate::model::ToolId::from(crate::model::ToolId::CLAUDE_CODE),
+        )
+        .unwrap();
+    assert_eq!(ctx.budget.limit.0, 7500);
+
+    // 2. SetVersion(Track) + SetBudget(None)。
+    let plan2 = k
+        .plan_sync_with(
+            &f.proj,
+            &[
+                ManifestEdit::SetBudget { budget: None },
+                ManifestEdit::SetVersion {
+                    kind: AssetKind::Skill,
+                    name: "tdd".to_owned(),
+                    policy: VersionPolicy::Track("main".to_owned()),
+                },
+            ],
+        )
+        .unwrap();
+    assert!(!plan2.blocked, "{:?}", plan2.notes);
+    k.apply(&plan2).unwrap();
+    let toml2 = fs::read_to_string(f.proj.join("fangcun.toml")).unwrap();
+    assert!(!toml2.contains("budget ="), "{toml2}");
+    assert!(toml2.contains("track = \"main\""), "{toml2}");
+    assert!(!toml2.contains("pin ="), "{toml2}");
+
+    // 3. Remove(Skill, "tdd")：清单、锁、.agents/skills/tdd 与 .claude/skills/tdd 一并清理，回滚全部复原。
+    let plan3 = k
+        .plan_sync_with(
+            &f.proj,
+            &[ManifestEdit::Remove {
+                kind: AssetKind::Skill,
+                name: "tdd".to_owned(),
+            }],
+        )
+        .unwrap();
+    assert!(!plan3.blocked, "{:?}", plan3.notes);
+    let applied3 = k.apply(&plan3).unwrap();
+    assert!(!f.proj.join(".agents/skills/tdd").exists());
+    assert!(!f.proj.join(".claude/skills/tdd").exists());
+    let lock3 = crate::manifest::Lock::load(&f.proj).unwrap().unwrap();
+    assert!(!lock3.skills.contains_key("tdd"));
+
+    let rb3 = k.plan_rollback_record(&applied3.record).unwrap();
+    assert!(!rb3.blocked, "{:?}", rb3.notes);
+    k.apply(&rb3).unwrap();
+    assert!(f.proj.join(".agents/skills/tdd").exists());
+    assert!(f.proj.join(".claude/skills/tdd").exists());
+    let lock_rb = crate::manifest::Lock::load(&f.proj).unwrap().unwrap();
+    assert!(lock_rb.skills.contains_key("tdd"));
+    let _ = applied1;
 }

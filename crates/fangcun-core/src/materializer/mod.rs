@@ -15,16 +15,18 @@
 pub mod adopt;
 pub mod drift;
 pub mod global_remove;
+pub mod jsonc;
 pub mod ledger;
 pub mod rollback;
-mod scope;
+pub(crate) mod scope;
+pub mod secret_migrate;
 pub mod snapshot;
 pub mod sync;
 
 pub use scope::{Target, WriteScope};
 pub use snapshot::SnapshotScope;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -58,6 +60,9 @@ pub struct Change {
     pub path: PathBuf,
     /// 这一行做什么，例如「链接到 tdd@a1b2c3」「新增键 mcpServers.github」。
     pub detail: String,
+    /// 可选的脱敏统一差异预览（§6.1 #14，严守规则 9：已经过台账与敏感模式双重脱敏）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
 }
 
 /// 变更计划（6.8）。同步、收编、升级、回滚、转成套装、从全局移除都用它。
@@ -78,6 +83,15 @@ pub struct ChangePlan {
     /// 不能应用：例如回滚时有文件被后来的变更改过（6.7 回滚规则第 6 条）。原因在 `notes` 里，
     /// 界面把「应用」置灰。
     pub blocked: bool,
+    /// 计划是否包含钥匙串写入（回滚预览须提醒钥匙串条目不会自动删除）。
+    #[serde(default)]
+    pub writes_keychain: bool,
+    /// 计划是否包含不可通过快照自动撤销的外部变更（如推送回本地源仓库、覆写钥匙串）。
+    #[serde(default)]
+    pub irrevocable: bool,
+    /// 计划触及的主项目目录以外的展示路径（例如 `~/.claude.json`），供前端底条判断是否升级确认弹层。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_paths: Vec<String>,
     #[serde(skip)]
     #[ts(skip)]
     pub(crate) body: Option<PlanBody>,
@@ -97,8 +111,16 @@ pub(crate) struct PlanBody {
     pub actions: Vec<Action>,
     /// 要存进钥匙串的密钥（M1-17：登记时把明文迁进去）。应用时先存，各记一条密钥记录。
     pub secrets: Vec<SecretWrite>,
-    /// 回流（M1-15）：文件写完后把本地来源的分支挪到出计划时造好的提交。
+    /// 干跑期间延迟的资产库写入，直到 `apply` 才真正落盘 `library/objects` 与 `index.sqlite`（QA-02）。
+    pub ingests: Vec<crate::library::PendingIngest>,
+    /// 回流（M1-15）：直接构造好的提交（保留兼容）。
     pub promotions: Vec<crate::library::source::Promotion>,
+    /// 干跑延迟回流（QA-02）：直到 `apply` 才构造 git 对象、回填 commit 并推进分支。
+    pub pending_promotions: Vec<crate::library::source::PendingPromotion>,
+    /// 计划包含不可撤销动作（推送源仓库、覆写钥匙串等）。
+    pub irrevocable: bool,
+    /// 不可撤销的原因说明（落入活动记录）。
+    pub irrevocable_reason: Option<String>,
     /// 处理的是哪项资产（漂移、升级）：记进活动记录，待处理那条据此算已处理。
     pub subject: Option<crate::journal::Subject>,
     /// 体检报告的一键动作处理的是哪条发现（M1-28）：记进活动记录，体检的处理进度据此算。
@@ -108,11 +130,15 @@ pub(crate) struct PlanBody {
     pub redactions: Vec<snapshot::Redaction>,
 }
 
-/// 一个要存进钥匙串的密钥。
+/// 一个要存进钥匙串的密钥（B12：携带预览时的预期存在性与指纹及显式覆盖授权）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SecretWrite {
     pub name: String,
     pub value: crate::secrets::SecretValue,
+    /// 预览时钥匙串里该条目的预期内容 SHA-256 指纹；`None` 表示预期不存在。
+    pub expected_hash: Option<String>,
+    /// 是否获得用户显式覆盖授权。为 `false` 时若 apply 发现钥匙串已有不同值则报 `StalePlan`。
+    pub allow_overwrite: bool,
 }
 
 /// 钥匙串里一个条目在计划和记录里的写法，例如「钥匙串 · fangcun / github-token」。
@@ -171,6 +197,8 @@ pub(crate) fn secret_record(
         output: None,
         subject: None,
         finding: None,
+        irrevocable_reason: Some("钥匙串条目不留快照，不能回滚".to_owned()),
+        revert_hint: None,
     }
 }
 
@@ -182,8 +210,10 @@ pub(crate) struct Action {
     pub before: State,
     pub after: After,
     /// 上级目录在这份计划里由软链或文件换成目录：这个路径原来「不存在」是推出来的
-    /// （磁盘上读会顺着旧软链读到别处），不核对、不另进快照，回滚时由上级目录的快照还原。
+    /// （磁盘上读会顺着旧软链读到别处），不核对原磁盘状态，但按 `Absent` 记入快照（B15）。
     pub implied: bool,
+    /// 全局层专属操作标记（B04）：apply 时强制要求 `scope.check_global`，绝不允许落入项目目录。
+    pub require_global: bool,
 }
 
 /// 一个路径现在的样子。文件只记哈希。
@@ -245,6 +275,12 @@ pub struct PlanBuilder {
     /// 打开时加的动作不单独列一行：例如替换整个目录时里面的每个文件，由目录那一行概括。
     /// 动作照样进快照、照样核对。
     quiet: bool,
+    /// 全局层专属模式（B04）：开启期间加入的动作强制要求落入 `Target::Global`。
+    require_global: bool,
+    /// O(1) 路径索引：消除大计划（adopt/vendor/rollback）构造时的 O(N² × depth) 扫描。
+    touched: HashSet<PathBuf>,
+    planned_dirs: HashSet<PathBuf>,
+    replaced_dirs: HashSet<PathBuf>,
 }
 
 impl PlanBuilder {
@@ -259,7 +295,11 @@ impl PlanBuilder {
                 reverts: None,
                 actions: Vec::new(),
                 secrets: Vec::new(),
+                ingests: Vec::new(),
                 promotions: Vec::new(),
+                pending_promotions: Vec::new(),
+                irrevocable: false,
+                irrevocable_reason: None,
                 subject: None,
                 finding: None,
                 redactions: Vec::new(),
@@ -268,6 +308,10 @@ impl PlanBuilder {
             notes: Vec::new(),
             blocked: false,
             quiet: false,
+            require_global: false,
+            touched: HashSet::new(),
+            planned_dirs: HashSet::new(),
+            replaced_dirs: HashSet::new(),
         }
     }
 
@@ -291,6 +335,11 @@ impl PlanBuilder {
         self.quiet = quiet;
     }
 
+    /// 切换全局层专属校验模式（B04）：开启后写入的动作在 apply 时必须通过 `scope.check_global`。
+    pub fn set_require_global(&mut self, require_global: bool) {
+        self.require_global = require_global;
+    }
+
     /// 这份计划不能应用，原因写在提示里。
     pub fn block(&mut self) {
         self.blocked = true;
@@ -303,12 +352,103 @@ impl PlanBuilder {
 
     /// 计划里已经有动作的路径。
     pub fn touches(&self, path: &Path) -> bool {
-        self.body.actions.iter().any(|a| a.path == path)
+        self.touched.contains(path)
+    }
+
+    /// 计划里已经排进来的文件字节内容（同一份计划里多次修改共享配置如 `~/.claude.json` 时，后续步骤在此基础上合并）。
+    pub fn planned_bytes(&self, path: &Path) -> Option<&[u8]> {
+        if !self.touched.contains(path) {
+            return None;
+        }
+        self.body.actions.iter().rev().find_map(|action| {
+            if action.path == path {
+                match &action.after {
+                    After::File { bytes, .. } => Some(bytes.as_slice()),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        })
+    }
+
+    /// 计划里已经排进来的待存密钥（如全局下沉同笔把明文迁入钥匙串时，后续项目同步可直接复用）。
+    pub fn planned_secret(&self, name: &str) -> Option<&crate::secrets::SecretValue> {
+        self.body
+            .secrets
+            .iter()
+            .rev()
+            .find(|s| s.name == name)
+            .map(|s| &s.value)
     }
 
     /// 计划里有没有要写的东西。
     pub fn is_empty(&self) -> bool {
         self.body.actions.is_empty()
+            && self.body.secrets.is_empty()
+            && self.body.ingests.is_empty()
+            && self.body.promotions.is_empty()
+            && self.body.pending_promotions.is_empty()
+    }
+
+    /// 延迟到 `apply` 时执行的资产库入库（QA-02：干跑零副作用）。
+    pub(crate) fn defer_ingest(&mut self, ingest: crate::library::PendingIngest) {
+        if !self.body.ingests.iter().any(|existing| existing == &ingest) {
+            self.body.ingests.push(ingest);
+        }
+    }
+
+    /// 批量追加延迟入库项。
+    pub(crate) fn defer_ingests(&mut self, ingests: Vec<crate::library::PendingIngest>) {
+        for ingest in ingests {
+            self.defer_ingest(ingest);
+        }
+    }
+
+    /// 延迟入库并添加一条可见预览行（例如仅备份进技能库的 MCP）。
+    pub(crate) fn defer_ingest_visible(
+        &mut self,
+        ingest: crate::library::PendingIngest,
+        path: &Path,
+        detail: impl Into<String>,
+    ) {
+        self.defer_ingest(ingest);
+        if !self.quiet {
+            self.changes.push(Change {
+                op: ChangeOp::Add,
+                path: path.to_path_buf(),
+                detail: detail.into(),
+                diff: None,
+            });
+        }
+    }
+
+    /// 查找本计划里已暂存的内存或目录 skill 快照（`Link`/`Vendor` 同步干跑时免落盘直接取文件）。
+    pub(crate) fn pending_skill_files(
+        &self,
+        hash: &ContentHash,
+    ) -> Option<Vec<crate::library::IngestFile>> {
+        self.body.ingests.iter().find_map(|ingest| match ingest {
+            crate::library::PendingIngest::SkillFiles {
+                expected_hash,
+                files,
+                ..
+            } if expected_hash == hash => Some(files.clone()),
+            crate::library::PendingIngest::SkillDir {
+                expected_hash, dir, ..
+            } if expected_hash == hash => crate::library::snapshot_dir_files(dir)
+                .ok()
+                .map(|(_, _, files)| files),
+            _ => None,
+        })
+    }
+
+    /// 标记此计划包含不可撤销的外部动作（如覆写钥匙串）。
+    pub fn mark_irrevocable(&mut self, reason: impl Into<String>) {
+        self.body.irrevocable = true;
+        if self.body.irrevocable_reason.is_none() {
+            self.body.irrevocable_reason = Some(reason.into());
+        }
     }
 
     #[must_use]
@@ -344,16 +484,36 @@ impl PlanBuilder {
     /// 回流（9.3）：写本地来源目录（它这次算在写入范围里，快照单独一个范围），应用后挪分支。
     pub fn promotes(&mut self, promotion: crate::library::source::Promotion) {
         self.body.registers.push(promotion.repo.clone());
+        self.body.irrevocable = true;
+        self.body.irrevocable_reason = Some("已提交到本地源仓库，无法通过快照自动撤销".to_owned());
         self.changes.push(Change {
             op: ChangeOp::Modify,
             path: promotion.repo.join(".git"),
             detail: format!(
-                "在 {} 分支上提交 {}（应用后挪分支；回滚不撤销这个提交）",
+                "在 {} 分支上提交 {}（应用后挪分支；无法自动撤销）",
                 promotion.branch,
                 &promotion.commit[..promotion.commit.len().min(7)]
             ),
+            diff: None,
         });
         self.body.promotions.push(promotion);
+    }
+
+    /// 干跑延迟回流（QA-02、QA-03）：出计划时不写 `.git/objects`，应用时构造提交并推进分支。
+    pub fn defer_promote(&mut self, pending: crate::library::source::PendingPromotion) {
+        self.body.registers.push(pending.repo.clone());
+        self.body.irrevocable = true;
+        self.body.irrevocable_reason = Some("已提交到本地源仓库，无法通过快照自动撤销".to_owned());
+        self.changes.push(Change {
+            op: ChangeOp::Modify,
+            path: pending.repo.join(".git"),
+            detail: format!(
+                "在 {} 分支上生成新提交（应用时写入源仓库；无法自动撤销）",
+                pending.branch
+            ),
+            diff: None,
+        });
+        self.body.pending_promotions.push(pending);
     }
 
     pub fn write_file(
@@ -389,16 +549,41 @@ impl PlanBuilder {
         self.push(path, After::Symlink(target.to_path_buf()), detail.into())
     }
 
-    /// 应用时把一个密钥存进钥匙串（登记时迁移明文）。计划里列一行，值不列。
+    /// 应用时把一个密钥存进钥匙串（仅允许新增或值已相同；若并发被他人写入不同值则 apply 报 StalePlan，B12）。
     pub fn store_secret(&mut self, name: &str, value: crate::secrets::SecretValue) {
         self.changes.push(Change {
             op: ChangeOp::Add,
             path: PathBuf::from(keychain_label(name)),
             detail: "存入 · 值不记录".to_owned(),
+            diff: None,
         });
         self.body.secrets.push(SecretWrite {
             name: name.to_owned(),
             value,
+            expected_hash: None,
+            allow_overwrite: false,
+        });
+    }
+
+    /// 应用时显式覆盖钥匙串里的已有条目（不可撤销，apply 时复核预期指纹，B12）。
+    pub fn replace_secret(
+        &mut self,
+        name: &str,
+        value: crate::secrets::SecretValue,
+        expected_hash: Option<String>,
+    ) {
+        self.mark_irrevocable(format!("覆盖钥匙串里的 {name}（不可自动撤销）"));
+        self.changes.push(Change {
+            op: ChangeOp::Modify,
+            path: PathBuf::from(keychain_label(name)),
+            detail: "覆盖已有条目 · 值不记录 · 不可撤销".to_owned(),
+            diff: None,
+        });
+        self.body.secrets.push(SecretWrite {
+            name: name.to_owned(),
+            value,
+            expected_hash,
+            allow_overwrite: true,
         });
     }
 
@@ -411,6 +596,40 @@ impl PlanBuilder {
         if !matches!(after, After::Absent) {
             self.ensure_parents(path)?;
         }
+        // 同一份计划里多次改写同一文件（如全局下沉同时改 ~/.claude.json 的全局键与项目个人键）：
+        // 合并为单条 Action，保留磁盘原始 `before` 状态以确保单快照与原子回滚。
+        if self.touched.contains(path)
+            && matches!(after, After::File { .. })
+            && let Some(existing) = self
+                .body
+                .actions
+                .iter_mut()
+                .rev()
+                .find(|a| a.path == path && matches!(a.after, After::File { .. }))
+        {
+            existing.after = after;
+            if !self.quiet {
+                if let Some(change) = self.changes.iter_mut().rev().find(|c| c.path == path) {
+                    if !detail.is_empty() && change.detail != detail {
+                        change.detail.push('；');
+                        change.detail.push_str(&detail);
+                    }
+                } else {
+                    let op = if existing.before == State::Absent {
+                        ChangeOp::Add
+                    } else {
+                        ChangeOp::Modify
+                    };
+                    self.changes.push(Change {
+                        op,
+                        path: path.to_path_buf(),
+                        detail,
+                        diff: None,
+                    });
+                }
+            }
+            return Ok(());
+        }
         let implied = self.under_replaced(path);
         let before = if implied {
             State::Absent
@@ -422,43 +641,47 @@ impl PlanBuilder {
             (_, After::Absent) => ChangeOp::Remove,
             _ => ChangeOp::Modify,
         };
+        let path_buf = path.to_path_buf();
         if !self.quiet {
             self.changes.push(Change {
                 op,
-                path: path.to_path_buf(),
+                path: path_buf.clone(),
                 detail,
+                diff: None,
             });
         }
+        self.touched.insert(path_buf.clone());
+        if after == After::Dir {
+            self.planned_dirs.insert(path_buf.clone());
+            if matches!(before, State::Symlink(_) | State::File(_)) {
+                self.replaced_dirs.insert(path_buf.clone());
+            }
+        }
         self.body.actions.push(Action {
-            path: path.to_path_buf(),
+            path: path_buf,
             before,
             after,
             implied,
+            require_global: self.require_global,
         });
         Ok(())
     }
 
     /// 某个上级目录在这份计划里由软链或文件换成了目录。
     pub(crate) fn under_replaced(&self, path: &Path) -> bool {
-        path.ancestors().skip(1).any(|dir| {
-            self.body.actions.iter().any(|a| {
-                a.path == dir
-                    && a.after == After::Dir
-                    && matches!(a.before, State::Symlink(_) | State::File(_))
-            })
-        })
+        if self.replaced_dirs.is_empty() {
+            return false;
+        }
+        path.ancestors()
+            .skip(1)
+            .any(|dir| self.replaced_dirs.contains(dir))
     }
 
     /// 缺的上层目录也写成动作，这样它们进快照，回滚时一起删掉。
     fn ensure_parents(&mut self, path: &Path) -> Result<()> {
         let mut missing = Vec::new();
         for dir in path.ancestors().skip(1) {
-            let planned = self
-                .body
-                .actions
-                .iter()
-                .any(|a| a.path == dir && a.after == After::Dir);
-            if planned {
+            if self.planned_dirs.contains(dir) {
                 break;
             }
             let replaced = self.under_replaced(dir);
@@ -468,26 +691,196 @@ impl PlanBuilder {
             missing.push((dir.to_path_buf(), replaced));
         }
         for (dir, implied) in missing.into_iter().rev() {
+            self.touched.insert(dir.clone());
+            self.planned_dirs.insert(dir.clone());
             self.body.actions.push(Action {
                 path: dir,
                 before: State::Absent,
                 after: After::Dir,
                 implied,
+                require_global: false,
             });
         }
         Ok(())
     }
 
     pub fn build(self, id: u32) -> ChangePlan {
+        let writes_keychain = !self.body.secrets.is_empty();
+        let irrevocable = self.body.irrevocable
+            || !self.body.promotions.is_empty()
+            || !self.body.pending_promotions.is_empty();
         ChangePlan {
             id,
             title: self.title,
             changes: self.changes,
             notes: self.notes,
             blocked: self.blocked,
+            writes_keychain,
+            irrevocable,
+            external_paths: Vec::new(),
             body: Some(self.body),
         }
     }
+}
+
+/// 统一把展示给界面/命令行的路径格式化为项目相对路径、`~/.fangcun/...` 或 `~/...`（QA-20）。
+pub(crate) fn format_display_path(
+    path: &Path,
+    primary_project: Option<&Path>,
+    user_home: &Path,
+    fangcun_home: &FangcunHome,
+) -> String {
+    if !path.is_absolute() {
+        return path.display().to_string();
+    }
+    if let Some(root) = primary_project {
+        if let Ok(rel) = path.strip_prefix(root) {
+            let s = rel.to_string_lossy().replace('\\', "/");
+            if !s.is_empty() {
+                return s;
+            }
+        }
+        let canon_root = crate::scanner::fsutil::canonical(root);
+        let canon_path = crate::scanner::fsutil::canonical(path);
+        if let Ok(rel) = canon_path.strip_prefix(&canon_root) {
+            let s = rel.to_string_lossy().replace('\\', "/");
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    if let Ok(rel) = path.strip_prefix(fangcun_home.root()) {
+        let s = rel.to_string_lossy().replace('\\', "/");
+        return if s.is_empty() {
+            "~/.fangcun".to_owned()
+        } else {
+            format!("~/.fangcun/{s}")
+        };
+    }
+    crate::scanner::fsutil::display_path(path, user_home)
+}
+
+/// 给 `Kernel::issue` 调用：
+/// 1. 计算项目外路径 `external_paths`（供前端底条判断是否升级确认弹层）；
+/// 2. 为文本文件变更生成经双重脱敏（规则 9）的 `Change.diff`；
+/// 3. 将 `Change.path` 规范为短展示路径（QA-20）。
+pub(crate) fn prepare_plan_for_ipc(plan: &mut ChangePlan, home: &FangcunHome, user_home: &Path) {
+    let Some(body) = &plan.body else {
+        return;
+    };
+    let primary_project = match &body.primary {
+        SnapshotScope::Project(root) => Some(root.as_path()),
+        SnapshotScope::Global => None,
+    };
+    let primary_canon = primary_project.map(crate::scanner::fsutil::canonical);
+    let home_root = home.root();
+    let home_canon = crate::scanner::fsutil::canonical(home_root);
+
+    // 收集本项目外被触及的路径（不含方寸自身 `~/.fangcun/` 状态目录）。
+    let mut external = std::collections::BTreeSet::new();
+    if let Some(proj_canon) = &primary_canon {
+        for action in &body.actions {
+            let path = &action.path;
+            if path.starts_with(home_root) {
+                continue;
+            }
+            let canon = crate::scanner::fsutil::canonical(path);
+            if canon.starts_with(&home_canon) || canon.starts_with(proj_canon) {
+                continue;
+            }
+            external.insert(format_display_path(path, primary_project, user_home, home));
+        }
+    }
+    plan.external_paths = external.into_iter().collect();
+
+    // 准备规则 9 脱敏用的已知明文表（台账个人层 + 计划红线 + 计划待存钥匙串）。
+    let all_paths: Vec<&Path> = body.actions.iter().map(|a| a.path.as_path()).collect();
+    let mut known = ledger::redactions(home, user_home, &all_paths);
+    known.extend(body.redactions.iter().cloned());
+    for secret in &body.secrets {
+        known.push((secret.name.clone(), secret.value.clone()));
+    }
+
+    // 为可见文本变更生成脱敏 unified diff，并格式化 `Change.path`。
+    for change in &mut plan.changes {
+        if let Some(action) = body.actions.iter().rev().find(|a| {
+            a.path == change.path && matches!(a.after, After::File { .. } | After::Absent)
+        }) && change.diff.is_none()
+        {
+            change.diff = build_redacted_diff(action, &known);
+        }
+        change.path = PathBuf::from(format_display_path(
+            &change.path,
+            primary_project,
+            user_home,
+            home,
+        ));
+    }
+}
+
+const MAX_DIFF_LINES: usize = 64;
+const MAX_DIFF_BYTES: usize = 8 * 1024;
+
+fn build_redacted_diff(
+    action: &Action,
+    known: &[(String, crate::secrets::SecretValue)],
+) -> Option<String> {
+    // B06：工具个人层配置（如 ~/.claude.json）含本机明文密钥，仅展示字段级变更摘要，不吐原始 diff。
+    if action
+        .path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == ".claude.json")
+    {
+        return None;
+    }
+    let old_text = match &action.before {
+        State::File(_) => {
+            let bytes = fs::read(&action.path).ok()?;
+            if bytes.len() > 64 * 1024 {
+                return None;
+            }
+            String::from_utf8(bytes).ok()?
+        }
+        State::Absent => String::new(),
+        _ => return None,
+    };
+    let new_text = match &action.after {
+        After::File { bytes, .. } => {
+            if bytes.len() > 64 * 1024 {
+                return None;
+            }
+            String::from_utf8(bytes.clone()).ok()?
+        }
+        After::Absent => String::new(),
+        _ => return None,
+    };
+    if old_text == new_text {
+        return None;
+    }
+    // B05：对 JSON/JSONC/TOML 结构化脱敏；若敏感配置文件无法可靠解析则直接省略 diff，绝不泄露明文。
+    let (old_safe, _) = if old_text.is_empty() {
+        (String::new(), 0)
+    } else {
+        crate::secrets::redact_structured_text(&old_text, Some(&action.path), known)?
+    };
+    let (new_safe, _) = if new_text.is_empty() {
+        (String::new(), 0)
+    } else {
+        crate::secrets::redact_structured_text(&new_text, Some(&action.path), known)?
+    };
+    let raw_diff = crate::library::diff::unified_lines(&old_safe, &new_safe, MAX_DIFF_LINES)?;
+    // 对拼装后的 diff 再做一次兜底脱敏，杜绝跨行边界残留（规则 9）。
+    let (mut safe_diff, _) = crate::secrets::redact_text(&raw_diff, known);
+    if safe_diff.len() > MAX_DIFF_BYTES {
+        let mut end = MAX_DIFF_BYTES;
+        while end > 0 && !safe_diff.is_char_boundary(end) {
+            end -= 1;
+        }
+        safe_diff.truncate(end);
+        safe_diff.push_str("\n…（已截断）");
+    }
+    Some(safe_diff)
 }
 
 /// 应用一份计划的结果。
@@ -527,20 +920,25 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
         ));
     }
 
-    // 1. 范围：计划登记的项目也算。
+    // 1. 范围：计划登记的项目也算；全局操作强制走 `check_global`（B04）；`implied` 路径同样记入快照（B15）。
     let mut scope = ctx.scope.clone();
     scope.add_projects(body.registers.iter().cloned());
     let mut groups: BTreeMap<SnapshotScope, Vec<&Action>> = BTreeMap::new();
     for action in &body.actions {
-        let creates_dir = action.before == State::Absent && action.after == After::Dir;
-        // 推出来的路径照样查范围，但不进快照（见 `Action::implied`）。
-        if action.implied {
-            scope
-                .check_create_dir(&action.path)
-                .or_else(|_| scope.check(&action.path))?;
+        if action.require_global {
+            scope.check_global(&action.path)?;
+            groups
+                .entry(SnapshotScope::Global)
+                .or_default()
+                .push(action);
             continue;
         }
-        let target = if creates_dir {
+        let creates_dir = action.before == State::Absent && action.after == After::Dir;
+        let target = if action.implied {
+            scope
+                .check_create_dir(&action.path)
+                .or_else(|_| scope.check(&action.path))?
+        } else if creates_dir {
             scope.check_create_dir(&action.path)?
         } else {
             scope.check(&action.path)?
@@ -560,60 +958,172 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
         }
     }
 
-    // 3. 快照：每个范围一个。方寸写在个人层的明文换成占位（规则 9）。
+    // 2.5 钥匙串前置条件复核（B12）：在动任何快照/钥匙串/文件之前复核预期存在性与指纹。
+    let mut keychain_prev: Vec<(&SecretWrite, Option<crate::secrets::SecretValue>)> =
+        Vec::with_capacity(body.secrets.len());
+    for write in &body.secrets {
+        let existing = ctx.secrets.get(&write.name)?;
+        if existing.as_ref() != Some(&write.value) {
+            let actual_hash = existing
+                .as_ref()
+                .map(|v| snapshot::sha256_hex(v.expose().as_bytes()));
+            if !write.allow_overwrite && existing.is_some() {
+                return Err(Error::StalePlan(PathBuf::from(keychain_label(&write.name))));
+            }
+            if write.allow_overwrite && actual_hash != write.expected_hash {
+                return Err(Error::StalePlan(PathBuf::from(keychain_label(&write.name))));
+            }
+        }
+        keychain_prev.push((write, existing));
+    }
+
+    // 3. 快照：每个范围一个。方寸写在个人层的明文换成编码感知占位（规则 9、B07）。
     let all: Vec<&Path> = body.actions.iter().map(|a| a.path.as_path()).collect();
     let mut redactions = ledger::redactions(ctx.home, ctx.user_home, &all);
     redactions.extend(body.redactions.iter().cloned());
+    for write in &body.secrets {
+        redactions.push((write.name.clone(), write.value.clone()));
+    }
     let mut snapshots = Vec::new();
     let mut saved = Vec::new();
-    for (group, actions) in &groups {
-        let paths: Vec<&Path> = actions.iter().map(|a| a.path.as_path()).collect();
-        let id = snapshot::capture(ctx.home, group, &plan.title, &paths, &redactions)?;
+    for (group, group_actions) in &groups {
+        let entries_in: Vec<(&Path, bool)> = group_actions
+            .iter()
+            .map(|a| (a.path.as_path(), a.implied))
+            .collect();
+        let id = snapshot::capture_entries(ctx.home, group, &plan.title, &entries_in, &redactions)?;
         saved.extend(snapshot::load(ctx.home, group, id)?.entries);
         snapshots.push((group.clone(), id));
     }
 
-    // 4. 钥匙串：先存密钥。钥匙串条目不留快照、不回滚（9.3），存不进去时一个文件都不写。
+    // 3.5 干跑延迟回流（QA-02）：直到 apply 才在源仓库构造 git 对象并拿到真实 commit SHA。
+    let mut all_promotions = body.promotions.clone();
+    for pending in &body.pending_promotions {
+        all_promotions.push(crate::library::source::Sources::execute_prepare_promote(
+            pending,
+        )?);
+    }
+    let promoted_commit = all_promotions.first().map(|p| p.commit.as_str());
+
+    // 3.6 干跑延迟入库（QA-02）：在写软链与项目文件之前先把正本落盘到资产库。
+    if !body.ingests.is_empty() {
+        let library = crate::library::Library::open(ctx.home)?;
+        for ingest in &body.ingests {
+            library.commit_ingest(ingest, promoted_commit)?;
+        }
+    }
+
+    // 若有延迟回流，把动作里 `fangcun.lock` / `fangcun.toml` 的 commit 占位符替换成真实 SHA。
+    let patched_actions: Option<Vec<Action>> = promoted_commit.map(|commit| {
+        let short = &commit[..commit.len().min(7)];
+        body.actions
+            .iter()
+            .map(|action| {
+                let mut cloned = action.clone();
+                if let After::File { bytes, .. } = &mut cloned.after
+                    && let Ok(text) = std::str::from_utf8(bytes)
+                    && (text.contains(crate::library::source::PROMOTE_COMMIT_PLACEHOLDER)
+                        || text.contains(crate::library::source::PROMOTE_SHORT_PLACEHOLDER))
+                {
+                    let replaced = text
+                        .replace(crate::library::source::PROMOTE_COMMIT_PLACEHOLDER, commit)
+                        .replace(crate::library::source::PROMOTE_SHORT_PLACEHOLDER, short);
+                    *bytes = replaced.into_bytes();
+                }
+                cloned
+            })
+            .collect()
+    });
+    let actions: &[Action] = patched_actions.as_deref().unwrap_or(&body.actions);
+
+    // 4. 钥匙串写入（B12）：记录每条写入前的旧值；若后续任一钥匙串或文件写入失败则尽力补偿恢复并上报恢复结果。
     let mut secret_records = Vec::new();
-    for write in &body.secrets {
-        let existed = ctx.secrets.get(&write.name)?;
+    let mut applied_secrets: Vec<(String, Option<crate::secrets::SecretValue>)> = Vec::new();
+    let rollback_secrets =
+        |applied: &[(String, Option<crate::secrets::SecretValue>)]| -> Vec<String> {
+            let mut errs = Vec::new();
+            for (name, prev) in applied.iter().rev() {
+                let res = match prev {
+                    Some(old) => ctx.secrets.set(name, old),
+                    None => ctx.secrets.delete(name).map(|_| ()),
+                };
+                if let Err(e) = res {
+                    errs.push(format!("钥匙串 {name} 补偿恢复失败：{e}"));
+                }
+            }
+            errs
+        };
+    for (write, existed) in keychain_prev {
         if existed.as_ref() == Some(&write.value) {
             continue;
         }
-        ctx.secrets.set(&write.name, &write.value)?;
-        let (op, title) = if existed.is_some() {
+        if let Err(error) = ctx.secrets.set(&write.name, &write.value) {
+            let comp_errs = rollback_secrets(&applied_secrets);
+            if !comp_errs.is_empty() {
+                return Err(Error::Secret(format!(
+                    "{error}；另外补偿恢复时出现异常：{}",
+                    comp_errs.join("；")
+                )));
+            }
+            return Err(error);
+        }
+        let op_and_title = if existed.is_some() {
             (SecretOp::Replace, format!("替换钥匙串里的 {}", write.name))
         } else {
             (SecretOp::Store, format!("{} 迁入钥匙串", write.name))
         };
+        applied_secrets.push((write.name.clone(), existed));
         let project = match &body.primary {
             SnapshotScope::Project(root) => Some(root.as_path()),
             SnapshotScope::Global => None,
         };
-        secret_records.push(secret_record(op, &write.name, title, project, ctx.trigger));
+        secret_records.push(secret_record(
+            op_and_title.0,
+            &write.name,
+            op_and_title.1,
+            project,
+            ctx.trigger,
+        ));
     }
 
-    // 5. 写入。出错时倒着还原已经动过的。
-    for (done, action) in body.actions.iter().enumerate() {
+    // 5. 写入。出错时倒着还原已写文件并补偿已写钥匙串，任何恢复失败都诚实上报（B12）。
+    for (done, action) in actions.iter().enumerate() {
         if let Err(error) = execute(action) {
-            for undo in body.actions[..=done].iter().rev() {
-                if let Some(entry) = saved.iter().find(|e| e.path == undo.path) {
-                    let _ = snapshot::restore(ctx.home, entry, ctx.secrets);
+            let mut comp_errs = Vec::new();
+            for undo in actions[..=done].iter().rev() {
+                if let Some(entry) = saved.iter().find(|e| e.path == undo.path)
+                    && let Err(re) = snapshot::restore(ctx.home, entry, ctx.secrets)
+                {
+                    comp_errs.push(format!("{} 恢复失败：{re}", entry.path.display()));
                 }
             }
-            for entry in secret_records {
-                let _ = ctx.journal.record(entry);
+            comp_errs.extend(rollback_secrets(&applied_secrets));
+            if !comp_errs.is_empty() {
+                return Err(Error::Blocked(format!(
+                    "{error}；部分回退补偿失败，请检查当前状态：{}",
+                    comp_errs.join("；")
+                )));
             }
             return Err(error);
         }
     }
-    // 回流：文件写完再挪分支。挪不动（分支被别人动过）时按快照还原，一个都不算写过。
-    for promotion in &body.promotions {
+    // 回流：文件写完再挪分支。挪不动（分支被别人动过）时按快照还原并补偿钥匙串。
+    for promotion in &all_promotions {
         if let Err(error) = crate::library::source::Sources::finish_promote(promotion) {
-            for undo in body.actions.iter().rev() {
-                if let Some(entry) = saved.iter().find(|e| e.path == undo.path) {
-                    let _ = snapshot::restore(ctx.home, entry, ctx.secrets);
+            let mut comp_errs = Vec::new();
+            for undo in actions.iter().rev() {
+                if let Some(entry) = saved.iter().find(|e| e.path == undo.path)
+                    && let Err(re) = snapshot::restore(ctx.home, entry, ctx.secrets)
+                {
+                    comp_errs.push(format!("{} 恢复失败：{re}", entry.path.display()));
                 }
+            }
+            comp_errs.extend(rollback_secrets(&applied_secrets));
+            if !comp_errs.is_empty() {
+                return Err(Error::Blocked(format!(
+                    "{error}；部分回退补偿失败，请检查当前状态：{}",
+                    comp_errs.join("；")
+                )));
             }
             return Err(error);
         }
@@ -622,13 +1132,24 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
         let _ = ctx.journal.record(entry);
     }
 
-    // 6. 把写入后的样子补进快照：回滚时据此判断后来有没有别的变更动过（6.7 回滚规则第 6 条）。
+    // 6. 把写入后的样子补进快照：回滚时据此判断后来有没有别的变更动过（6.7、N13）。
+    let mut record_after_err: Option<String> = None;
     for (group, id) in &snapshots {
-        let _ = snapshot::record_after(ctx.home, group, *id);
+        if let Err(e) = snapshot::record_after(ctx.home, group, *id) {
+            record_after_err = Some(format!(
+                "快照 #{} 写入后校验状态记录失败（{e}），此记录不可安全自动回滚",
+                id.0
+            ));
+        }
     }
 
-    // 7. 活动记录。写不进去时留在内存里，文件已经写了，不算失败。
-    let entry = record(plan, body, &snapshots, ctx.trigger);
+    // 7. 活动记录。若 `record_after` 失败则标为不可自动回滚，防止盲目覆盖后续改动（N13）。
+    let mut entry = record(plan, body, &snapshots, &all_promotions, ctx.trigger);
+    if let Some(reason) = record_after_err
+        && entry.irrevocable_reason.is_none()
+    {
+        entry.irrevocable_reason = Some(reason);
+    }
     let record_id = entry.id.clone();
     let _ = ctx.journal.record(entry);
     Ok(Applied {
@@ -691,6 +1212,7 @@ fn record(
     plan: &ChangePlan,
     body: &PlanBody,
     snapshots: &[(SnapshotScope, SnapshotId)],
+    promotions: &[crate::library::source::Promotion],
     trigger: Trigger,
 ) -> Record {
     let projects: Vec<&PathBuf> = snapshots
@@ -769,6 +1291,13 @@ fn record(
         output: None,
         subject: body.subject.clone(),
         finding: body.finding.clone(),
+        irrevocable_reason: body.irrevocable_reason.clone().or_else(|| {
+            (!promotions.is_empty()).then(|| "已提交到本地源仓库，无法通过快照自动撤销".to_owned())
+        }),
+        revert_hint: promotions.first().map(|p| {
+            let short = &p.commit[..p.commit.len().min(7)];
+            format!("git -C '{}' revert {short}", p.repo.display())
+        }),
     }
 }
 

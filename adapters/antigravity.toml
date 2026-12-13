@@ -1,0 +1,255 @@
+# Antigravity (AGY) 适配器。格式说明见 adapters/README.md。
+#
+# 2026-12-13 对照 Antigravity 官方在线文档、changelog 与本机实际目录核实：
+#   https://antigravity.google/docs/customization-discovery.md
+#   https://antigravity.google/docs/skills.md
+#   https://antigravity.google/docs/rules.md
+#   https://antigravity.google/docs/mcp.md
+#   https://antigravity.google/docs/hooks.md
+#   https://antigravity.google/docs/plugins.md
+#   https://antigravity.google/docs/subagents.md
+#   https://antigravity.google/docs/migration/workflows-to-skills.md
+#
+# 安全红线（WriteScope 严格排除，绝不写入）：
+# - ~/.gemini/config/config.json（仅由 observed.plugin-state 只读查询启停态）
+# - ~/.gemini/antigravity/mcp_oauth_tokens.json（OAuth 凭据）
+# - ~/.gemini/antigravity-cli/settings.json（CLI 专有设置与受信任工作区）
+# - ~/.gemini/antigravity/builtin/skills（应用内置技能，read-only + builtin:antigravity）
+#
+# 暂不读（待后续增强）：
+# - .gemini/config.json 的 personal_customization_dir（团队共享仓库个人子目录）
+# - skills.json / rules.json / plugins.json 的 entries 与 inherits 外部路径展开
+# - CLI 独有的 ~/.gemini/antigravity-cli/skills 与 ~/.gemini/skills（仅 CLI 读、App 不读，
+#   且在 CLI 下不受 exclude 隐藏）
+schema = 1
+
+[tool]
+id = "antigravity"
+name = "Antigravity"
+support = "full"
+
+[capabilities]
+# 2026-12-13 隔离实测（agy 1.5.30）：仓库内相对软链有效，但 CLI changelog 明确封禁未受信任工作区
+# 指向仓库外部的软链（skills.json / plugins.json / plugin install），且离线无法验证仓外软链直挂
+# .agents/skills/<name> 放行。按 G8 安全门禁设为 false，含 Antigravity 的项目默认引导拷入仓库（vendor）。
+follows-symlinks = false
+# CLI / IDE / 定制引擎支持 <workspace>/.agents/mcp_config.json（无不提交个人层，且不能覆盖同名全局服务）
+project-mcp = true
+# 仅支持按项目停用 Skills（.agents/skills.json 顶层 exclude），不支持按项目停用全局 MCP
+per-project-disable = true
+# SKILL.md 含 disable-model-invocation: true 时仅手动 /<name> 触发，不注入系统提示（常驻 0）
+disable-model-invocation = true
+
+# ── Skills ──
+# 优先级：项目 .agents/skills > 全局 ~/.gemini/config/skills > 全局 ~/.agents/skills > 内置。
+# 同层多路径按下方声明顺序前者优先。
+
+[[skills]]
+scope = "global"
+path = "~/.gemini/config/skills"
+
+# App v2.36.0 / CLI v1.5.16 起原生发现；与 Codex / Cursor / Copilot 共读同一目录！
+[[skills]]
+scope = "global"
+path = "~/.agents/skills"
+lock = { path = "~/.agents/.skill-lock.json", format = "skills-cli" }
+
+# 应用内置 skills（只读，不可从全局移除，禁止进入 WriteScope）
+[[skills]]
+scope = "global"
+path = "~/.gemini/antigravity/builtin/skills"
+source = "builtin:antigravity"
+read-only = true
+
+# 项目层主目录（与 Codex 共享 .agents/skills）；向上走到 .git 根目录停止
+[[skills]]
+scope = "project"
+path = ".agents/skills"
+walk = "git-root-down"
+lock = { path = "skills-lock.json", format = "skills-cli" }
+
+# 向后兼容旧项目目录（只读发现，同步实体统一落 .agents/skills，不重复建软链）
+[[skills]]
+scope = "project"
+path = ".agent/skills"
+walk = "git-root-down"
+read-only = true
+
+# ── 指令文件（始终全文加载，按真实路径去重，单文件上限 24,000 B，@[label](path) 内联展开）──
+
+[[instructions]]
+scope = "global"
+names = [
+  "~/.gemini/AGENTS.md",
+  "~/.gemini/GEMINI.md",
+  "~/.gemini/config/AGENTS.md",
+  "~/.gemini/config/GEMINI.md",
+]
+max-file-bytes = 24000
+include-syntax = "markdown-at-link"
+import-depth = 4
+
+[[instructions]]
+scope = "project"
+names = [
+  "AGENTS.md",
+  "GEMINI.md",
+  ".agents/AGENTS.md",
+  ".agents/GEMINI.md",
+  ".agent/AGENTS.md",
+  ".agent/GEMINI.md",
+]
+walk = "git-root-down"
+pick = "all"
+max-file-bytes = 24000
+include-syntax = "markdown-at-link"
+import-depth = 4
+
+# ── 模块化规则目录（严格平铺 1 层，必填 frontmatter trigger，单文件上限 24,000 B）──
+
+[[rules]]
+scope = "global"
+dir = "~/.gemini/config/rules"
+extension = "md"
+max-depth = 1
+trigger-mode = "antigravity"
+max-file-bytes = 24000
+include-syntax = "markdown-at-link"
+import-depth = 4
+
+[[rules]]
+scope = "project"
+dir = ".agents/rules"
+extension = "md"
+walk = "git-root-down"
+max-depth = 1
+trigger-mode = "antigravity"
+max-file-bytes = 24000
+include-syntax = "markdown-at-link"
+import-depth = 4
+
+[[rules]]
+scope = "project"
+dir = ".agent/rules"
+extension = "md"
+walk = "git-root-down"
+max-depth = 1
+trigger-mode = "antigravity"
+max-file-bytes = 24000
+include-syntax = "markdown-at-link"
+import-depth = 4
+
+# ── MCP ──
+# 支持 JSONC（注释与尾逗号）；无不提交个人层；普通 mcp_config.json 不展开 OS ${VAR}。
+
+[[mcp]]
+scope = "global"
+file = "~/.gemini/config/mcp_config.json"
+format = "json"
+key = ["mcpServers"]
+
+[[mcp]]
+scope = "project"
+file = ".agents/mcp_config.json"
+format = "json"
+key = ["mcpServers"]
+
+[mcp-fields]
+command = "command"
+args = "args"
+env = "env"
+url = "serverUrl"
+url-aliases = ["url"]
+disabled = "disabled"
+lazy-by-default = true
+secret-containers = ["env", "headers", "oauth.clientSecret"]
+
+[precedence]
+# Antigravity：项目层覆盖全局层；同层按声明顺序前者优先（~/.gemini/config/skills > ~/.agents/skills）
+skills = ["project", "global"]
+# MCP：同名时已运行的服务（通常是全局）保持占用，项目层不能覆盖全局
+mcp = ["global", "project"]
+mcp-merge = "replace"
+
+# ── Skill 按项目停用开关 ──
+# .agents/skills.json 顶层 exclude 字符串数组，隐藏工作区与全局所有匹配项（无通配符）
+
+[[skill-switches]]
+scope = "project"
+file = ".agents/skills.json"
+format = "json"
+key = ["exclude"]
+shape = "string-list"
+
+# 注意：无 [[mcp-switches]] 且 mcp-merge = "replace"，内核自动判定 Antigravity 不支持按项目停用全局 MCP。
+
+# ── 其他加载项（只看不管）──
+
+[[observed]]
+kind = "plugin"
+scope = "global"
+dir = "~/.gemini/config/plugins"
+plugin-state = { file = "~/.gemini/config/config.json", format = "json", key = ["plugins"], enabled-field = "enabled" }
+
+[[observed]]
+kind = "plugin"
+scope = "project"
+dir = ".agents/plugins"
+plugin-state = { file = "~/.gemini/config/config.json", format = "json", key = ["plugins"], enabled-field = "enabled" }
+
+[[observed]]
+kind = "hook"
+scope = "global"
+file = "~/.gemini/config/hooks.json"
+format = "json"
+key = []
+
+[[observed]]
+kind = "hook"
+scope = "project"
+file = ".agents/hooks.json"
+format = "json"
+key = []
+
+[[observed]]
+kind = "subagent"
+scope = "global"
+dir = "~/.gemini/config/agents"
+
+[[observed]]
+kind = "subagent"
+scope = "project"
+dir = ".agents/agents"
+
+# 遗留工作流（已官方弃用，仍可运行）
+[[observed]]
+kind = "slash-command"
+scope = "global"
+dir = "~/.gemini/config/global_workflows"
+note = "旧版工作流，可在 Antigravity 运行 /migrate-workflows 转为技能"
+
+[[observed]]
+kind = "slash-command"
+scope = "global"
+dir = "~/.gemini/config/workflows"
+note = "旧版工作流，可在 Antigravity 运行 /migrate-workflows 转为技能"
+
+[[observed]]
+kind = "slash-command"
+scope = "project"
+dir = ".agents/workflows"
+note = "旧版工作流，可在 Antigravity 运行 /migrate-workflows 转为技能"
+
+# ── 会话记录（近 30 天使用统计与项目发现，覆盖 App、CLI、IDE 三个数据目录）──
+
+[[sessions]]
+dir = "~/.gemini/antigravity"
+format = "antigravity-sqlite-jsonl"
+
+[[sessions]]
+dir = "~/.gemini/antigravity-cli"
+format = "antigravity-sqlite-jsonl"
+
+[[sessions]]
+dir = "~/.gemini/antigravity-ide"
+format = "antigravity-sqlite-jsonl"

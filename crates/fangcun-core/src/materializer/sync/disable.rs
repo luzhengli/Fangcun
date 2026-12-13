@@ -132,8 +132,9 @@ impl Run<'_, '_> {
                     }
                     no_personal.extend(personal_mcp.iter().cloned());
                 } else {
-                    self.notes.push(PlanNote::info(format!(
-                        "{tool_name} 没有按项目停用 MCP 的开关，[disable] 里的 MCP 对它不生效"
+                    self.notes.push(PlanNote::warning(format!(
+                        "{tool_name} 不支持按项目停用全局 MCP，{} 将在 {tool_name} 中继续保持加载",
+                        local_mcp.join("、")
                     )));
                 }
             }
@@ -305,6 +306,7 @@ impl<'a> Spot<'a> {
                     s.key.join("."),
                     s.name_field.as_deref().unwrap_or("name")
                 ),
+                SwitchShape::StringList => format!("{}[{name}]", s.key.join(".")),
             },
             Spot::McpList(s) => format!("{}[{name}]", s.key.join(".")),
             Spot::McpField { key, field, .. } => format!("{}.{name}.{field}", key.join(".")),
@@ -331,6 +333,7 @@ impl<'a> Spot<'a> {
                     };
                     list_set_off(doc, &s.key, name_field, enabled_field, name)
                 }
+                SwitchShape::StringList => string_list(doc, &s.key, name, true),
             },
             Spot::McpList(s) => {
                 let key = with_project(&s.key, project);
@@ -367,6 +370,7 @@ impl<'a> Spot<'a> {
                     };
                     list_remove_off(doc, &s.key, name_field, enabled_field, name)
                 }
+                SwitchShape::StringList => string_list(doc, &s.key, name, false),
             },
             Spot::McpList(s) => {
                 let key = with_project(&s.key, project);
@@ -770,5 +774,35 @@ mod tests {
         assert!(!string_list(&mut doc, &key, "playwright", true));
         assert!(doc.render().contains("\"/p/demo\""));
         assert!(string_list(&mut doc, &key, "playwright", false));
+    }
+
+    #[test]
+    fn skill_switch_string_list_round_trip_for_antigravity_exclude() {
+        let switches = SkillSwitches {
+            scope: Scope::Project,
+            file: ".agents/skills.json".to_owned(),
+            format: FileFormat::Json,
+            key: vec!["exclude".to_owned()],
+            shape: SwitchShape::StringList,
+            path_field: None,
+            name_field: None,
+            enabled_field: None,
+            off_values: Vec::new(),
+            requires: None,
+        };
+        let spot = Spot::Skill(&switches);
+        assert_eq!(spot.display("lark-doc"), "exclude[lark-doc]");
+
+        let mut doc =
+            ConfigDoc::parse(FileFormat::Json, Some(r#"{"entries": ["./extra"]}"#)).expect("能读");
+        assert!(spot.set(&mut doc, "lark-doc", "/p/demo"));
+        assert!(!spot.set(&mut doc, "lark-doc", "/p/demo"));
+        let rendered = doc.render();
+        assert!(rendered.contains("\"lark-doc\""), "{rendered}");
+        assert!(rendered.contains("\"entries\""), "其他键应保留：{rendered}");
+
+        assert!(spot.unset(&mut doc, "lark-doc", "/p/demo"));
+        assert!(!spot.unset(&mut doc, "lark-doc", "/p/demo"));
+        assert!(!doc.render().contains("\"lark-doc\""));
     }
 }

@@ -23,6 +23,23 @@ pub enum AssetState {
     Overridden,
 }
 
+/// 模块化规则文件的触发方式（Antigravity `rules/*.md` 的 `trigger` frontmatter）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum RuleTrigger {
+    /// `always_on`：每轮全文注入（受单文件上限约束）。
+    AlwaysOn,
+    /// `model_decision`：每轮仅注入路径与描述索引，正文按需读取。
+    ModelDecision,
+    /// `glob`：仅匹配 `globs` 文件时注入，常驻为 0。
+    Glob,
+    /// `manual`：仅用户显式 `@规则` 提及时注入，常驻为 0。
+    Manual,
+    /// 缺少 frontmatter 或 `trigger` 值非法：工具静默丢弃、不会加载，常驻为 0。
+    Invalid,
+}
+
 /// 估算的 token 数。永远是估算值，界面和命令行展示时必须标「估算」。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize, TS,

@@ -91,15 +91,31 @@
   - B：`fangcun global rm <资产>…`，和 `fangcun secret rm` 一个写法。
   - C：`fangcun unglobal <资产>…`。
 
-- [ ] H-15 设计文档要不要承担「每条要求可追溯到判官」（W-35）：给第 5、6 节的要求编号，实现和测试标出守哪一条。文档会更像规格书，少一点叙述感。
+- [x] H-15 设计文档要不要承担「每条要求可追溯到判官」（W-35）：给第 5、6 节的要求编号，实现和测试标出守哪一条。文档会更像规格书，少一点叙述感。2026-12-13 人选 A（已按 `R5-01`～`R5-07`、`R6.1-01`～`R6.10-10` 编入 `docs/product-design.md`，见 DECISIONS 同日条目）
   - A（推荐）：只给第 5 节的验收和第 6 节各页的「要求」编号，叙述保持原样。
   - B：整份改成规格书格式。
   - C：先不做，继续靠 `find` 和 Agent 读文档。
 - [ ] H-16 给发版流水线建 tap 的 token（R-03）：Agent 建好 `luzhengli/homebrew-fangcun` 后，人在 GitHub「Settings › Developer settings › Fine-grained tokens」建一个只对这个仓库有 Contents 读写权限的 token，存成 Fangcun 仓库的 Secret `TAP_TOKEN`。Agent 碰不到 token 本身，只能人做
-- [ ] H-17 发布 v0.1.0。批 7 的 PR 合并、H-16 的 TAP_TOKEN 建好之后，按 WORKFLOW「发版」做：Agent 推标签 `v0.1.0`，流水线建草稿 Release；人看一眼、补「这一版」的说明，点「Publish release」，tap 自动更新。推标签前要人说一声「发版」
+- [x] H-17 发布 v0.1.0。批 7 的 PR 合并、H-16 的 TAP_TOKEN 建好之后，按 WORKFLOW「发版」做：Agent 推标签 `v0.1.0`，流水线建草稿 Release；人看一眼、补「这一版」的说明，点「Publish release」，tap 自动更新。推标签前要人说一声「发版」。2026-12-13 人选 A（先完成 R-06 真机走查再正式发版，见 DECISIONS 同日条目）
   - A（推荐）：先做 R-06 真机走查，再发版。
   - B：先发版，R-06 在装好的正式包上走。
   - C：先发一个预发布（`v0.1.0-rc.1`，Release 勾 pre-release），走查完再发正式版。
+- [x] D-42 活动页「待处理」升级为可就地决策的跨项目收件箱 + 项目页轻双路提交（演进 `docs/product-design.md` 6.7、6.3、6.8；当前活动页「待处理」仅能跳转到项目页再二次点击，跨项目处理摩擦高）。2026-12-13 人选 A，已写入设计文档并立项 `M1-49`
+  - A（推荐）：保留活动页骨架不变，在待处理检查器直接嵌入「本地已改 / 可更新」决定卡片（支持就地 `⌘↩` 处理，保留「在项目页打开」次链接）；同时给项目页停用与升级提供「立即应用 / 加入计划」轻双路。
+  - B：新增顶层「待办收件箱」页统一汇总体检、本地已改、可更新与跨项目暂存队列，活动页回归纯只读审计时间线。
+  - C：维持活动页只跳转现状，仅新增跨项目「跳到下一条待处理」快捷键循环。
+- [x] D-43 新增「全局下沉到项目清单（`plan_demote_global`）」原语，v0.1 直接解决「少数在用」全局常驻问题（演进 `docs/product-design.md` 6.6、9.3 M1-35、第 5 节命令表；当前 v0.1 隐藏套装后，「少数在用」仅能只读查看）。2026-12-13 人选 A，已写入设计文档并立项 `M1-50`
+  - A（推荐）：新增内核 `plan_demote_global` 与命令行 `fangcun remove <资产> --global --move-to <项目...>`，全局页对「少数在用」提供「下沉到在用项目…」（默认预选近 30 天用到的项目），一份跨项目原子变更计划同时写入项目清单并移出全局，各留快照。
+  - B：提前在 v0.1 解锁无独立页面的最小套装写入（全局页开放「转成套装…」，暂不上线套装页）。
+  - C：维持 M1-35 现状，v0.1 对「少数在用」保持纯只读，等待 v0.2 完整套装。
+- [x] D-44 命令行一等公民化（全局 `--json` + `fangcun disable` / `enable`）与桌面端清单核心声明直改（演进 `docs/product-design.md` 第 5 节、6.3「清单页签」、`docs/ARCHITECTURE.md` 规则 1；当前 CLI 缺少机器可读输出与单项目停用，桌面端清单完全只读）。2026-12-13 人选 A，已写入设计文档并立项 `M1-51`
+  - A（推荐）：命令行增加全局 `--json`（直接序列化现有内核 DTO）与 `fangcun disable` / `enable`；桌面端检查器与项目卡片开放最高频 3 项声明直改（版本策略「固定 / 跟随」、项目预算、从清单移除），均经 `toml_edit` 与变更计划预览落盘。
+  - B：仅补齐命令行（`--json` + `disable` / `enable`），桌面端清单保持只读并增配「在外部编辑器打开 `fangcun.toml`」。
+  - C：在桌面端清单页签内置完整 TOML 文本编辑器（实时校验 + 保存即预览同步计划），命令行保持现状。
+- [x] D-45 项目/全局「全工具对比视角」+ 菜单栏常驻待处理脉冲（演进 `docs/product-design.md` 6.1、6.3、6.6、`docs/BACKLOG.md` 菜单栏排期；当前单工具视角跨工具排查需反复切工具，且缺少本地已改与上游更新的即时感知）。2026-12-13 人选 A，已写入设计文档并立项 `M1-52`
+  - A（推荐）：默认保持单工具聚焦，在 `ToolPicker` 提供「对比全部完整支持工具」切换（列表增加紧凑双列工具状态点，一眼暴露缺失与同名冲突）；同时提前落地 6.1 菜单栏单色模板图标与待处理小圆点，点击直达对应决定卡片（可选本地改动系统通知，默认关闭）。
+  - B：仅落地菜单栏常驻图标与深链唤起，项目/全局页保持单工具视角、只在检查器补一行跨工具状态摘要。
+  - C：两项均维持延后至 v0.2，v0.1 专注现有单工具体验。
 ## 原型待改
 
 设计确认后，要改原型的地方一条一处写在这里：画板、位置、改成什么、出处。云端会话按这里改画布，同步时勾掉。见 `docs/WORKFLOW.md` 第 ② 步。
@@ -286,15 +302,21 @@ v0.2：M1-19 简版套装、M1-21 套装页、M1-01 MCP 试启动。
 - [x] M1-42 方寸 2 全局与资产库（批 11）：全局概要与地图、「谁在用」比例条可展开、快速勾选、瘦身托盘与按建议分组的瘦身计划（v0.1 转套装隐藏，M1-35）；资产库概要、筛选、版本轨道、收编卡片；⌘K 命令面板。出处：6.4、6.6、6.1、原型 Global、Library。2026-11-22 完成（批 11）：全局页概要与地图（斜纹、留给项目的虚线）、吸顶筛选与「从未使用」「少数在用」快速勾选、「谁在用」可展开、检查器决定卡片与「用到它的项目」「分发」「详情」「最近活动」（内核 `GlobalRow.recent`）、瘦身托盘与瘦身计划；资产库页（见 M1-20）；⌘K（见 M1-22）。没做：转成套装（v0.2，M1-35）、「添加来源…」（M1-45）、版本轨道「分叉」（M1-47）
 - [x] M1-43 方寸 2 设置与收尾（批 12）：设置页按原型（侧栏照常、写入 / 快照 / 隐私三组）；界面里的旧 token 名字换完、删掉 `tokens.css` 别名段；`pnpm workflow accept` 各画板。出处：6.1、ARCHITECTURE「token 的旧名字」。2026-11-22 完成（批 12）：设置页按原型重写（目录、写入 / 快照 / 隐私三组、「− N +」步进器、「在访达显示」走外壳命令 `reveal_settings`）；只读模式下「同步」和变更计划的「应用」变灰；旧 token 名字全部换成方寸 2 的，删掉别名段；Main、Checkup、Activity 示例数据对齐原型并 accept，内核 `Finding` 加 `impact`、`brief`（发现列表右边的影响和标题下的短说明）
 - [ ] M1-44 内核记下上游检查的时间（启动时那次和手动那次），活动页「检查更新」旁边写「上次 HH:MM」；现在启动后只写「启动时查过」。回滚阻断的计划带上「后来那条记录」的编号，界面给「查看那条记录」。出处：6.7、D-32、批 10
-- [ ] M1-45 资产库工具栏「添加来源…」：从 git 仓库、本地目录或 npm 包加入资产库。内核和命令行都还没有「只加来源、不加进项目」的用例（`fangcun add` 是加进项目清单），按钮现在置灰。要先定：加来源时存哪些 skill（全部 / 勾选）、本地来源的名字写进 `sources.toml`。出处：6.4。批 11 发现
+- [ ] M1-45 资产库工具栏「添加来源…」与仅存资产库入库（B21 后续）：从 git 仓库、本地目录或 npm 包加入资产库。内核和命令行都还没有「只加来源/只入库、不加进项目」的用例（`fangcun add` 是加进项目清单），`AddAssetModal` 已按 Codex B21 移除仅 fixtures 可用的空路径「仅存技能库」选项（0 项目时引导先接入项目）；补齐独立内核用例后再开放。出处：6.4、DECISIONS 2026-12-13。批 11 发现
 - [x] M1-46 侧栏「资产库」旁的数字只算库里的资产，资产库页还列出来源未知、等着收编的扫描项，两边对不上（本机：侧栏 0，页面 4 行）。要么侧栏数字也算待收编的，要么页面把待收编的分开写。出处：6.1、6.4。批 11 发现 2026-11-23 完成：资产库首张摘要卡改为明确拆写「已收录资产」与「另有 N 项未收录 · 共发现 M 项」，不再混同计数（2026-11-24 按新定术语「收录」同步）
 - [ ] M1-47 版本轨道的「分叉」标记：内核还不出（`VersionTag::Fork` 只在示例数据里用）。分叉后那一份变成项目自己的实体目录、方寸不再管（F4），要资产库记下分叉的来处才能画。出处：6.4、F4。批 11 发现
 - [x] M1-48 项目页与原型的界面差异（批 12 对比 Main 时看到，差异 6.5%）：原型生效上下文列表按类型分组、组头可折叠，行首有类型图标；项目卡片（没选中项时的检查器）原型是方块图标加「项目」小标签、字段表在前、「待处理」列表在后；地图块宽度按原型的常驻比例略有出入。出处：6.3、原型 Main。批 12 发现 2026-11-23 完成：项目页已补齐分组头折叠/展开、行首类型图标、常驻列微缩比例条与项目检查器方块徽标；地图与列表全量遵循 6.3 与「墨格」设计系统
-- [ ] M1-36 全局层写入时，快照里用户自己写在 `~/.claude.json`、`~/.codex/config.toml` 的其他 MCP 明文没有换占位（规则 9）。现在只换方寸写的个人层明文（台账）和这次从全局移除的那几项；同一个文件里别的服务的明文会原样进快照。要么写全局配置前把整份文件里看起来像密钥的值都迁进钥匙串再换占位，要么先问人。出处：7.5、规则 9。批 6 发现
+- [x] M1-36 全局层写入时，快照里用户自己写在 `~/.claude.json`、`~/.codex/config.toml` 的其他 MCP 明文没有换占位（规则 9）。出处：7.5、规则 9。批 6 发现 2026-12-13 完成（Codex B07）：`secrets::find_unredacted_config_secrets` 在快照落盘前扫描配置文件（JSON/JSONC/TOML）中未被已知钥匙串覆盖的明文密钥（`env`/`headers`/`oauth.clientSecret`），发现即阻断落盘；已纳管密钥改用编码感知占位符（`«fangcun-secret-json:...»` / `«fangcun-secret-toml:...»`）并支持任意长度与转义无损还原 + SHA-256 核验
 - [ ] M1-37 远程 MCP（只有 `url`）还不能入库，所以全局层的远程 MCP 不能收编、也就不能从全局移除。要给 `McpSpec` 加 `url`，并定远程服务的密钥（headers）怎么引用。出处：F2、7.5。批 6 发现
 - [ ] M1-38 从全局移除 Codex 的 `~/.agents/skills/<名字>` 时，`~/.agents/.skill-lock.json` 里那一项还在（不在写入范围），下次体检会报「脱节」。要么把这份锁加进写入范围、按键删，要么计划里提示。出处：7.5、6.2「脱节」。批 6 发现
+- [x] M1-49 活动页待处理就地决策 + 项目页轻双路提交（D-42）：活动页选中置顶的本地已改 / 可更新项时检查器直接嵌入对应决定卡片（支持就地 `⌘↩` 处理与「在项目页打开」次链接）；项目页停用与升级提供「加入计划 / 立即应用」轻双路预览落盘。出处：6.3、6.7、6.8、9.3（2026-12-13 人选 A）。2026-12-13 完成并验收：抽出共享 `components/ItemDecisions.tsx`（`DriftDecisionCard`/`UpdateDecisionCard`/`DriftDoneCard`），活动页与项目页共用且脚本必查门禁一致；项目页停用/恢复/升级接通轻双路「立即应用」；`pnpm check` 与 Playwright 实时交互走查全绿
+- [x] M1-50 全局下沉到项目清单（D-43）：内核新增 `plan_demote_global`（单份跨项目原子变更计划写入所选项目清单并移出全局、各留快照、一键整体回滚），CLI 扩展 `fangcun remove --global --move-to <项目…>`，桌面端全局页「少数在用」提供「下沉到在用项目…」（默认预选近 30 天用到的项目）。出处：第 5 节、6.6、9.3（2026-12-13 人选 A）。2026-12-13 完成并验收：`Kernel::plan_demote_global` 与 `PlanBuilder` 同文件原子合并落地，含多项目应用与原子回滚集成测试；Tauri IPC、CLI `--move-to` 与全局页 `DemoteDecisionCard` 全部贯通验证
+- [x] M1-51 命令行一等公民化 + 桌面端清单核心声明直改（D-44）：CLI 新增全局 `--json` 与 `fangcun disable` / `enable`；内核扩展 `ManifestEdit`（`SetVersion` / `SetBudget` / `Remove`）经 `toml_edit` 与变更计划落盘，桌面端检查器与项目卡片开放版本策略（「固定 / 跟随」）、项目预算与从清单移除三项直改。出处：第 5 节、6.3、9.3（2026-12-13 人选 A）。2026-12-13 完成并验收：CLI 全局 `--json` 覆盖全量读写命令且零密钥值泄漏，`disable`/`enable` 往返单测全绿；项目卡片预算直改、资产检查器版本策略与从清单移除均经 `PlanHost` 预览落盘并过全量单测与 E2E
+- [x] M1-52 全工具对比视角 + 菜单栏常驻待处理脉冲（D-45）：Tauri 落地 6.1 菜单栏单色模板图标与待处理小圆点、点击深链唤起对应决定卡片，设置页新增「本地改动系统通知」开关（默认关闭）；桌面端 `ToolPicker` 增加「对比全部完整支持工具」模式（2026-12-13 方案 B 终版重构中取代为简洁单工具 `AgentDropdown` + 抽屉跨工具使用分布 `tool_usage`，保留菜单栏常驻脉冲与系统通知）。出处：6.1、6.3、6.6、9.3（2026-12-13 人选 A）。2026-12-13 完成并验收
+- [x] M1-53 方案 B 终版重构 + Antigravity 原生支持 + P0/P1 安全闭环 + Codex 跨模型审查加固：三空间信息架构（收件箱 / 全局与技能库 / 时光机 + 我的项目）、46px 预算条、单工具 `AgentDropdown`、居中浮层设置（`⌘,`）、440px 抽屉、三档风险分级写入与 41 个 Tauri IPC；Antigravity 原生 `support = "full"`（G1–G8、护栏 A–D、`follows-symlinks = false` 默认 `vendor`）；QA-01..07/10/11/14/16/20 与 Codex `gpt-6.3-astra` 单轮审查 22 项阻断修复（`B01`–`B22` + `N01`–`N10`/`N12`–`N14`）。出处：6.1–6.10、7.1–7.5、9.3。2026-12-13 完成并验收：静态门禁 10/10、Rust 291/291、Vitest 29/29、Playwright Mode A 33/33 & Mode B 40/40 全绿
+- [ ] M1-54 非阻断结构化与生成物抛光（Codex 审查 `N11`/`N15` 后续）：给体检/收件箱发现载体（`Finding`）补充结构化 `project_id` / `asset_id` 字段替代前端基于展示文本的匹配（`N11`）；规范化 `ts-rs` 导出文件尾空格（`N15`）。出处：DECISIONS 2026-12-13
 
-不在 M1：菜单栏常驻图标（6.1，等 D-30 出图后排）、V1.x 起的事。
+不在 M1：套装（v0.2）、V1.x 起的事（菜单栏常驻图标已按 D-45 提前并入 v0.1 `M1-52`）。
 
 ## v0.1 发布（批 7）
 
@@ -303,8 +325,8 @@ v0.2：M1-19 简版套装、M1-21 套装页、M1-01 MCP 试启动。
 - [x] R-03 自建 Homebrew tap：formula 从源码编译装命令行 `fangcun`，cask 装桌面应用（不清隔离属性，caveats 里写怎么放行），发版时自动改版本和哈希。tap 仓库要人建或授权 Agent 建。出处：7.5、9.3。2026-11-22 人定：Agent 用 gh 新建公开仓库 `luzhengli/homebrew-fangcun`；人建一个只对它有写权限的 fine-grained token，存成本仓库的 Secret 给发版流水线用（见 H-16） 2026-11-22 完成：Agent 建了 `luzhengli/homebrew-fangcun`（公开，只有 README）；模板在 `packaging/homebrew/`；`.github/workflows/tap.yml` 在人点「Publish release」后写 formula 与 cask 并推送。formula 的编译过程用 `git archive` 出的源码包本机试过。cask 的 zap 不删 `~/.fangcun`（链接模式的项目指向那里）。推送要人建 TAP_TOKEN（H-16）
 - [x] R-04 面向用户的 README：一句话定位、安装（Homebrew / dmg，含第一次打开怎么放行）、两分钟上手（体检 → 登记 → 同步 → 回滚）、命令行速查、卸载后一切照常（第 1 节）、隐私（本地优先、零遥测）。 2026-11-22 完成：根目录 `README.md`
 - [ ] R-05 首次启动验收：全新的 `~/.fangcun`、没有任何登记，从打开到看见体检报告不超过两分钟（F1 验收）；只读、出错时的提示都能看懂。 2026-11-22 内核这段量过：全新的 `FANGCUN_HOME`，本机 8 个工具、8 个项目、46 项资产、109 份会话记录，`fangcun doctor` 0.44 秒。从装好到放行、打开、看见报告的整段并进 R-06
-- [ ] R-06 真机走查：在 `pnpm tauri build` 出的包里把 v0.1 的写入流程走一遍（含 H-09 的内容），交给 Codex 操控桌面并存截图证据（AGENTS.md「Computer use」），发现的问题进 BACKLOG。。另看：未签名的桌面应用和命令行是两个程序，读对方存的钥匙串条目时 macOS 会弹「允许访问」，每次重装后可能再弹（M1-17） 2026-11-22 并入 H-09（界面会按方寸 2 重做，旧界面不再单走）。交给 Codex 前先确认：运行它的终端有「辅助功能」「屏幕录制」权限；`codex exec` 要接 `< /dev/null`，否则卡在读标准输入；任务书写明不许改文件。H-09 的任务书在本机 `apps/desktop/screens/h09/task.md`（不进 git） 2026-11-22 批 7 加看：菜单栏和 Dock 里显示「方寸」、中文应用菜单（关于方寸、设置… ⌘,、退出方寸）；dmg 装上后第一次打开的放行流程；R-05 的两分钟
-- [ ] R-07 正式发布前确认 Claude Code、Codex 图标的商标使用规定：界面里目标工具用的是贴近 Anthropic、OpenAI 公开标志的简化图标（指称性使用），发版前查两家的品牌使用条款，不允许就换回通用图标。出处：DECISIONS 2026-11-21「方寸 2 第四轮」、设计系统画板第 08 节
+- [ ] R-06 真机走查：在 `pnpm tauri build` 出的包里把 v0.1 的写入流程走一遍（含 H-09 的内容），交给 Codex 操控桌面并存截图证据（AGENTS.md「Computer use」），发现的问题进 BACKLOG。另看：未签名的桌面应用和命令行是两个程序，读对方存的钥匙串条目时 macOS 会弹「允许访问」，每次重装后可能再弹（M1-17）；菜单栏和 Dock 显示「方寸」、中文应用菜单、dmg 首次打开放行、R-05 两分钟；**2026-12-13 补充**：真机验证 macOS 13.3+ WKWebView 下 Tailwind v4 + Radix 浮层渲染与退场，以及实机 Antigravity App 对仓库外软链的实际行为。交给 Codex 前先确认终端有「辅助功能」「屏幕录制」权限、`codex exec` 接 `< /dev/null`、任务书写明不许改文件
+- [ ] R-07 正式发布前确认 Claude Code、Codex 与 Antigravity 图标的商标使用规定：界面里目标工具用的是贴近各家公开标志的简化单色/主题色图标（指称性使用），发版前查三家的品牌使用条款，不允许就换回通用图标。出处：DECISIONS 2026-11-21「方寸 2 第四轮」、6.10
 
 ## 工作流
 
@@ -344,12 +366,12 @@ v0.2：M1-19 简版套装、M1-21 套装页、M1-01 MCP 试启动。
 - [~] W-32 规则升档第一批，按 `pnpm harness audit` 的候选：grep 级 lint 守 A-04、A-05、A-08、P-16；Rust 可见性守 A-02；测试守 A-06 的 CSP 与权限；Codex 包装脚本 `pnpm codex`（P-09）；「改画布」做成 skill（P-07、P-08）。升到机器档的规则从 AGENTS.md 删原文 2026-11-23 进展：A-08 与 P-16 已通过 `apps/desktop/src/styles/designGuard.test.ts` 升至第 2 档并写入 `.harness/{rules,oracles}.json`
 - [ ] W-33 BACKLOG 归档：已完成条目占 74%，按里程碑挪到 `docs/archive/`，`.harness/config.json` 的 `find` 加上归档文件
 - [ ] W-34 self-harness 抽成独立仓库：Habitat 验证过、方法改过一轮之后。抽出后本仓库按版本引用，本地改动按漂移处理
-- [ ] W-35 设计要求编号与可追溯：给第 5、6 节的要求编号，测试与截图场景标出守哪一条，`pnpm harness` 列出没有判官的要求。要改设计文档格式，见 H-15
+- [~] W-35 设计要求编号与可追溯：给第 5、6 节的要求编号，测试与截图场景标出守哪一条，`pnpm harness` 列出没有判官的要求。2026-12-13 H-15 人选 A：第 5 节验收（`R5-01`～`R5-07`）与第 6 节各页要求（`R6.1-01`～`R6.10-10`）已编入 `docs/product-design.md`，剩余测试标引与 `pnpm harness` 覆盖检查待补
 - [ ] W-36 人验收过的截图当基线：`pnpm screens` 除了和原型比，也和人认可过的上一版比（判官清单「人验收过的界面不退化」）（已并入 `W-38` 批 A 落地）
 - [ ] W-37 命令行冒烟测试进 CI：`pnpm smoke` 在临时 HOME 与 `FANGCUN_HOME` 里造一个项目和全局 skill，按第 5 节逐条跑（doctor、init、status、drift、adopt、add、lock、export、sync、sync --frozen、update --dry-run、log、why、remove --global、rollback），核对退出码和关键输出。批 7 的手动冒烟抓到了记录编号撞号的 bug
 - [ ] W-38 展卷（`zhanjuan`）方寸接入与批 A：前置在独立仓库 `/Users/luyao/Project/Zhanjuan` 完成展卷 v0.1（CLI、同源反代 HTTP/SSE、无限画布、React Grab 式拾取与 `zhanjuan/vite`、`preferCurrentTab` 真帧冻结、单一写入口 + `rev` 乐观锁、7 工具 stdio MCP、`claude-artifact` 能力子集规程与 `demo/` 自测）；方寸侧零硬路径接入（`pnpm link --global` / `ZHANJUAN_BIN` 本机联调，未安装时构建与 CI 仍绿），补齐 `.harness/canvas.json`、活体设计系统页与提案沙箱，留档 `docs/references/bundles-approved.png`，升级真断言 Playwright 冒烟（覆盖 `760/900/959/960`、活动页 `600px` 与 `P-14`～`P-21` 有效要求）与 6 页金基线，替换 CI/`workflow`/`tokens.test.ts` 后退役 `prototype/` 与旧预览器。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
-- [ ] W-39 Tailwind CSS v4 批 B（底座与 5 道前置门禁）：实测 Vite 8 + `@tailwindcss/vite` + Tauri 双 HMR、Biome `tailwindDirectives` 覆盖真实入口、升级 macOS 下限至 13.3+（`tauri.conf.json` / `vite.config.ts` / Homebrew cask 设 `:ventura` + caveats 写明 13.3+）、接入完整 Tailwind v4（含 Preflight、`base.css` 迁入 `@layer base`、`@theme inline` + 4 象限主题实测）、改写 `ProjectPage.test.tsx` 等类名选择器测试、升级 `designGuard.test.ts` 正向白名单守卫（含 `bg-[red]`/`[background-color:rebeccapurple]`/`bg-(--unknown)`/`duration-700`/`animate-spin` 5 个反例单测）。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
-- [ ] W-40 Tailwind CSS v4 批 C（全量迁移）：在 `W-38` 金基线与 `W-39` 门禁护航下，按 4 个可回退提交集中迁完 17 个 `.module.css`（基础控件 → 项目页与上下文地图 → 其余业务页 → 外壳与弹层），逐波验证真实断点、真机退场交互与金基线，最终零 `.module.css` 收尾。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
+- [x] W-39 Tailwind CSS v4 批 B（底座与 5 道前置门禁）：实测 Vite 8 + `@tailwindcss/vite` + Tauri、Biome `tailwindDirectives` 覆盖真实入口、升级 macOS 下限至 13.3+（`tauri.conf.json` / `vite.config.ts` / Homebrew cask 设 `:ventura` + caveats 写明 13.3+）、接入完整 Tailwind v4（含 Preflight、`base.css` 迁入 `@layer base`、`@theme inline` + 4 象限主题实测）、升级 `designGuard.test.ts` 正向白名单守卫（含 `bg-[red]`/`[background-color:rebeccapurple]`/`bg-(--unknown)`/`duration-700`/`animate-spin` 5 个反例红灯单测）。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`。2026-12-13 完成并随方案 B 终版一次落地验收
+- [x] W-40 Tailwind CSS v4 批 C（全量迁移与 Radix UI 组件底座）：清零全部 `.module.css`（0 个文件），以 Tailwind CSS v4 + Radix UI / shadcn/ui 风格 `components/ui/` 原语完成桌面端全量页面与弹层迁移，通过 1440×900 / 820×900 浅深色双模式 Playwright 验收。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`。2026-12-13 完成并验收
 - [ ] W-41 展卷（`zhanjuan`）跨项目验证：在第二个异构 Web 项目 Habitat 上仅新增 `.harness/canvas.json` 接入独立仓库产出的 `zhanjuan` 工具，跑通一次完整画布启动与批注闭环，检验同源代理与零方寸耦合边界。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
 - [x] W-42 控制 `target/` 体积：dev profile 降调试信息，加 `pnpm clean:stale` 按在用哈希清旧产物，`pnpm workflow` 超过 15 GB 时提醒。2026-12-03 完成
 

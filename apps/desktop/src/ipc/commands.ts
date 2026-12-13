@@ -1,69 +1,95 @@
 /**
- * 内核命令的类型化封装。与 `src-tauri/src/commands.rs` 一一对应，顺序也一致。
+ * 内核命令的类型化封装。与 `src-tauri/src/commands.rs` 一一对应。
  *
- * 类型来自 `bindings/`，由内核导出（`pnpm bindings`），不要在这里手写数据结构。
  * 参数名在 Rust 一侧是 snake_case，Tauri 会转成这里的 camelCase。
+ * 界面所有数据读写都只能通过本文件出口，严禁直接接触真实磁盘或发起外部网络请求。
  */
-import type { Applied } from "./bindings/Applied";
-import type { AssetHit } from "./bindings/AssetHit";
-import type { ChangePlan } from "./bindings/ChangePlan";
-import type { CheckupReport } from "./bindings/CheckupReport";
-import type { DriftChoice } from "./bindings/DriftChoice";
-import type { EffectiveContext } from "./bindings/EffectiveContext";
-import type { Explanation } from "./bindings/Explanation";
-import type { GlobalItemRef } from "./bindings/GlobalItemRef";
-import type { GlobalOverview } from "./bindings/GlobalOverview";
-import type { HistoryEntry } from "./bindings/HistoryEntry";
-import type { LibraryOverview } from "./bindings/LibraryOverview";
-import type { ManifestEdit } from "./bindings/ManifestEdit";
-import type { ManifestView } from "./bindings/ManifestView";
-import type { ModeSuggestion } from "./bindings/ModeSuggestion";
-import type { Overview } from "./bindings/Overview";
-import type { ProjectSummary } from "./bindings/ProjectSummary";
-import type { Record as ActivityRecord } from "./bindings/Record";
-import type { RecordFilter } from "./bindings/RecordFilter";
-import type { SettingsForm } from "./bindings/SettingsForm";
-import type { SnapshotId } from "./bindings/SnapshotId";
-import type { SyncMode } from "./bindings/SyncMode";
-import type { ToolId } from "./bindings/ToolId";
-import type { ToolInfo } from "./bindings/ToolInfo";
-import type { UpstreamReport } from "./bindings/UpstreamReport";
 import { call } from "./client";
+import type {
+  ActivityRecordExt,
+  Applied,
+  AssetHit,
+  AssetKind,
+  ChangePlanExt,
+  CheckupReport,
+  CustomMcpInput,
+  DriftChoice,
+  EffectiveContextExt,
+  Explanation,
+  GlobalItemRef,
+  GlobalOverviewExt,
+  GlobalRemoveScope,
+  HistoryEntry,
+  KernelEventExt,
+  LibraryOverviewExt,
+  LocalSourceInfo,
+  ManifestEditExt,
+  ManifestView,
+  ModeSuggestion,
+  ObservedInspection,
+  Overview,
+  ProjectSummaryExt,
+  RecordFilter,
+  SecretFindingItem,
+  SecretInfo,
+  SecretMigrateOverride,
+  SettingsForm,
+  SnapshotId,
+  SyncMode,
+  ToolId,
+  ToolInfo,
+  UpstreamReport,
+} from "./types";
 
-/**
- * 命令表：命令名 → 参数与返回值。内核调用和示例数据都按它检查类型，
- * 所以内核的类型一改，对不上的示例数据会在 `pnpm typecheck` 里报出来。
- */
 export interface Commands {
   tools: () => ToolInfo[];
   overview: () => Overview;
-  projects: () => ProjectSummary[];
+  projects: () => ProjectSummaryExt[];
   checkup: () => CheckupReport;
   rescan: () => CheckupReport;
-  effective_context: (args: { projectRoot: string; tool: ToolId }) => EffectiveContext;
+  effective_context: (args: { projectRoot: string; tool: ToolId }) => EffectiveContextExt;
   why: (args: { projectRoot: string | null; asset: string }) => Explanation[];
-  global_overview: (args: { tool: ToolId }) => GlobalOverview;
-  library_overview: () => LibraryOverview;
-  activity: (args: { filter: RecordFilter }) => ActivityRecord[];
-  plan_sync: (args: { projectRoot: string; edits: ManifestEdit[] }) => ChangePlan;
+  global_overview: (args: { tool: ToolId }) => GlobalOverviewExt;
+  library_overview: () => LibraryOverviewExt;
+  activity: (args: { filter: RecordFilter }) => ActivityRecordExt[];
+  plan_sync: (args: { projectRoot: string; edits: ManifestEditExt[] }) => ChangePlanExt;
   suggest_mode: (args: { projectRoot: string }) => ModeSuggestion;
-  plan_init: (args: { projectRoot: string; mode: SyncMode }) => ChangePlan;
-  plan_adopt: (args: { asset: string }) => ChangePlan;
-  plan_rollback: (args: { projectRoot: string; snapshot: SnapshotId }) => ChangePlan;
-  plan_rollback_record: (args: { recordId: string }) => ChangePlan;
-  apply_plan: (args: { plan: ChangePlan }) => Applied;
+  plan_init: (args: { projectRoot: string; mode: SyncMode }) => ChangePlanExt;
+  plan_adopt: (args: { asset: string; globalOnly?: boolean }) => ChangePlanExt;
+  plan_rollback: (args: { projectRoot: string; snapshot: SnapshotId }) => ChangePlanExt;
+  plan_rollback_record: (args: { recordId: string }) => ChangePlanExt;
+  apply_plan: (args: { plan: ChangePlanExt }) => Applied;
   pick_directory: () => string | null;
   reveal_settings: () => null;
   settings: () => SettingsForm;
   save_settings: (args: { form: SettingsForm }) => SettingsForm;
   history: (args: { projectRoot: string }) => HistoryEntry[];
   manifest_view: (args: { projectRoot: string }) => ManifestView | null;
-  plan_finding: (args: { findingId: string }) => ChangePlan;
-  plan_drift: (args: { projectRoot: string; asset: string; choice: DriftChoice }) => ChangePlan;
+  plan_finding: (args: { findingId: string }) => ChangePlanExt;
+  plan_drift: (args: { projectRoot: string; asset: string; choice: DriftChoice }) => ChangePlanExt;
   check_upstream: () => UpstreamReport;
-  plan_remove_global: (args: { tool: ToolId; items: GlobalItemRef[] }) => ChangePlan;
+  plan_remove_global: (args: { tool: ToolId; items: GlobalItemRef[] }) => ChangePlanExt;
+  plan_demote_global: (args: { assets: string[]; projects: string[] }) => ChangePlanExt;
   search_assets: (args: { query: string; market: boolean }) => AssetHit[];
-  plan_add: (args: { projectRoot: string; asset: string }) => ChangePlan;
+  plan_add: (args: { projectRoot: string; asset: string }) => ChangePlanExt;
+  // Round 2 新增安全与工作台命令
+  plan_adopt_and_remove_global: (args: {
+    scope: GlobalRemoveScope;
+    items: GlobalItemRef[];
+  }) => ChangePlanExt;
+  plan_unregister_project: (args: { projectRoot: string }) => ChangePlanExt;
+  plan_add_custom_mcp: (args: { projectRoot: string; mcp: CustomMcpInput }) => ChangePlanExt;
+  secret_finding_status: (args: { findingId: string }) => SecretFindingItem[];
+  plan_secret_migrate: (args: {
+    findingId: string;
+    overrides: SecretMigrateOverride[];
+  }) => ChangePlanExt;
+  secrets: () => SecretInfo[];
+  local_sources: () => LocalSourceInfo[];
+  add_local_source: (args: { name: string; dir: string }) => LocalSourceInfo;
+  bind_asset_source: (args: { asset: string; kind: AssetKind; source: string }) => null;
+  inspect_observed: (args: { path: string; projectRoot?: string | null }) => ObservedInspection;
+  recheck_project: (args: { projectRoot?: string | null }) => KernelEventExt[];
 }
 
 export const kernel = {
@@ -78,15 +104,16 @@ export const kernel = {
   globalOverview: (tool: ToolId) => call("global_overview", { tool }),
   libraryOverview: () => call("library_overview"),
   activity: (filter: RecordFilter) => call("activity", { filter }),
-  planSync: (projectRoot: string, edits: ManifestEdit[] = []) =>
+  planSync: (projectRoot: string, edits: ManifestEditExt[] = []) =>
     call("plan_sync", { projectRoot, edits }),
   suggestMode: (projectRoot: string) => call("suggest_mode", { projectRoot }),
   planInit: (projectRoot: string, mode: SyncMode) => call("plan_init", { projectRoot, mode }),
-  planAdopt: (asset: string) => call("plan_adopt", { asset }),
+  planAdopt: (asset: string, globalOnly?: boolean) =>
+    call("plan_adopt", globalOnly === undefined ? { asset } : { asset, globalOnly }),
   planRollback: (projectRoot: string, snapshot: SnapshotId) =>
     call("plan_rollback", { projectRoot, snapshot }),
   planRollbackRecord: (recordId: string) => call("plan_rollback_record", { recordId }),
-  applyPlan: (plan: ChangePlan) => call("apply_plan", { plan }),
+  applyPlan: (plan: ChangePlanExt) => call("apply_plan", { plan }),
   pickDirectory: () => call("pick_directory"),
   revealSettings: () => call("reveal_settings"),
   settings: () => call("settings"),
@@ -99,6 +126,25 @@ export const kernel = {
   checkUpstream: () => call("check_upstream"),
   planRemoveGlobal: (tool: ToolId, items: GlobalItemRef[]) =>
     call("plan_remove_global", { tool, items }),
+  planDemoteGlobal: (assets: string[], projects: string[]) =>
+    call("plan_demote_global", { assets, projects }),
   searchAssets: (query: string, market: boolean) => call("search_assets", { query, market }),
   planAdd: (projectRoot: string, asset: string) => call("plan_add", { projectRoot, asset }),
+  planAdoptAndRemoveGlobal: (scope: GlobalRemoveScope, items: GlobalItemRef[]) =>
+    call("plan_adopt_and_remove_global", { scope, items }),
+  planUnregisterProject: (projectRoot: string) => call("plan_unregister_project", { projectRoot }),
+  planAddCustomMcp: (projectRoot: string, mcp: CustomMcpInput) =>
+    call("plan_add_custom_mcp", { projectRoot, mcp }),
+  secretFindingStatus: (findingId: string) => call("secret_finding_status", { findingId }),
+  planSecretMigrate: (findingId: string, overrides: SecretMigrateOverride[]) =>
+    call("plan_secret_migrate", { findingId, overrides }),
+  secrets: () => call("secrets"),
+  localSources: () => call("local_sources"),
+  addLocalSource: (name: string, dir: string) => call("add_local_source", { name, dir }),
+  bindAssetSource: (asset: string, kind: AssetKind, source: string) =>
+    call("bind_asset_source", { asset, kind, source }),
+  inspectObserved: (path: string, projectRoot?: string | null) =>
+    call("inspect_observed", { path, projectRoot: projectRoot ?? null }),
+  recheckProject: (projectRoot?: string | null) =>
+    call("recheck_project", { projectRoot: projectRoot ?? null }),
 };

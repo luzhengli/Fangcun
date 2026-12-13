@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::fsutil::display_path;
-use super::{McpEntry, Scan, SkillCopy};
-use crate::model::{AssetKind, Scope, Timestamp, TokenEstimate};
+pub(crate) use super::fsutil::is_gitignored;
+use super::fsutil::{canonical, display_path};
+use super::{InstructionFile, Scan, SkillCopy};
+use crate::model::{AssetKind, RuleTrigger, Scope, Timestamp, TokenEstimate, ToolId};
 
 /// 发现的类别。取自 6.2 线框图的「类别」列。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -29,6 +30,8 @@ pub enum FindingCategory {
     Detached,
     /// 密钥：已提交文件里有明文密钥。
     Secret,
+    /// 规则配置有误：缺 frontmatter 或 `trigger` 非法，工具静默不加载（G1）。
+    InvalidRule,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -110,6 +113,7 @@ pub struct CheckupProgress {
 /// 哪些发现的一键动作已经接上了内核用例。和 `Kernel::plan_finding` 的分派一致。
 pub fn finding_ready(id: &str) -> bool {
     matches!(id.split_once(':'), Some(("duplicate", name)) if name != "repos")
+        || id.starts_with("secret:")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -147,6 +151,7 @@ pub fn diagnose(scan: &Scan) -> CheckupReport {
     inconsistent(scan, &mut findings);
     detached(scan, &mut findings);
     secrets(scan, &mut findings);
+    invalid_rules(scan, &mut findings);
     for finding in &mut findings {
         finding.ready = finding_ready(&finding.id);
     }
@@ -470,6 +475,9 @@ fn global_tax(scan: &Scan, findings: &mut Vec<Finding>) {
         .filter(|(tool, _)| scan.tools.contains(tool));
     for (_, collected) in full {
         for skill in &collected.skills {
+            if skill.disable_model_invocation {
+                continue;
+            }
             if seen.insert(&skill.real_dir) {
                 skills.push(skill);
             }
@@ -590,13 +598,44 @@ fn global_tax(scan: &Scan, findings: &mut Vec<Finding>) {
     }
 }
 
+/// 检查一个工具在当前机器上是否已被检测到（至少发现任意全局或项目资产）。
+/// 完整支持的工具（`scan.tools`）始终保留参与分发对比；只读扫描工具（如未安装的 Trae）
+/// 没有任何资产时不参与分发不齐告警（QA-20）。
+fn tool_participates_in_inconsistent(scan: &Scan, tool: &ToolId) -> bool {
+    if scan.tools.contains(tool) {
+        return true;
+    }
+    let has_global = scan.global.get(tool).is_some_and(|c| {
+        !c.skills.is_empty()
+            || !c.mcp.is_empty()
+            || !c.instructions.is_empty()
+            || !c.observed.is_empty()
+    });
+    if has_global {
+        return true;
+    }
+    scan.project_items.values().any(|per_tool| {
+        per_tool.get(tool).is_some_and(|c| {
+            !c.skills.is_empty()
+                || !c.mcp.is_empty()
+                || !c.instructions.is_empty()
+                || !c.observed.is_empty()
+        })
+    })
+}
+
 fn inconsistent(scan: &Scan, findings: &mut Vec<Finding>) {
     let names_by_tool: BTreeMap<_, BTreeSet<&str>> = scan
         .global
         .iter()
-        .filter(|(tool, _)| scan.skill_tools.contains(*tool))
+        .filter(|(tool, _)| {
+            scan.skill_tools.contains(*tool) && tool_participates_in_inconsistent(scan, tool)
+        })
         .map(|(tool, c)| (tool, c.skills.iter().map(|s| s.name.as_str()).collect()))
         .collect();
+    if names_by_tool.len() < 2 {
+        return;
+    }
     let all: BTreeSet<&str> = names_by_tool.values().flatten().copied().collect();
     if all.is_empty() || names_by_tool.values().all(|names| names.len() == all.len()) {
         return;
@@ -604,7 +643,7 @@ fn inconsistent(scan: &Scan, findings: &mut Vec<Finding>) {
     let locations = scan
         .global
         .iter()
-        .filter(|(tool, _)| scan.skill_tools.contains(*tool))
+        .filter(|(tool, _)| names_by_tool.contains_key(*tool))
         .map(|(tool, collected)| {
             let have = names_by_tool[tool].len();
             let dirs: BTreeSet<String> = collected
@@ -755,59 +794,101 @@ fn detached(scan: &Scan, findings: &mut Vec<Finding>) {
 pub use crate::secrets::looks_like_secret;
 
 fn secrets(scan: &Scan, findings: &mut Vec<Finding>) {
-    let mut hits: Vec<(&McpEntry, &str)> = Vec::new();
+    // 按 (canonical_path, entry.key, field_path) 去重（QA-11），防止同一 `.mcp.json` 被多个适配器重复计数，
+    // 并同时覆盖 `env`、`headers`（如 Authorization: Bearer）与 `oauth.clientSecret`（G2 / 规则 9）。
+    let mut seen: BTreeSet<(PathBuf, String, String)> = BTreeSet::new();
+    let mut locations: Vec<FindingLocation> = Vec::new();
     for (root, per_tool) in &scan.project_items {
-        let ignore = fs::read_to_string(root.join(".gitignore")).unwrap_or_default();
         for collected in per_tool.values() {
             for entry in collected.mcp.iter().filter(|m| m.scope == Scope::Project) {
-                let file_name = entry
-                    .file
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned());
-                let ignored = file_name.as_deref().is_some_and(|n| {
-                    ignore
-                        .lines()
-                        .any(|l| l.trim().trim_start_matches('/') == n)
-                });
-                if ignored {
+                if is_gitignored(root, &entry.file) {
                     continue;
                 }
-                for (name, value) in &entry.env {
-                    if looks_like_secret(name, value) {
-                        hits.push((entry, name.as_str()));
+                let canon_file = canonical(&entry.file);
+                for (field_path, _var_name) in entry.plaintext_secret_fields() {
+                    if !seen.insert((canon_file.clone(), entry.key.clone(), field_path.clone())) {
+                        continue;
                     }
+                    locations.push(FindingLocation {
+                        path: location_label(&entry.file, entry.project.as_deref(), &scan.home),
+                        detail: format!("{}.{field_path}", entry.key),
+                        note: "明文".to_owned(),
+                        tone: Some(LocationTone::Warn),
+                    });
                 }
             }
         }
     }
-    if hits.is_empty() {
+    if locations.is_empty() {
         return;
     }
-    let locations = hits
-        .iter()
-        .map(|(entry, name)| FindingLocation {
-            path: location_label(&entry.file, entry.project.as_deref(), &scan.home),
-            detail: format!("{}.env.{name}", entry.key),
-            note: "明文".to_owned(),
-            tone: Some(LocationTone::Warn),
-        })
-        .collect();
+    let count = locations.len();
     findings.push(Finding {
         ready: false,
         record: None,
-        metric: Some(hits.len().to_string()),
+        metric: Some(count.to_string()),
         metric_note: Some("处已提交的明文".to_owned()),
-        impact: Some(format!("{} 处", hits.len())),
+        impact: Some(format!("{count} 处")),
         brief: "只记位置，不读出值".to_owned(),
         id: "secret:mcp".to_owned(),
         category: FindingCategory::Secret,
-        title: format!("{} 处已提交的 MCP 配置里有明文密钥", hits.len()),
+        title: format!("{count} 处已提交的 MCP 配置里有明文密钥"),
         status: FindingStatus::Pending,
         intro: "在项目目录里会提交的 MCP 配置中找到了像密钥的值。只记位置，不读出、不上传值本身。"
             .to_owned(),
         locations,
         action: "迁入钥匙串".to_owned(),
         foot: "配置里改为环境变量引用，值存进 macOS 钥匙串。".to_owned(),
+    });
+}
+
+/// 缺少 frontmatter 或 `trigger` 非法的 Antigravity 规则文件（G1）：静默丢弃不加载，收进体检/收件箱。
+fn invalid_rules(scan: &Scan, findings: &mut Vec<Finding>) {
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut broken: Vec<&InstructionFile> = Vec::new();
+    let global_inst = scan.global.values().flat_map(|c| c.instructions.iter());
+    let project_inst = scan
+        .project_items
+        .values()
+        .flat_map(|per_tool| per_tool.values())
+        .flat_map(|c| c.instructions.iter());
+    for file in global_inst.chain(project_inst) {
+        if file.rule_trigger == Some(RuleTrigger::Invalid) && seen.insert(file.real_path.clone()) {
+            broken.push(file);
+        }
+    }
+    if broken.is_empty() {
+        return;
+    }
+    let locations: Vec<FindingLocation> = broken
+        .iter()
+        .map(|file| FindingLocation {
+            path: location_label(&file.path, file.project.as_deref(), &scan.home),
+            detail: file
+                .invalid_reason
+                .clone()
+                .unwrap_or_else(|| "trigger 字段缺失或无效".to_owned()),
+            note: "未加载".to_owned(),
+            tone: Some(LocationTone::Warn),
+        })
+        .collect();
+    let count = locations.len();
+    findings.push(Finding {
+        ready: false,
+        record: None,
+        metric: Some(count.to_string()),
+        metric_note: Some("份规则未生效".to_owned()),
+        impact: Some(format!("{count} 份未加载")),
+        brief: "缺少或写错了 frontmatter 的 trigger 字段".to_owned(),
+        id: "invalid-rule:antigravity".to_owned(),
+        category: FindingCategory::InvalidRule,
+        title: format!("{count} 份规则文件配置有误，不会被加载"),
+        status: FindingStatus::Pending,
+        intro: "这些规则文件缺少 YAML frontmatter 或 trigger 值无效（仅支持 always_on / model_decision / glob / manual），Antigravity 会静默忽略它们。"
+            .to_owned(),
+        locations,
+        action: "查看规则文件".to_owned(),
+        foot: "补充合法的 frontmatter trigger 后即可生效。".to_owned(),
     });
 }
 

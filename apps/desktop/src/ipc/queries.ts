@@ -1,14 +1,28 @@
 /**
- * 内核数据的查询 hook。页面从这里取数据，不自己管加载和缓存。
- *
- * 查询键集中在 `keys` 里。内核推来事件（漂移、活动记录新增）或一次写入完成后，
- * 按键让对应的查询失效，界面自动重新取数。
+ * 内核数据的查询 hook 与精准缓存失效。页面统一从这里取数。
+ * 只读保护模式下自动关闭后台 `plan_sync` 干跑查询，确保零多余调用。
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ManifestEdit } from "./bindings/ManifestEdit";
-import type { RecordFilter } from "./bindings/RecordFilter";
-import type { ToolId } from "./bindings/ToolId";
+import {
+  keepPreviousData,
+  type Query,
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { kernel } from "./commands";
+import type {
+  DriftChoice,
+  KernelEventExt,
+  ManifestEditExt,
+  RecordFilter,
+  SettingsForm,
+  SnapshotId,
+  SyncMode,
+  ToolId,
+} from "./types";
+
+export const TRANSIENT_GC_MS = 60_000;
 
 export const keys = {
   tools: ["tools"] as const,
@@ -21,11 +35,249 @@ export const keys = {
   globalOverview: (tool: ToolId) => ["global-overview", tool] as const,
   libraryOverview: ["library-overview"] as const,
   activity: (filter: RecordFilter) => ["activity", filter] as const,
-  syncPlan: (projectRoot: string) => ["sync-plan", projectRoot] as const,
+  syncPlan: (projectRoot: string, edits?: ManifestEditExt[]) =>
+    edits === undefined
+      ? (["sync-plan", projectRoot] as const)
+      : (["sync-plan", projectRoot, edits] as const),
   settings: ["settings"] as const,
+  secrets: ["secrets"] as const,
+  localSources: ["local-sources"] as const,
+  secretFindingStatus: (findingId: string) => ["secret-finding-status", findingId] as const,
+  inspectObserved: (path: string) => ["inspect-observed", path] as const,
   history: (projectRoot: string) => ["history", projectRoot] as const,
   manifestView: (projectRoot: string) => ["manifest-view", projectRoot] as const,
+  suggestMode: (projectRoot: string) => ["suggest-mode", projectRoot] as const,
+  initPlan: (projectRoot: string, mode: SyncMode) => ["init-plan", projectRoot, mode] as const,
+  findingPlan: (findingId: string) => ["finding-plan", findingId] as const,
+  adoptPlan: (asset: string) => ["adopt-plan", asset] as const,
+  driftPlan: (projectRoot: string, asset: string, choice?: DriftChoice) =>
+    choice === undefined
+      ? (["drift-plan", projectRoot, asset] as const)
+      : (["drift-plan", projectRoot, asset, choice] as const),
+  rollbackPlan: (projectRoot: string, snapshot: SnapshotId | null) =>
+    ["rollback-plan", projectRoot, snapshot] as const,
+  rollbackRecordPlan: (recordId: string) => ["rollback-record-plan", recordId] as const,
+  searchAssets: (query: string, market: boolean) => ["search-assets", query, market] as const,
 };
+
+export interface WriteInvalidationScope {
+  project?: string;
+  projects?: string[];
+  kind?:
+    | "sync"
+    | "adopt"
+    | "finding"
+    | "drift"
+    | "rollback"
+    | "global"
+    | "demote"
+    | "register"
+    | "add";
+}
+
+const NEVER_WRITE_INVALIDATED = new Set<unknown>(["tools", "settings", "suggest-mode"]);
+
+function matchProjectScoped(q: Query, scope?: WriteInvalidationScope): boolean {
+  const targets = new Set<string>();
+  if (scope?.project) targets.add(scope.project);
+  if (scope?.projects) {
+    for (const p of scope.projects) {
+      if (p) targets.add(p);
+    }
+  }
+  if (targets.size === 0) return true;
+  return typeof q.queryKey[1] === "string" && targets.has(q.queryKey[1]);
+}
+
+export function invalidateAfterWrite(
+  client: QueryClient,
+  scope?: WriteInvalidationScope,
+): Promise<void> {
+  const kind = scope?.kind;
+  return client.invalidateQueries({
+    predicate: (q) => {
+      const root = q.queryKey[0];
+      if (NEVER_WRITE_INVALIDATED.has(root)) return false;
+
+      if (!kind || kind === "rollback") {
+        return true;
+      }
+
+      if (
+        root === "overview" ||
+        root === "activity" ||
+        root === "rollback-record-plan" ||
+        root === "secrets" ||
+        root === "secret-finding-status"
+      ) {
+        return true;
+      }
+
+      switch (kind) {
+        case "sync":
+        case "add":
+          if (
+            root === "projects" ||
+            root === "library-overview" ||
+            root === "search-assets" ||
+            root === "checkup"
+          ) {
+            return true;
+          }
+          if (
+            root === "effective-context" ||
+            root === "sync-plan" ||
+            root === "history" ||
+            root === "manifest-view" ||
+            root === "drift-plan" ||
+            root === "rollback-plan"
+          ) {
+            return matchProjectScoped(q, scope);
+          }
+          return false;
+
+        case "drift":
+          return (
+            root === "projects" ||
+            root === "library-overview" ||
+            root === "checkup" ||
+            root === "effective-context" ||
+            root === "sync-plan" ||
+            root === "history" ||
+            root === "manifest-view" ||
+            root === "drift-plan" ||
+            root === "rollback-plan"
+          );
+
+        case "adopt":
+          return (
+            root === "library-overview" ||
+            root === "global-overview" ||
+            root === "checkup" ||
+            root === "projects" ||
+            root === "effective-context" ||
+            root === "adopt-plan" ||
+            root === "finding-plan" ||
+            root === "search-assets"
+          );
+
+        case "finding":
+          return (
+            root === "checkup" ||
+            root === "library-overview" ||
+            root === "global-overview" ||
+            root === "projects" ||
+            root === "effective-context" ||
+            root === "finding-plan" ||
+            root === "adopt-plan" ||
+            root === "search-assets" ||
+            root === "manifest-view" ||
+            root === "history" ||
+            root === "sync-plan" ||
+            root === "rollback-plan"
+          );
+
+        case "global":
+          return (
+            root === "global-overview" ||
+            root === "library-overview" ||
+            root === "checkup" ||
+            root === "projects" ||
+            root === "effective-context" ||
+            root === "sync-plan"
+          );
+
+        case "demote":
+          return (
+            root === "projects" ||
+            root === "global-overview" ||
+            root === "effective-context" ||
+            root === "sync-plan" ||
+            root === "library-overview" ||
+            root === "checkup" ||
+            root === "history" ||
+            root === "manifest-view" ||
+            root === "search-assets"
+          );
+
+        case "register":
+          return (
+            root === "projects" ||
+            root === "library-overview" ||
+            root === "checkup" ||
+            root === "init-plan" ||
+            root === "search-assets" ||
+            ((root === "effective-context" ||
+              root === "sync-plan" ||
+              root === "manifest-view" ||
+              root === "history" ||
+              root === "rollback-plan") &&
+              matchProjectScoped(q, scope))
+          );
+      }
+    },
+  });
+}
+
+export function invalidateForKernelEvents(
+  client: QueryClient,
+  events: readonly KernelEventExt[],
+): Promise<void> {
+  if (events.length === 0) return Promise.resolve();
+  const driftProjects = new Set<string>();
+  const manifestProjects = new Set<string>();
+  let journalChanged = false;
+  for (const ev of events) {
+    if (ev.type === "drift-detected") {
+      driftProjects.add(ev.project);
+    } else if (ev.type === "manifest-changed") {
+      manifestProjects.add(ev.project);
+    } else if (ev.type === "journal-changed") {
+      journalChanged = true;
+    }
+  }
+
+  return client.invalidateQueries({
+    predicate: (q) => {
+      const root = q.queryKey[0];
+      if (NEVER_WRITE_INVALIDATED.has(root)) return false;
+
+      if (
+        root === "overview" ||
+        root === "projects" ||
+        root === "activity" ||
+        root === "library-overview" ||
+        root === "rollback-record-plan" ||
+        root === "checkup"
+      ) {
+        return true;
+      }
+
+      if (journalChanged && (root === "history" || root === "effective-context")) {
+        return true;
+      }
+
+      const projKey = typeof q.queryKey[1] === "string" ? q.queryKey[1] : null;
+      if (projKey && (driftProjects.has(projKey) || manifestProjects.has(projKey))) {
+        if (root === "effective-context" || root === "sync-plan" || root === "drift-plan") {
+          return true;
+        }
+        if (root === "manifest-view" && manifestProjects.has(projKey)) {
+          return true;
+        }
+      }
+
+      return false;
+    },
+  });
+}
+
+export function invalidateForKernelEvent(
+  client: QueryClient,
+  event: KernelEventExt,
+): Promise<void> {
+  return invalidateForKernelEvents(client, [event]);
+}
 
 export function useTools() {
   return useQuery({
@@ -48,10 +300,13 @@ export function useCheckup() {
 }
 
 export function useEffectiveContext(projectRoot: string | undefined, tool: ToolId) {
+  const targetRoot = projectRoot ?? "";
   return useQuery({
-    queryKey: keys.effectiveContext(projectRoot ?? "", tool),
-    queryFn: () => kernel.effectiveContext(projectRoot ?? "", tool),
+    queryKey: keys.effectiveContext(targetRoot, tool),
+    queryFn: () => kernel.effectiveContext(targetRoot, tool),
     enabled: projectRoot !== undefined,
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey[1] === targetRoot && prevQuery?.queryKey[2] === tool ? prev : undefined,
   });
 }
 
@@ -59,6 +314,7 @@ export function useGlobalOverview(tool: ToolId) {
   return useQuery({
     queryKey: keys.globalOverview(tool),
     queryFn: () => kernel.globalOverview(tool),
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -67,10 +323,38 @@ export function useLibraryOverview() {
 }
 
 export function useActivity(filter: RecordFilter) {
-  return useQuery({ queryKey: keys.activity(filter), queryFn: () => kernel.activity(filter) });
+  return useQuery({
+    queryKey: keys.activity(filter),
+    queryFn: () => kernel.activity(filter),
+    placeholderData: keepPreviousData,
+  });
 }
 
-/** 「重新体检」：重新扫描全盘，然后让所有查询重新取数。 */
+export function useSecrets(enabled = true) {
+  return useQuery({
+    queryKey: keys.secrets,
+    queryFn: kernel.secrets,
+    enabled,
+  });
+}
+
+export function useLocalSources(enabled = true) {
+  return useQuery({
+    queryKey: keys.localSources,
+    queryFn: kernel.localSources,
+    enabled,
+  });
+}
+
+export function useObservedInspection(path: string | undefined, projectRoot?: string | null) {
+  return useQuery({
+    queryKey: [...keys.inspectObserved(path ?? ""), projectRoot ?? null] as const,
+    queryFn: () => kernel.inspectObserved(path ?? "", projectRoot ?? null),
+    enabled: Boolean(path),
+    gcTime: TRANSIENT_GC_MS,
+  });
+}
+
 export function useRescan() {
   const client = useQueryClient();
   return useMutation({
@@ -78,27 +362,31 @@ export function useRescan() {
     onSuccess: (report) => {
       client.setQueryData(keys.checkup, report);
       void client.invalidateQueries({
-        predicate: (q) => q.queryKey[0] !== "checkup" && q.queryKey[0] !== "tools",
+        predicate: (q) =>
+          q.queryKey[0] !== "checkup" && q.queryKey[0] !== "tools" && q.queryKey[0] !== "settings",
       });
     },
   });
 }
 
-/**
- * 「同步 · N」里的 N：这个项目现在的同步计划有几处变更。只对已登记的项目取。
- * 每次取都会在内核里出一份计划（内核只留最近 64 份），所以不自动重取，写入后才失效。
- */
+/** 仅在非只读模式且存在待写入改动时干跑 `plan_sync`，只读模式下彻底禁发。 */
 export function useSyncPlan(
   projectRoot: string | undefined,
   registered: boolean,
-  edits: ManifestEdit[] = [],
+  edits: ManifestEditExt[] = [],
+  enabledOverride = true,
 ) {
+  const readOnly = useReadOnly();
+  const targetRoot = projectRoot ?? "";
   return useQuery({
-    queryKey: [...keys.syncPlan(projectRoot ?? ""), edits],
-    queryFn: () => kernel.planSync(projectRoot ?? "", edits),
-    enabled: projectRoot !== undefined && registered,
+    queryKey: keys.syncPlan(targetRoot, edits),
+    queryFn: () => kernel.planSync(targetRoot, edits),
+    enabled: !readOnly && enabledOverride && projectRoot !== undefined && registered,
     staleTime: Number.POSITIVE_INFINITY,
+    gcTime: TRANSIENT_GC_MS,
     retry: false,
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey[1] === targetRoot ? prev : undefined,
   });
 }
 
@@ -106,26 +394,31 @@ export function useSettings() {
   return useQuery({ queryKey: keys.settings, queryFn: kernel.settings });
 }
 
-/** 设置里开了只读模式（7.5）：「同步」「应用」变灰（6.1「设置」）。 */
 export function useReadOnly(): boolean {
-  return useSettings().data?.readOnly ?? false;
+  const settings = useSettings();
+  if (settings.isLoading || settings.isError || !settings.data) return true;
+  return settings.data.readOnly;
 }
 
-/** 设置页保存。只读开关一变，内核换了，别的查询都要重新取。 */
 export function useSaveSettings() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: kernel.saveSettings,
     onSuccess: (saved) => {
+      const prev = client.getQueryData<SettingsForm>(keys.settings);
       client.setQueryData(keys.settings, saved);
-      void client.invalidateQueries({
-        predicate: (q) => q.queryKey[0] !== "settings" && q.queryKey[0] !== "tools",
-      });
+      if (prev === undefined || saved.readOnly !== prev.readOnly) {
+        void client.invalidateQueries({
+          predicate: (q) =>
+            q.queryKey[0] !== "settings" &&
+            q.queryKey[0] !== "tools" &&
+            q.queryKey[0] !== "suggest-mode",
+        });
+      }
     },
   });
 }
 
-/** 项目页「历史」页签：这个项目的快照，从新到旧。 */
 export function useHistory(projectRoot: string | undefined, enabled: boolean) {
   return useQuery({
     queryKey: keys.history(projectRoot ?? ""),
@@ -134,7 +427,6 @@ export function useHistory(projectRoot: string | undefined, enabled: boolean) {
   });
 }
 
-/** 项目页「清单」页签：三份文件的结构化视图与源文件。 */
 export function useManifestView(projectRoot: string | undefined, enabled: boolean) {
   return useQuery({
     queryKey: keys.manifestView(projectRoot ?? ""),

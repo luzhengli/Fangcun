@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use fangcun_core::global::{GlobalStatus, UseMark};
 use fangcun_core::journal::RecordFilter;
-use fangcun_core::model::{AssetKind, AssetState, ObservedKind, Scope, Timestamp, ToolId};
+use fangcun_core::model::{
+    AssetKind, AssetState, ObservedKind, RuleTrigger, Scope, Timestamp, ToolId,
+};
 use fangcun_core::paths::FangcunHome;
 use fangcun_core::resolver::EffectiveContext;
 use fangcun_core::scanner::FindingCategory;
@@ -359,4 +361,473 @@ fn codex_reads_what_the_docs_say() {
         project_pw.command.as_deref(),
         Some("npx @playwright/mcp@1.0.0")
     );
+}
+
+#[test]
+fn antigravity_reads_what_the_docs_say() {
+    let (home, project) = stage("antigravity");
+
+    // 额外写入一份超 24,000 B 的 always_on 规则，验证单文件截断标记（G1）。
+    let oversized = format!(
+        "---\ntrigger: always_on\n---\n{}",
+        "line of oversized rule text for truncation check\n".repeat(600)
+    );
+    assert!(oversized.len() > 24_000);
+    fs::write(project.join(".agents/rules/oversized.md"), oversized).expect("写超长规则");
+
+    // 写入一份 Antigravity 会话索引（SQLite）和 transcript.jsonl，验证 G6 使用统计。
+    let now = Timestamp::now().0;
+    let agy_dir = home.join(".gemini/antigravity");
+    fs::create_dir_all(&agy_dir).expect("建会话目录");
+    let db = rusqlite::Connection::open(agy_dir.join("conversation_summaries.db")).expect("建库");
+    db.execute(
+        "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, last_modified_time TEXT, workspace_uris TEXT)",
+        [],
+    )
+    .expect("建表");
+    let conv_id = "conv-agy-1";
+    let uris = serde_json::json!([format!("file://{}", project.display())]).to_string();
+    db.execute(
+        "INSERT INTO conversation_summaries (conversation_id, last_modified_time, workspace_uris) VALUES (?1, ?2, ?3)",
+        rusqlite::params![conv_id, now, uris],
+    )
+    .expect("插入会话");
+    drop(db);
+
+    let log_dir = agy_dir
+        .join("brain")
+        .join(conv_id)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&log_dir).expect("建日志目录");
+    let lines = [
+        serde_json::json!({
+            "type": "USER_INPUT",
+            "created_at": now,
+            "content": "/grill-me check design"
+        }),
+        serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "created_at": now,
+            "tool_calls": [
+                { "name": "read_file", "args": { "Path": format!("{}/.agents/skills/frontend-design/SKILL.md", project.display()) } },
+                { "name": "call_mcp_tool", "args": { "ServerName": "context7", "ToolName": "query" } },
+                { "name": "mcp_url-alias-srv_read_query", "args": {} }
+            ]
+        }),
+    ];
+    let text: Vec<String> = lines.iter().map(|v| v.to_string()).collect();
+    fs::write(
+        log_dir.join("transcript.jsonl"),
+        format!("{}\n", text.join("\n")),
+    )
+    .expect("写 transcript");
+
+    let kernel = kernel(&home, &project);
+    let context = kernel
+        .effective_context(&project, &ToolId::from(ToolId::ANTIGRAVITY))
+        .expect("解出 Antigravity 生效上下文");
+
+    // ── G1：指令 @[label](path) 展开（裸 @path 不展开）、平铺 1 层规则、四态 trigger 与 24KB 截断 ──
+    let proj_agents = find(&context, "AGENTS.md", Scope::Project);
+    assert!(proj_agents.counted);
+    assert!(
+        proj_agents.reason.contains("conventions.md"),
+        "@[label](path) 应展开：{}",
+        proj_agents.reason
+    );
+    assert!(
+        !proj_agents.reason.contains("bare-only.md"),
+        "裸 @path 不应在 Antigravity 展开：{}",
+        proj_agents.reason
+    );
+
+    // 嵌套规则必须被平铺 1 层（max-depth = 1）忽略。
+    assert!(
+        !context.items.iter().any(|i| i.name.contains("ignored.md")),
+        "嵌套子目录规则应被忽略：{:#?}",
+        names(&context)
+    );
+
+    let always_on = find(&context, ".agents/rules/code-style.md", Scope::Project);
+    assert_eq!(always_on.rule_trigger, Some(RuleTrigger::AlwaysOn));
+    assert!(always_on.counted && !always_on.truncated);
+
+    let model_dec = find(&context, ".agents/rules/db-migrations.md", Scope::Project);
+    assert_eq!(model_dec.rule_trigger, Some(RuleTrigger::ModelDecision));
+    assert!(model_dec.counted);
+    assert!(
+        model_dec.resident.expect("索引估算").0 < 100,
+        "model_decision 只能计索引不能计正文，实测：{:?}",
+        model_dec.resident
+    );
+
+    let glob_rule = find(&context, ".agents/rules/frontend-css.md", Scope::Project);
+    assert_eq!(glob_rule.rule_trigger, Some(RuleTrigger::Glob));
+    assert_eq!(glob_rule.rule_globs.as_deref(), Some("**/*.css, **/*.tsx"));
+    assert!(!glob_rule.counted);
+    assert_eq!(glob_rule.resident.map(|t| t.0), Some(0));
+
+    let manual_rule = find(&context, ".agents/rules/release-notes.md", Scope::Project);
+    assert_eq!(manual_rule.rule_trigger, Some(RuleTrigger::Manual));
+    assert!(!manual_rule.counted);
+    assert_eq!(manual_rule.resident.map(|t| t.0), Some(0));
+
+    let invalid_rule = find(&context, ".agents/rules/legacy-draft.md", Scope::Project);
+    assert_eq!(invalid_rule.rule_trigger, Some(RuleTrigger::Invalid));
+    assert!(!invalid_rule.counted);
+    assert_eq!(invalid_rule.resident.map(|t| t.0), Some(0));
+    assert_eq!(invalid_rule.label, "配置有误 · 未加载");
+
+    let oversized_rule = find(&context, ".agents/rules/oversized.md", Scope::Project);
+    assert_eq!(oversized_rule.rule_trigger, Some(RuleTrigger::AlwaysOn));
+    assert!(oversized_rule.truncated, "超过 24,000 B 应标截断");
+    assert!(oversized_rule.counted, "截断后前半段仍加载并计入估算");
+
+    // ── G4：跨层 project > global；同全局层 ~/.gemini/config/skills > ~/.agents/skills ──
+    let proj_fd = find(&context, "frontend-design", Scope::Project);
+    let glob_fd = find(&context, "frontend-design", Scope::Global);
+    assert!(proj_fd.counted && !glob_fd.counted);
+    assert_eq!(glob_fd.state, Some(AssetState::Overridden));
+    assert_eq!(proj_fd.triggers, Some(1));
+
+    let same_scope_items: Vec<_> = context
+        .items
+        .iter()
+        .filter(|i| i.name == "same-scope-dup")
+        .collect();
+    assert_eq!(
+        same_scope_items.len(),
+        2,
+        "同层不同路径应保留两行用于消歧展示"
+    );
+    let winner = same_scope_items
+        .iter()
+        .find(|i| i.location.contains(".gemini/config/skills"))
+        .expect("~/.gemini/config/skills 副本");
+    let loser = same_scope_items
+        .iter()
+        .find(|i| i.location.contains(".agents/skills"))
+        .expect("~/.agents/skills 副本");
+    assert!(winner.counted && !loser.counted);
+    assert_eq!(loser.state, Some(AssetState::Overridden));
+    assert_eq!(loser.overridden_by.as_deref(), Some(winner.id.as_str()));
+    assert!(
+        !winner.label.contains("覆盖层同名项"),
+        "不得出现空字符串文案 bug：{}",
+        winner.label
+    );
+
+    // ── G3：.agents/skills.json exclude 停用全局 skill ──
+    let excluded = find(&context, "excluded-skill", Scope::Global);
+    assert_eq!(excluded.label, "已停用");
+    assert!(!excluded.counted);
+
+    // ── G7：disable-model-invocation: true ⇒ 常驻 0 ──
+    let grill = find(&context, "grill-me", Scope::Global);
+    assert!(grill.manual_only);
+    assert!(!grill.counted);
+    assert_eq!(grill.resident.map(|t| t.0), Some(0));
+    assert_eq!(grill.triggers, Some(1));
+
+    // ── G8：内置 skill 标 builtin:antigravity ──
+    let builtin = find(&context, "run-workflow", Scope::Global);
+    assert_eq!(builtin.source.as_deref(), Some("builtin:antigravity"));
+
+    // ── G2：JSONC MCP、serverUrl & url 别名、反向 disabled、lazy、全局优先 ──
+    let global_c7 = find(&context, "context7", Scope::Global);
+    let proj_c7 = find(&context, "context7", Scope::Project);
+    assert!(global_c7.counted && !proj_c7.counted);
+    assert_eq!(proj_c7.state, Some(AssetState::Overridden));
+    assert!(global_c7.lazy);
+    assert_eq!(global_c7.triggers, Some(1));
+
+    let disabled_srv = find(&context, "disabled-srv", Scope::Global);
+    assert!(!disabled_srv.counted);
+    assert_eq!(disabled_srv.label, "已停用");
+
+    let remote_api = find(&context, "remote-api", Scope::Project);
+    assert_eq!(
+        remote_api.command.as_deref(),
+        Some("https://api.example.com/mcp/")
+    );
+    assert!(remote_api.has_plaintext_secret);
+
+    let url_alias = find(&context, "url-alias-srv", Scope::Project);
+    assert_eq!(
+        url_alias.command.as_deref(),
+        Some("https://legacy.example.com/mcp/")
+    );
+    assert!(url_alias.reason.contains("read_query"));
+    assert_eq!(url_alias.triggers, Some(1));
+
+    // ── G5：目录插件、命名式 hooks.json、双结构子代理、旧版工作流 ──
+    let observed: Vec<(ObservedKind, &str)> = context
+        .observed
+        .iter()
+        .map(|o| (o.kind, o.name.as_str()))
+        .collect();
+    assert!(observed.contains(&(ObservedKind::Plugin, "agy-dev-kit")));
+    assert!(!observed.iter().any(|(_, n)| *n == "off-plugin"));
+    let kit = context
+        .observed
+        .iter()
+        .find(|o| o.name == "agy-dev-kit")
+        .expect("agy-dev-kit 插件");
+    assert_eq!(
+        kit.note.as_deref(),
+        Some("含 1 个 skill、1 个 MCP、1 条规则")
+    );
+    assert!(observed.contains(&(ObservedKind::Hook, "pre-commit-lint")));
+    assert!(!observed.iter().any(|(_, n)| *n == "disabled-hook"));
+    let hook = context
+        .observed
+        .iter()
+        .find(|o| o.name == "pre-commit-lint")
+        .expect("pre-commit-lint hook");
+    assert!(
+        hook.note
+            .as_deref()
+            .is_some_and(|n| n.contains("PreToolUse") && n.contains("会执行脚本")),
+        "{:?}",
+        hook.note
+    );
+    assert!(observed.contains(&(ObservedKind::Subagent, "reviewer")));
+    assert!(observed.contains(&(ObservedKind::Subagent, "planner")));
+    assert!(observed.contains(&(ObservedKind::SlashCommand, "/deploy")));
+
+    // ── 体检：InvalidRule 发现 + headers/oauth.clientSecret 明文检出 + 规则 9 零明文 ──
+    let report = kernel.doctor().expect("体检");
+    let inv = report
+        .findings
+        .iter()
+        .find(|f| f.category == FindingCategory::InvalidRule)
+        .expect("应报 InvalidRule 发现");
+    assert!(
+        inv.locations
+            .iter()
+            .any(|l| l.path.contains("legacy-draft.md"))
+    );
+
+    let sec = report
+        .findings
+        .iter()
+        .find(|f| f.category == FindingCategory::Secret)
+        .expect("应报 Secret 发现");
+    assert!(sec.ready, "secret:mcp 应标记 ready");
+    let details: Vec<&str> = sec.locations.iter().map(|l| l.detail.as_str()).collect();
+    assert!(
+        details.contains(&"mcpServers.remote-api.headers.Authorization"),
+        "应检出 headers.Authorization：{details:?}"
+    );
+    assert!(
+        details.contains(&"mcpServers.remote-api.oauth.clientSecret"),
+        "应检出 oauth.clientSecret：{details:?}"
+    );
+
+    // 规则 9：序列化后的 EffectiveContext 与 CheckupReport 绝不能包含任何明文密钥值！
+    let report_json = serde_json::to_string(&report).expect("序列化报告");
+    let ctx_json = serde_json::to_string(&context).expect("序列化上下文");
+    for secret in [
+        "sk-test-fake-000000000000",
+        "fake_oauth_client_secret_987654321",
+    ] {
+        assert!(
+            !report_json.contains(secret),
+            "规则 9 违例：CheckupReport 泄漏明文"
+        );
+        assert!(
+            !ctx_json.contains(secret),
+            "规则 9 违例：EffectiveContext 泄漏明文"
+        );
+    }
+
+    only_journal_written(&home);
+}
+
+#[test]
+fn qa11_deduplicates_secret_mcp_across_adapters() {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("qa11-secret-dedup");
+    let _ = fs::remove_dir_all(&root);
+    let home = root.join("home");
+    let project = home.join("code/p1");
+    fs::create_dir_all(project.join(".git")).unwrap();
+    // 单个 .mcp.json 会被 claude-code 与 copilot 两个适配器同时扫到。
+    fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{"stripe":{"command":"npx","env":{"STRIPE_API_KEY":"sk_live_fake_dedup_1234567890"}}}}"#,
+    )
+    .unwrap();
+
+    let k = kernel(&home, &project);
+    let report = k.doctor().expect("体检");
+    let sec = report
+        .findings
+        .iter()
+        .find(|f| f.id == "secret:mcp")
+        .expect("应检出明文密钥");
+    assert_eq!(
+        sec.locations.len(),
+        1,
+        "多适配器扫描同一 .mcp.json 应去重为 1 处：{:#?}",
+        sec.locations
+    );
+    assert_eq!(
+        sec.locations[0].detail,
+        "mcpServers.stripe.env.STRIPE_API_KEY"
+    );
+    let raw = serde_json::to_string(&report).unwrap();
+    assert!(!raw.contains("sk_live_fake_dedup_1234567890"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn qa20_filters_uninstalled_scan_only_tools_from_inconsistent() {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("qa20-scan-only-filter");
+    let _ = fs::remove_dir_all(&root);
+    let home = root.join("home");
+    let project = home.join("code/p1");
+    fs::create_dir_all(project.join(".git")).unwrap();
+    // 仅在 Claude Code 全局目录放 1 个 skill；Trae 等只读工具完全未安装（0 文件）。
+    fs::create_dir_all(home.join(".claude/skills/only-one")).unwrap();
+    fs::write(
+        home.join(".claude/skills/only-one/SKILL.md"),
+        "---\nname: only-one\ndescription: test\n---\n",
+    )
+    .unwrap();
+
+    let k = kernel(&home, &project);
+    let report = k.doctor().expect("体检");
+    if let Some(inc) = report
+        .findings
+        .iter()
+        .find(|f| f.id == "inconsistent:global-skills")
+    {
+        for loc in &inc.locations {
+            assert!(
+                !loc.path.contains("Trae")
+                    && !loc.path.contains("Windsurf")
+                    && !loc.path.contains("Cursor"),
+                "未安装的只读工具不得出现在分发不齐里：{}",
+                loc.path
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn qa14_backfills_source_from_fangcun_lock_for_vendored_skills() {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("qa14-vendor-source");
+    let _ = fs::remove_dir_all(&root);
+    let home = root.join("home");
+    let project = home.join("code/p1");
+    fs::create_dir_all(project.join(".git")).unwrap();
+    fs::create_dir_all(project.join(".agents/skills/tdd")).unwrap();
+    fs::write(
+        project.join(".agents/skills/tdd/SKILL.md"),
+        "---\nname: tdd\ndescription: test-driven\n---\n",
+    )
+    .unwrap();
+    // 写入 fangcun.toml 与 fangcun.lock，模拟 vendor 模式同步且没有 skills-lock.json。
+    fs::write(
+        project.join("fangcun.toml"),
+        "[project]\nmode = \"vendor\"\ntargets = [\"codex\", \"antigravity\"]\n\n[skills]\ntdd = { source = \"github:acme/skills\", track = \"main\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("fangcun.lock"),
+        "version = 1\n\n[skills.tdd]\nsource = \"github:acme/skills\"\npath = \"skills/tdd\"\nhash = \"abc12345\"\n",
+    )
+    .unwrap();
+
+    let k = kernel(&home, &project);
+    for tool_id in [ToolId::CODEX, ToolId::ANTIGRAVITY] {
+        let ctx = k
+            .effective_context(&project, &ToolId::from(tool_id))
+            .expect("解出生效上下文");
+        let tdd = find(&ctx, "tdd", Scope::Project);
+        assert_eq!(tdd.source.as_deref(), Some("github:acme/skills"));
+        assert_ne!(
+            tdd.state,
+            Some(AssetState::UnknownSource),
+            "托管 vendor 技能不得误报来源未知"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn blocker6_cross_tool_usage_and_g7_per_tool_disable_model_invocation() {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("blocker6-g7");
+    let _ = fs::remove_dir_all(&root);
+    let home = root.join("home");
+    let project = home.join("code/p1");
+    fs::create_dir_all(project.join(".git")).unwrap();
+
+    // 同一份带 disable-model-invocation: true 的 skill 放在 Claude 与共享目录。
+    for dir in [
+        home.join(".claude/skills/manual-only"),
+        home.join(".agents/skills/manual-only"),
+    ] {
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: manual-only\ndescription: Manual skill with long description text\ndisable-model-invocation: true\n---\n",
+        )
+        .unwrap();
+    }
+
+    // 只在 Codex 会话里触发 manual-only（Claude 触发 0 次）。
+    let now = Timestamp::now().0;
+    let codex_sessions = home.join(".codex/sessions/2026/12/13");
+    fs::create_dir_all(&codex_sessions).unwrap();
+    let rollout = [
+        serde_json::json!({"timestamp": now, "type": "session_meta", "payload": {"cwd": project.display().to_string()}}),
+        serde_json::json!({"timestamp": now, "type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "arguments": format!("cat {}/.agents/skills/manual-only/SKILL.md", home.display())}}),
+    ];
+    let text: Vec<String> = rollout.iter().map(|v| v.to_string()).collect();
+    fs::write(
+        codex_sessions.join("rollout-1.jsonl"),
+        format!("{}\n", text.join("\n")),
+    )
+    .unwrap();
+
+    let k = kernel(&home, &project);
+
+    // Claude Code 与 Antigravity 遵循 disable-model-invocation: true ⇒ 常驻为 0；Codex 忽略 ⇒ 常驻 > 0。
+    let claude_ctx = k
+        .effective_context(&project, &ToolId::from(ToolId::CLAUDE_CODE))
+        .unwrap();
+    let claude_item = find(&claude_ctx, "manual-only", Scope::Global);
+    assert!(claude_item.manual_only);
+    assert_eq!(claude_item.resident.map(|t| t.0), Some(0));
+    // Blocker-6：Claude 视角下也能看到 Codex 的近 30 天触发次数！
+    let codex_usage = claude_item
+        .tool_usage
+        .iter()
+        .find(|u| u.tool == ToolId::from(ToolId::CODEX))
+        .expect("应含 Codex 跨工具统计");
+    assert_eq!(codex_usage.triggers, 1);
+    assert!(
+        claude_item.reason.contains("Codex 1 次"),
+        "{}",
+        claude_item.reason
+    );
+
+    let agy_ctx = k
+        .effective_context(&project, &ToolId::from(ToolId::ANTIGRAVITY))
+        .unwrap();
+    let agy_item = find(&agy_ctx, "manual-only", Scope::Global);
+    assert!(agy_item.manual_only);
+    assert_eq!(agy_item.resident.map(|t| t.0), Some(0));
+
+    let codex_ctx = k
+        .effective_context(&project, &ToolId::from(ToolId::CODEX))
+        .unwrap();
+    let codex_item = find(&codex_ctx, "manual-only", Scope::Global);
+    assert!(!codex_item.manual_only);
+    assert!(codex_item.resident.expect("Codex 应计常驻").0 > 0);
+    assert_eq!(codex_item.triggers, Some(1));
+
+    let _ = fs::remove_dir_all(&root);
 }

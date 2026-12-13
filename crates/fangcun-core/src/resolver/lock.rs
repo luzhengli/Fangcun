@@ -27,14 +27,32 @@ pub fn resolve_lock(
 
     for (name, item) in &declared.skills {
         let bundle = bundle_of(&item.layer);
-        let kept = previous
-            .and_then(|p| p.skills.get(name))
-            .filter(|old| unchanged(&item.decl, old));
+        let kept = previous.and_then(|p| p.skills.get(name)).and_then(|old| {
+            if unchanged(&item.decl, old) {
+                return Some(LockedSkill {
+                    bundle: bundle.clone(),
+                    ..old.clone()
+                });
+            }
+            // 离线切换为固定当前已锁提交/标签：正本已在资产库时无需联网即可换约束（D-44）。
+            if let Some(pin) = item.decl.pin.as_deref()
+                && item.decl.track.is_none()
+                && item.decl.source == old.source
+                && item.decl.path.as_deref().is_none_or(|p| p == old.path)
+                && matches_locked_pin(old, pin)
+                && library.locate(&old.hash).ok().flatten().is_some()
+            {
+                return Some(LockedSkill {
+                    pin: Some(pin.to_owned()),
+                    track: None,
+                    bundle: bundle.clone(),
+                    ..old.clone()
+                });
+            }
+            None
+        });
         let locked = match kept {
-            Some(old) => LockedSkill {
-                bundle,
-                ..old.clone()
-            },
+            Some(old) => old,
             None => resolve_skill(name, item, sources, library)?,
         };
         lock.skills.insert(name.clone(), locked);
@@ -145,6 +163,17 @@ fn resolve_skill(
         hash: resolved.version.hash,
         bundle: bundle_of(&item.layer),
     })
+}
+
+/// 离线切换 `pin` 时，判断新 `pin` 是否就是锁里已经记录的那一版提交或标签。
+fn matches_locked_pin(old: &LockedSkill, pin: &str) -> bool {
+    if old.tag.as_deref() == Some(pin) {
+        return true;
+    }
+    if let Some(commit) = old.commit.as_deref() {
+        return commit == pin || (pin.len() >= 7 && commit.starts_with(pin));
+    }
+    false
 }
 
 /// 约束没变：来源、`pin`、`track` 一样，清单写了 `path` 时也一样。

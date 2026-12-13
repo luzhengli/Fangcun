@@ -24,7 +24,7 @@ use super::ledger::{KeyKind, Ledger, OwnedKey, OwnedPath, PathKind};
 use super::{PlanBuilder, State};
 use crate::adapter::{AdapterRegistry, FileFormat, SupportLevel};
 use crate::library::Library;
-use crate::library::content::{hash_bytes, hash_dir, hashed_files};
+use crate::library::content::{DirHashCache, hash_bytes, hash_dir, hashed_files};
 use crate::library::source::Sources;
 use crate::manifest::{Lock, LockedSkill, McpDecl, Project};
 use crate::model::{ContentHash, PlanNote, Scope, SourceRef, SyncMode, VersionPolicy};
@@ -54,6 +54,8 @@ pub struct SyncInput<'a> {
     pub secrets: &'a dyn SecretStore,
     /// 分叉为项目专属的 skill（M1-15）：清单里去掉了，但项目里那一份留着，不再归方寸管。
     pub forked: &'a [String],
+    /// 共享的目录哈希缓存（stat-tree 校验 + racy 保护），加速 `ensure_object` 与入库比对。
+    pub dir_hashes: Option<&'a DirHashCache>,
 }
 
 /// 一项要放进 `.agents/skills` 的 skill。
@@ -70,8 +72,10 @@ struct Placed {
 enum Entity {
     /// 指向资产库正本（链接模式、个人项）。
     Link(PathBuf),
-    /// 把正本复制进项目（入库模式）。
+    /// 把正本复制进项目（入库模式，来自磁盘资产库）。
     Vendor(PathBuf),
+    /// 把正本复制进项目（入库模式，来自干跑期间暂存在内存里的文件快照，QA-02）。
+    VendorMem(Vec<crate::library::IngestFile>),
     /// 指向本地来源目录（开发模式）。
     Dev(PathBuf),
 }
@@ -107,12 +111,24 @@ pub fn plan(input: &SyncInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     };
 
     let placed = state.collect_skills(mode)?;
+    // B18：消费适配器 `follows-symlinks = false`（如 Antigravity），链接模式下发出明确兼容性告警。
+    if mode == SyncMode::Link && !placed.is_empty() {
+        let disallow = input
+            .adapters
+            .symlink_disallowing_tools(&project.manifest.project.targets);
+        if !disallow.is_empty() {
+            state.notes.push(PlanNote::warning(format!(
+                "目标工具 {} 不跟随指向仓库外部的软链，当前为本机软链（link）模式可能导致技能无法加载；建议切换为拷入仓库（vendor）模式（个人覆盖与开发模式不受此限）",
+                disallow.join("、")
+            )));
+        }
+    }
     for skill in &placed {
         state.place_skill(skill, mode)?;
     }
     state.sync_mcp()?;
     state.sync_disable()?;
-    state.flush_docs()?;
+    let doc_blocked = state.flush_docs()?;
     state.sync_instructions()?;
     state.remove_dropped()?;
     state.sync_gitignore()?;
@@ -125,21 +141,25 @@ pub fn plan(input: &SyncInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         )));
     }
 
-    // 台账：方寸自己的文件，随计划写，回滚时一起还原。
+    // B14：若有配置文件写入被护栏拦截（如 JSONC 无法无损编辑），阻断整份计划且绝不提交新台账。
     let rows = state.builder.change_count();
-    let ledger_file = Ledger::file(input.home, root);
-    let text = state.new.to_toml()?;
-    let ledger_changed = std::fs::read(&ledger_file).ok().as_deref() != Some(text.as_bytes());
-    if ledger_changed {
-        state.builder.write_file(
-            &ledger_file,
-            text.into_bytes(),
-            format!(
-                "台账：方寸管的 {} 个路径、{} 个配置键",
-                state.new.paths.len(),
-                state.new.keys.len()
-            ),
-        )?;
+    let mut ledger_changed = false;
+    if !doc_blocked {
+        // 台账：方寸自己的文件，随计划写，回滚时一起还原。
+        let ledger_file = Ledger::file(input.home, root);
+        let text = state.new.to_toml()?;
+        ledger_changed = std::fs::read(&ledger_file).ok().as_deref() != Some(text.as_bytes());
+        if ledger_changed {
+            state.builder.write_file(
+                &ledger_file,
+                text.into_bytes(),
+                format!(
+                    "台账：方寸管的 {} 个路径、{} 个配置键",
+                    state.new.paths.len(),
+                    state.new.keys.len()
+                ),
+            )?;
+        }
     }
     let name = crate::scanner::project_name(root);
     let title = match (rows, ledger_changed) {
@@ -187,6 +207,12 @@ impl Run<'_, '_> {
             .replace('\\', "/")
     }
 
+    fn dir_hash(&self, path: &Path) -> ContentHash {
+        self.input
+            .dir_hashes
+            .map_or_else(|| hash_dir(path), |cache| cache.hash_dir(path))
+    }
+
     // ───────────── Skill ─────────────
 
     fn collect_skills(&mut self, mode: SyncMode) -> Result<Vec<Placed>> {
@@ -200,7 +226,7 @@ impl Run<'_, '_> {
             if dev.contains(name) {
                 match self.dev_dir(name, &item.decl) {
                     Ok(dir) => {
-                        let hash = hash_dir(&dir);
+                        let hash = self.dir_hash(&dir);
                         out.push(Placed {
                             name: name.clone(),
                             label: format!(
@@ -234,8 +260,15 @@ impl Run<'_, '_> {
                     None => continue,
                 }
             };
-            let object = match ensure_object(input.library, input.sources, name, &locked) {
-                Ok(object) => object,
+            let resolved_obj = match ensure_object(
+                input.library,
+                input.sources,
+                self.builder,
+                name,
+                &locked,
+                input.dir_hashes,
+            ) {
+                Ok(obj) => obj,
                 Err(e) => {
                     self.notes
                         .push(PlanNote::danger(format!("{e}，没有同步这一项")));
@@ -249,9 +282,15 @@ impl Run<'_, '_> {
                 None => format!("{name}@{short}"),
             };
             let entity = if mode == SyncMode::Vendor && !personal {
-                Entity::Vendor(object)
+                match resolved_obj {
+                    ResolvedObject::OnDisk(object) => Entity::Vendor(object),
+                    ResolvedObject::InMemory { files, .. } => Entity::VendorMem(files),
+                }
             } else {
-                Entity::Link(object)
+                match resolved_obj {
+                    ResolvedObject::OnDisk(object) => Entity::Link(object),
+                    ResolvedObject::InMemory { object_path, .. } => Entity::Link(object_path),
+                }
             };
             out.push(Placed {
                 name: name.clone(),
@@ -323,6 +362,28 @@ impl Run<'_, '_> {
         let rel = format!("{SHARED_SKILLS}/{}", skill.name);
         let path = self.input.root.join(&rel);
         let committed = mode == SyncMode::Vendor && !skill.private;
+
+        // QA-01：若同项目里某项受管入库 skill 磁盘上已有未处理的本地修改，绝不在无关同步/升级时静默覆写它。
+        // （如果目标哈希恰好已等于磁盘当前内容，例如刚完成 Promote 写回，则放行更新台账。）
+        if let Some(old_owned) = self.old.path(&rel)
+            && old_owned.kind == PathKind::SkillDir
+            && State::read(&path)? == State::Dir
+        {
+            let actual = self.dir_hash(&path);
+            let drifted = old_owned.hash.as_deref() != Some(actual.0.as_str());
+            let already_matches_target =
+                matches!(&skill.entity, Entity::Vendor(_) | Entity::VendorMem(_))
+                    && actual == skill.hash;
+            if drifted && !already_matches_target {
+                self.notes.push(PlanNote::warning(format!(
+                    "{} 存在未处理的本地修改，已跳过同步以保护你的改动，请单独处理本地修改",
+                    skill.name
+                )));
+                self.skipped.insert(skill.name.clone());
+                return Ok(());
+            }
+        }
+
         match &skill.entity {
             Entity::Link(target) | Entity::Dev(target) => {
                 let detail = match skill.entity {
@@ -340,6 +401,16 @@ impl Run<'_, '_> {
             }
             Entity::Vendor(object) => {
                 self.place_dir(&path, object, skill)?;
+                self.new.paths.push(OwnedPath {
+                    path: rel.clone(),
+                    asset: skill.name.clone(),
+                    kind: PathKind::SkillDir,
+                    target: None,
+                    hash: Some(skill.hash.0.clone()),
+                });
+            }
+            Entity::VendorMem(files) => {
+                self.place_dir_mem(&path, files, skill)?;
                 self.new.paths.push(OwnedPath {
                     path: rel.clone(),
                     asset: skill.name.clone(),
@@ -386,7 +457,11 @@ impl Run<'_, '_> {
             if adapter.tool.support != SupportLevel::Full {
                 continue;
             }
-            for location in adapter.skills.iter().filter(|l| l.scope == Scope::Project) {
+            for location in adapter
+                .skills
+                .iter()
+                .filter(|l| l.scope == Scope::Project && !l.read_only)
+            {
                 let dir = location.path.trim_end_matches('/');
                 let relative = !dir.starts_with('/') && !dir.starts_with('~');
                 if relative && dir != SHARED_SKILLS && !out.iter().any(|d| d == dir) {
@@ -432,7 +507,7 @@ impl Run<'_, '_> {
         expected: Option<&ContentHash>,
         detail: &str,
     ) -> String {
-        let same = expected.is_some_and(|h| hash_dir(path) == *h);
+        let same = expected.is_some_and(|h| self.dir_hash(path) == *h);
         if same {
             format!("{detail}；改由方寸管理，内容相同")
         } else {
@@ -444,7 +519,7 @@ impl Run<'_, '_> {
     /// 入库模式：把正本复制成实体目录。和正本一样就不动。
     fn place_dir(&mut self, path: &Path, object: &Path, skill: &Placed) -> Result<()> {
         let current = State::read(path)?;
-        if current == State::Dir && hash_dir(path) == skill.hash {
+        if current == State::Dir && self.dir_hash(path) == skill.hash {
             return Ok(());
         }
         let rel = self.rel(path);
@@ -479,6 +554,57 @@ impl Run<'_, '_> {
                 }
                 self.builder
                     .write_file_mode(&target, file.bytes.clone(), mode, String::new())?;
+            }
+            Ok(())
+        })();
+        self.builder.set_quiet(false);
+        result
+    }
+
+    /// 入库模式（干跑内存快照，QA-02）：尚未写盘的正本直接从内存文件列表生成写入动作。
+    fn place_dir_mem(
+        &mut self,
+        path: &Path,
+        files: &[crate::library::IngestFile],
+        skill: &Placed,
+    ) -> Result<()> {
+        let current = State::read(path)?;
+        if current == State::Dir && self.dir_hash(path) == skill.hash {
+            return Ok(());
+        }
+        let rel = self.rel(path);
+        let owned = self.old.path(&rel).is_some();
+        let detail = match &current {
+            State::Absent => format!("入库 {}（{} 个文件）", skill.label, files.len()),
+            _ if owned => format!("更新到 {}（{} 个文件）", skill.label, files.len()),
+            _ => {
+                let base = format!("入库 {}（{} 个文件）", skill.label, files.len());
+                self.takeover_detail(path, &rel, Some(&skill.hash), &base)
+            }
+        };
+        let wanted: BTreeSet<PathBuf> = files.iter().map(|f| path.join(&f.rel)).collect();
+        if current == State::Dir {
+            self.builder.set_quiet(true);
+            let result = self.remove_tree_except(path, &wanted);
+            self.builder.set_quiet(false);
+            result?;
+        }
+        self.builder.dir(path, detail)?;
+        self.builder.set_quiet(true);
+        let result = (|| {
+            for file in files {
+                let target = path.join(&file.rel);
+                if State::read(&target).ok() == Some(State::File(sha_state(&file.bytes)))
+                    && current == State::Dir
+                {
+                    continue;
+                }
+                self.builder.write_file_mode(
+                    &target,
+                    file.bytes.clone(),
+                    file.mode,
+                    String::new(),
+                )?;
             }
             Ok(())
         })();
@@ -549,11 +675,19 @@ impl Run<'_, '_> {
                 }
                 match input.secrets.get(secret) {
                     Ok(Some(value)) => {
+                        // B06：所有从钥匙串读取进入同步计划的明文立即登记强制脱敏，不受长度与变量名限制。
+                        self.builder.redact(secret, value.clone());
                         values.insert(secret.to_owned(), value);
                     }
                     Ok(None) => {
-                        missing.insert(secret.to_owned());
-                        lacks = true;
+                        if let Some(planned) = self.builder.planned_secret(secret) {
+                            let val = planned.clone();
+                            self.builder.redact(secret, val.clone());
+                            values.insert(secret.to_owned(), val);
+                        } else {
+                            missing.insert(secret.to_owned());
+                            lacks = true;
+                        }
                     }
                     Err(e) => {
                         self.notes.push(PlanNote::warning(e.to_string()));
@@ -598,6 +732,7 @@ impl Run<'_, '_> {
                         key_path: location.key.clone(),
                         fields: adapter.mcp_fields.clone(),
                         tool_name: Some(adapter.tool.name.clone()),
+                        tool_id: Some(adapter.tool.id.0.clone()),
                     });
                 }
             }
@@ -620,6 +755,7 @@ impl Run<'_, '_> {
                     key_path,
                     fields: None,
                     tool_name: None,
+                    tool_id: None,
                 });
             }
         }
@@ -640,10 +776,20 @@ impl Run<'_, '_> {
                     let (server, dropped) = target.committed(decl);
                     forwarded.extend(server.forward.iter().cloned());
                     if !dropped.is_empty() {
-                        self.notes.push(PlanNote::warning(format!(
-                            "{tool_name} 的配置没有引用环境变量的写法，{name} 的 {} 没有写进去",
-                            dropped.join("、")
-                        )));
+                        let guidance = if target.tool_id.as_deref()
+                            == Some(crate::model::ToolId::ANTIGRAVITY)
+                        {
+                            format!(
+                                "{tool_name} 普通配置不支持环境变量展开，{name} 的敏感字段 {} 未写入项目配置（建议改用远程 OAuth 或在本机全局配置中手动维护）",
+                                dropped.join("、")
+                            )
+                        } else {
+                            format!(
+                                "{tool_name} 的配置没有引用环境变量的写法，{name} 的敏感字段 {} 没有写进去",
+                                dropped.join("、")
+                            )
+                        };
+                        self.notes.push(PlanNote::warning(guidance));
                     }
                     let key = format!("{prefix}.{name}");
                     let owned = self.old.key(&file, &key).is_some();
@@ -878,7 +1024,11 @@ impl Run<'_, '_> {
         if self.bad_docs.contains(path) {
             return None;
         }
-        let original = std::fs::read_to_string(path).ok();
+        let original = self
+            .builder
+            .planned_bytes(path)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok().map(str::to_owned))
+            .or_else(|| std::fs::read_to_string(path).ok());
         match ConfigDoc::parse(format, original.as_deref()) {
             Ok(doc) => Some(PendingDoc {
                 doc,
@@ -898,13 +1048,25 @@ impl Run<'_, '_> {
         self.docs.insert(path, pending);
     }
 
-    /// 把攒下的配置改动写进计划。
-    fn flush_docs(&mut self) -> Result<()> {
+    /// 把攒下的配置改动写进计划（护栏 B / B14：JSONC 无法无损编辑或存在重复键时阻断整份事务，绝不提交不匹配的台账）。
+    fn flush_docs(&mut self) -> Result<bool> {
+        let mut blocked = false;
         for (path, pending) in std::mem::take(&mut self.docs) {
             if pending.rows.is_empty() {
                 continue;
             }
-            let new_text = pending.doc.render();
+            let new_text = match pending.doc.render_preserving(pending.original.as_deref()) {
+                Ok(text) => text,
+                Err(reason) => {
+                    self.builder.block();
+                    blocked = true;
+                    self.notes.push(PlanNote::danger(format!(
+                        "{} 无法安全无损编辑（{reason}），已阻止本次同步写入以保护原文件与台账一致性",
+                        crate::scanner::fsutil::display_path(&path, self.input.user_home)
+                    )));
+                    continue;
+                }
+            };
             if pending.original.as_deref() == Some(new_text.as_str()) {
                 continue;
             }
@@ -917,25 +1079,116 @@ impl Run<'_, '_> {
             self.builder
                 .write_file(&path, new_text.into_bytes(), detail)?;
         }
-        Ok(())
+        Ok(blocked)
     }
 
     // ───────────── 指令 ─────────────
 
     fn sync_instructions(&mut self) -> Result<()> {
+        use crate::adapter::IncludeSyntax;
+
         let local = self.input.project.local_declarations();
         let Some(item) = &local.instructions else {
             return Ok(());
         };
         let canonical = item.decl.canonical.clone();
-        if !self.input.root.join(&canonical).is_file() {
+        let Ok(canon_path) = validate_project_relative_path(self.input.root, &canonical) else {
+            self.builder.block();
+            self.notes.push(PlanNote::danger(format!(
+                "指令正本路径「{canonical}」越界或指向项目外软链，已阻止同步"
+            )));
+            return Ok(());
+        };
+        if !canon_path.is_file() {
             self.notes.push(PlanNote::warning(format!(
                 "清单里写的正本 {canonical} 不在项目里，镜像没有同步"
             )));
             return Ok(());
         }
         for mirror in &item.decl.mirror {
-            let path = self.input.root.join(mirror);
+            // B02：在读取、比较、生成 diff 或构造 Action 之前严格校验镜像路径，拒绝绝对路径、`..` 与越界软链。
+            let path = match validate_project_relative_path(self.input.root, mirror) {
+                Ok(p) => p,
+                Err(reason) => {
+                    self.builder.block();
+                    self.notes.push(PlanNote::danger(format!(
+                        "指令镜像路径「{mirror}」不合法（{reason}），已拒绝读取与写入"
+                    )));
+                    continue;
+                }
+            };
+            // 护栏 D：检查该镜像文件归属哪些目标工具的指令语法。
+            // Antigravity 原生直读 AGENTS.md 且不展开裸 `@path`（仅支持 `@[label](path)`），
+            // 绝不能为 Antigravity 写入裸 `@AGENTS.md`。
+            let mut read_by_bare_at = false;
+            let mut read_by_md_at_link = false;
+            let mut md_at_link_reads_canonical = false;
+            for tool in &self.input.project.manifest.project.targets {
+                let Some(adapter) = self.input.adapters.get(tool) else {
+                    continue;
+                };
+                for loc in adapter
+                    .instructions
+                    .iter()
+                    .filter(|l| l.scope == Scope::Project)
+                {
+                    let matches_mirror = loc.names.iter().any(|n| n == mirror)
+                        || loc.fallback.iter().any(|n| n == mirror);
+                    if !matches_mirror {
+                        continue;
+                    }
+                    match loc.include_syntax {
+                        IncludeSyntax::MarkdownAtLink => {
+                            read_by_md_at_link = true;
+                            if loc.names.iter().any(|n| n == &canonical) {
+                                md_at_link_reads_canonical = true;
+                            }
+                        }
+                        IncludeSyntax::BareAt => {
+                            read_by_bare_at = true;
+                        }
+                    }
+                }
+            }
+            if read_by_md_at_link && !read_by_bare_at {
+                if md_at_link_reads_canonical {
+                    self.notes.push(PlanNote::info(format!(
+                        "目标工具已原生读取 {canonical}，跳过生成多余的 {mirror} 镜像"
+                    )));
+                    continue;
+                }
+                let label = Path::new(&canonical)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("instructions");
+                let want = format!("@[{label}]({canonical})\n");
+                let hash = hash_bytes(want.as_bytes());
+                let current = State::read(&path)?;
+                let points_at_canonical = matches!(&current, State::Symlink(t)
+                    if t.file_name().is_some_and(|n| n.to_string_lossy() == canonical));
+                let same = std::fs::read(&path).ok().as_deref() == Some(want.as_bytes())
+                    && matches!(current, State::File(_));
+                if !same && !points_at_canonical {
+                    let owned = self.old.path(mirror).is_some();
+                    let detail = match current {
+                        State::Absent => format!("镜像正本 {canonical}"),
+                        _ if owned => format!("改回对正本 {canonical} 的引用"),
+                        _ => {
+                            self.replaced.push(mirror.clone());
+                            format!("改成对正本 {canonical} 的引用；原内容已备份")
+                        }
+                    };
+                    self.builder.write_file(&path, want.into_bytes(), detail)?;
+                }
+                self.new.paths.push(OwnedPath {
+                    path: mirror.clone(),
+                    asset: canonical.clone(),
+                    kind: PathKind::Mirror,
+                    target: None,
+                    hash: Some(hash.0),
+                });
+                continue;
+            }
             let want = format!("@{canonical}\n");
             let hash = hash_bytes(want.as_bytes());
             let current = State::read(&path)?;
@@ -1017,7 +1270,7 @@ impl Run<'_, '_> {
                 }
                 PathKind::SkillDir => {
                     current == State::Dir
-                        && owned.hash.as_deref() == Some(hash_dir(&path).0.as_str())
+                        && owned.hash.as_deref() == Some(self.dir_hash(&path).0.as_str())
                 }
                 PathKind::Mirror => std::fs::read(&path)
                     .ok()
@@ -1076,20 +1329,41 @@ impl Run<'_, '_> {
     }
 }
 
-/// 资产库里的正本：先校验内容哈希（7.5）；库里没有就按锁里记的提交重新取，对不上不收。
+enum ResolvedObject {
+    OnDisk(PathBuf),
+    InMemory {
+        object_path: PathBuf,
+        files: Vec<crate::library::IngestFile>,
+    },
+}
+
+/// 资产库里的正本：先校验内容哈希（7.5）；库里没有时优先读干跑内存快照（QA-02），
+/// 否则按锁里记的提交重新取，对不上不收。
 fn ensure_object(
     library: &Library,
     sources: &Sources,
+    builder: &PlanBuilder,
     name: &str,
     locked: &LockedSkill,
-) -> Result<PathBuf> {
+    dir_hashes: Option<&DirHashCache>,
+) -> Result<ResolvedObject> {
     if let Some(object) = library.locate(&locked.hash)? {
-        if hash_dir(&object) == locked.hash {
-            return Ok(object);
+        let actual = dir_hashes.map_or_else(|| hash_dir(&object), |cache| cache.hash_dir(&object));
+        if actual == locked.hash {
+            return Ok(ResolvedObject::OnDisk(object));
         }
         return Err(Error::Source(format!(
             "{name}：资产库里的正本被改过，内容和锁里的哈希对不上"
         )));
+    }
+    if let Some(files) = builder
+        .pending_skill_files(&locked.hash)
+        .or_else(|| sources.deferred_files(&locked.hash))
+    {
+        return Ok(ResolvedObject::InMemory {
+            object_path: library.object_path(&locked.hash),
+            files,
+        });
     }
     let policy = locked
         .commit
@@ -1108,9 +1382,76 @@ fn ensure_object(
             locked.source
         )));
     }
-    library
-        .locate(&locked.hash)?
-        .ok_or_else(|| Error::NotFound(format!("资产库里的 {name}")))
+    if let Some(object) = library.locate(&locked.hash)? {
+        return Ok(ResolvedObject::OnDisk(object));
+    }
+    if let Some(files) = sources.deferred_files(&locked.hash) {
+        return Ok(ResolvedObject::InMemory {
+            object_path: library.object_path(&locked.hash),
+            files,
+        });
+    }
+    Err(Error::NotFound(format!("资产库里的 {name}")))
+}
+
+/// 校验项目内相对路径（B02）：禁止空路径、绝对路径、`~`、`..`、`.git` 及任何指向项目外部的父级/目标软链。
+fn validate_project_relative_path(
+    root: &Path,
+    rel: &str,
+) -> std::result::Result<PathBuf, &'static str> {
+    use std::path::Component;
+
+    let trimmed = rel.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('~') {
+        return Err("必须是项目内相对路径");
+    }
+    let p = Path::new(trimmed);
+    let mut has_normal = false;
+    for c in p.components() {
+        match c {
+            Component::Normal(seg) => {
+                if seg == ".git" {
+                    return Err("不能指向 .git 目录");
+                }
+                has_normal = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err("包含越界路径段");
+            }
+        }
+    }
+    if !has_normal {
+        return Err("路径无效");
+    }
+    let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| super::scope::resolve(root));
+    let full = root.join(p);
+    // 校验所有已存在的父目录都位于项目真实根内（拒绝父目录软链逃逸）。
+    for anc in full.ancestors().skip(1) {
+        if anc == root {
+            break;
+        }
+        if anc.exists() {
+            let Ok(canon_anc) = std::fs::canonicalize(anc) else {
+                return Err("父目录无法解析");
+            };
+            if !canon_anc.starts_with(&canon_root) {
+                return Err("父目录软链指向项目外部");
+            }
+        }
+    }
+    // 若目标本身是软链，其真实目标也必须留在项目根内，防止读取外部敏感文件生成 diff。
+    if let Ok(meta) = std::fs::symlink_metadata(&full)
+        && meta.file_type().is_symlink()
+    {
+        let Ok(canon_target) = std::fs::canonicalize(&full) else {
+            return Err("软链目标无法解析");
+        };
+        if !canon_target.starts_with(&canon_root) {
+            return Err("软链指向项目外部");
+        }
+    }
+    Ok(full)
 }
 
 fn sha_state(bytes: &[u8]) -> ContentHash {
@@ -1140,6 +1481,7 @@ struct ProjectMcpFile {
     key_path: Vec<String>,
     fields: Option<crate::adapter::McpFields>,
     tool_name: Option<String>,
+    tool_id: Option<String>,
 }
 
 impl ProjectMcpFile {
@@ -1147,7 +1489,8 @@ impl ProjectMcpFile {
         self.fields.as_ref()?.env_forward.as_deref()
     }
 
-    /// 提交进仓库的写法：`secret:` 引用换成环境变量引用（7.5、9.3）。
+    /// 提交进仓库的写法：`secret:` 引用换成环境变量引用（7.5、9.3）；
+    /// 若工具既无引用语法又无转发列表（如 Antigravity）或值本身疑似明文密钥，一律不写明文。
     /// 返回服务和没法引用、只好不写的变量。
     fn committed(&self, decl: &McpDecl) -> (Server, Vec<String>) {
         let reference = self.fields.as_ref().and_then(|f| f.env_reference.as_ref());
@@ -1156,7 +1499,11 @@ impl ProjectMcpFile {
         let mut forwarded = Vec::new();
         let mut dropped = Vec::new();
         for (var, value) in &decl.env {
-            if secrets::reference(value).is_none() {
+            let is_secret_ref = secrets::reference(value).is_some();
+            if !is_secret_ref && secrets::looks_like_secret(var, value) {
+                // 护栏 B/C：即使清单里误混入明文，也绝不往提交配置里写明文密钥。
+                dropped.push(var.clone());
+            } else if !is_secret_ref {
                 env.insert(var.clone(), value.clone());
             } else if let Some(reference) = reference {
                 env.insert(var.clone(), reference.render(var));
@@ -1199,9 +1546,8 @@ impl ConfigDoc {
             FileFormat::Json if text.trim().is_empty() => {
                 Ok(Self::Json(Value::Object(serde_json::Map::new())))
             }
-            FileFormat::Json => serde_json::from_str(text)
-                .map(Self::Json)
-                .map_err(|e| e.to_string()),
+            // 护栏 B：用 jsonc::parse_value 支持 `//`、`/* */` 注释与尾逗号。
+            FileFormat::Json => super::jsonc::parse_value(text).map(Self::Json),
             FileFormat::Toml => text
                 .parse::<toml_edit::DocumentMut>()
                 .map(Self::Toml)
@@ -1415,6 +1761,28 @@ impl ConfigDoc {
         }
     }
 
+    /// 护栏 B：JSONC 文件保注释原位编辑；遇到无法安全保留注释的结构返回 `Err` 拒写。
+    pub(super) fn render_preserving(
+        &self,
+        original: Option<&str>,
+    ) -> std::result::Result<String, String> {
+        match self {
+            Self::Json(value) => match original {
+                Some(orig) if super::jsonc::has_comments_or_trailing_commas(orig) => {
+                    super::jsonc::render_preserving_comments(orig, value)
+                }
+                _ => {
+                    let mut text =
+                        serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+                    text.push('\n');
+                    Ok(text)
+                }
+            },
+            Self::Toml(doc) => Ok(doc.to_string()),
+        }
+    }
+
+    #[allow(dead_code)]
     pub(super) fn render(&self) -> String {
         match self {
             Self::Json(value) => {

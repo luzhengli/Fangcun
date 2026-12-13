@@ -15,6 +15,7 @@
  * 示例数据只在 `fixtures` 模式下加载。发布版里这段代码会被整段去掉，
  * 不会把示例数据当成真数据显示出来。
  */
+import { invoke } from "@tauri-apps/api/core";
 import type { ErrorPayload } from "./bindings/ErrorPayload";
 import type { Commands } from "./commands";
 
@@ -46,32 +47,31 @@ export function insideTauri(): boolean {
   return "__TAURI_INTERNALS__" in window;
 }
 
-async function resolveTransport(): Promise<Transport> {
+let fixtureTransportPromise: Promise<Transport> | undefined;
+
+const NO_SHELL_ERROR: ErrorPayload = {
+  code: "no-shell",
+  message: "没有连上内核。用 pnpm dev 在桌面外壳里运行，或用 pnpm dev:fixtures 看示例数据。",
+};
+
+async function sendCommand(command: string, args?: Record<string, unknown>): Promise<unknown> {
   if (import.meta.env.MODE === "fixtures") {
-    const { fixtureTransport } = await import("./fixtures");
-    return fixtureTransport;
+    fixtureTransportPromise ??= import("./fixtures").then((m) => m.fixtureTransport);
+    const send = await fixtureTransportPromise;
+    return send(command, args);
   }
   if (insideTauri()) {
-    const { invoke } = await import("@tauri-apps/api/core");
-    return invoke;
+    return invoke(command, args);
   }
-  return () =>
-    Promise.reject({
-      code: "no-shell",
-      message: "没有连上内核。用 pnpm dev 在桌面外壳里运行，或用 pnpm dev:fixtures 看示例数据。",
-    } satisfies ErrorPayload);
+  throw NO_SHELL_ERROR;
 }
-
-let transport: Promise<Transport> | undefined;
 
 export async function call<K extends keyof Commands>(
   command: K,
   ...args: Parameters<Commands[K]>
 ): Promise<ReturnType<Commands[K]>> {
-  transport ??= resolveTransport();
   try {
-    const send = await transport;
-    return (await send(command, args[0])) as ReturnType<Commands[K]>;
+    return (await sendCommand(command, args[0])) as ReturnType<Commands[K]>;
   } catch (error) {
     if (isErrorPayload(error)) throw new IpcError(error);
     throw new IpcError({ code: "internal", message: String(error) });

@@ -70,7 +70,7 @@
       "text": "颜色只用「墨格」token，组件里不写色值",
       "source": "docs/ARCHITECTURE.md#不能破的规则",
       "level": 2,
-      "guard": "tokens.test.ts 守取值；designGuard.test.ts 禁组件与页面写色值",
+      "guard": "tokens.test.ts 守取值；Tailwind v4 @theme inline 锁死色板与动效；designGuard.test.ts 正向白名单禁色值、任意值绕过与 .module.css",
       "violations": []
     },
     {
@@ -78,7 +78,7 @@
       "text": "密钥的值不过 IPC、不进日志、不进快照",
       "source": "docs/ARCHITECTURE.md#不能破的规则",
       "level": 1,
-      "guard": "SecretValue 类型，Debug 不输出内容",
+      "guard": "SecretValue 类型（Debug 不输出）、secrets.rs 结构化 AST 脱敏、快照未纳管明文拦截与规则 9 零明文回归测试",
       "violations": []
     },
     {

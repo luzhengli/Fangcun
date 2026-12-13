@@ -1,0 +1,6 @@
+{
+  "plugins": {
+    "agy-dev-kit": { "enabled": true },
+    "off-plugin": { "enabled": false }
+  }
+}

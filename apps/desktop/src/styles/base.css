@@ -1,94 +1,365 @@
-/* 全局基础样式。对应原型各画板 <helmet><style> 里与 token 无关的部分。 */
+@import "tailwindcss";
+@source "../";
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-:root {
-  --on-k: #ffffff;
-  --veil-bg: rgba(15, 23, 42, 0.2);
-  --veil-soft: rgba(15, 23, 42, 0.12);
-  --switch-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
-  --sticky-shadow: 0 1px 0 var(--line), 0 4px 12px rgba(15, 23, 42, 0.05);
-  --dur-press: 60ms;
-  --dur-micro: 100ms;
-  --dur-ui: 150ms;
-  --dur-layout: 170ms;
-  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --veil-bg: rgba(0, 0, 0, 0.45);
-    --veil-soft: rgba(0, 0, 0, 0.35);
-    --sticky-shadow: 0 1px 0 var(--line), 0 4px 14px rgba(0, 0, 0, 0.28);
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *) {
+      @slot;
+    }
   }
 }
 
-html,
-body,
-#root {
-  height: 100%;
+/*
+ * Tailwind CSS v4 「墨格 2.0（Ink & Mineral）」主题映射。
+ * 先用 --color-*: initial 与 --animate-*: initial 清空默认色板与动画，
+ * 只暴露经过 DESIGN.md 审核的零紫语义色、字体、圆角、阴影与受控 fc-* 丝滑动效。
+ */
+@theme inline {
+  --color-*: initial;
+  --animate-*: initial;
+
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  /* 表面层 */
+  --color-win: var(--win);
+  --color-side: var(--side);
+  --color-insp: var(--insp);
+  --color-raised: var(--raised);
+  --color-sunken: var(--sunken);
+
+  /* 填充与描边 */
+  --color-fill-1: var(--fill-1);
+  --color-fill-2: var(--fill-2);
+  --color-fill-3: var(--fill-3);
+  --color-line: var(--line);
+  --color-line-2: var(--line-2);
+
+  /* 四级文字 */
+  --color-tx-1: var(--tx-1);
+  --color-tx-2: var(--tx-2);
+  --color-tx-3: var(--tx-3);
+  --color-tx-4: var(--tx-4);
+
+  /* 徽墨主行动色（每屏唯一主 CTA 与品牌印章） */
+  --color-cta: var(--cta);
+  --color-cta-2: var(--cta-2);
+  --color-on-cta: var(--on-cta);
+  --color-on-cta-muted: var(--on-cta-muted);
+  --color-on-cta-border: var(--on-cta-border);
+
+  /* 石青绿焦点强调色 */
+  --color-accent: var(--accent);
+  --color-accent-2: var(--accent-2);
+  --color-accent-weak: var(--accent-weak);
+  --color-accent-line: var(--accent-line);
+  --color-on-accent: var(--on-accent);
+  --color-on-accent-muted: var(--on-accent-muted);
+  --color-on-accent-border: var(--on-accent-border);
+
+  /* 上下文色阶 */
+  --color-k1: var(--k1);
+  --color-k2: var(--k2);
+  --color-k3: var(--k3);
+  --color-on-k: var(--on-k);
+
+  /* 六种语义色 */
+  --color-ok: var(--ok);
+  --color-ok-dot: var(--ok-dot);
+  --color-ok-weak: var(--ok-weak);
+  --color-ok-border: var(--ok-border);
+  --color-warn: var(--warn);
+  --color-warn-dot: var(--warn-dot);
+  --color-warn-weak: var(--warn-weak);
+  --color-warn-border: var(--warn-border);
+  --color-info: var(--info);
+  --color-info-dot: var(--info-dot);
+  --color-info-weak: var(--info-weak);
+  --color-info-border: var(--info-border);
+  --color-danger: var(--danger);
+  --color-danger-dot: var(--danger-dot);
+  --color-danger-weak: var(--danger-weak);
+  --color-danger-border: var(--danger-border);
+  --color-unk: var(--unk);
+  --color-unk-dot: var(--unk-dot);
+  --color-unk-weak: var(--unk-weak);
+  --color-muted-dot: var(--muted-dot);
+
+  /* 动态磨砂玻璃表面 */
+  --color-glass-header: var(--glass-header);
+  --color-glass-side: var(--glass-side);
+  --color-glass-raised: var(--glass-raised);
+  --color-glass-panel: var(--glass-panel);
+  --color-glass-pop: var(--glass-pop);
+  --color-glass-highlight: var(--glass-highlight);
+
+  /* 代码与 Diff */
+  --color-code: var(--code);
+  --color-add: var(--add);
+  --color-add-tx: var(--add-tx);
+  --color-del: var(--del);
+  --color-del-tx: var(--del-tx);
+
+  /* 浮现气泡与 Toast */
+  --color-pop-bg: var(--pop-bg);
+  --color-pop-tx: var(--pop-tx);
+  --color-pop-sub: var(--pop-sub);
+  --color-pop-border: var(--pop-border);
+  --color-pop-key: var(--pop-key);
+  --color-pop-code-bg: var(--pop-code-bg);
+  --color-pop-code-tx: var(--pop-code-tx);
+  --color-pop-btn-bg: var(--pop-btn-bg);
+  --color-pop-btn-hover: var(--pop-btn-hover);
+  --color-pop-btn-border: var(--pop-btn-border);
+
+  /* 遮罩与工具识别色 */
+  --color-veil: var(--veil-bg);
+  --color-veil-soft: var(--veil-soft);
+  --color-tool-cc: var(--tool-cc);
+  --color-tool-agy: var(--tool-agy);
+
+  /* 字体 */
+  --font-sans: var(--font);
+  --font-mono: var(--mono);
+
+  /* 圆角 */
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+
+  /* 阴影 */
+  --shadow-1: var(--shadow-1);
+  --shadow-dock: var(--shadow-dock);
+  --shadow-glass-float: var(--shadow-glass-float);
+  --shadow-pop: var(--shadow-pop);
+  --shadow-tip: var(--shadow-tip);
+  --shadow-switch: var(--switch-shadow);
+  --shadow-card: var(--card-shadow);
+  --shadow-sticky: var(--sticky-shadow);
+
+  /* 缓动曲线（精密流体、零回弹） */
+  --ease-fc: var(--ease);
+  --ease-out-quart: var(--ease-out-quart);
+  --ease-out-expo: var(--ease-out-expo);
+  --ease-in-out-fc: var(--ease-in-out);
+  --ease-exit: var(--ease-exit);
+
+  /* 获批 6 个基础受控 fc-* 动画（继续封禁 Tailwind 默认 animate-spin/pulse/bounce） */
+  --animate-fc-fade-in: fc-fade-in 160ms var(--ease-out-quart) both;
+  --animate-fc-fade-up: fc-fade-up 200ms var(--ease-out-quart) both;
+  --animate-fc-scale-in: fc-scale-in 210ms var(--ease-out-expo) both;
+  --animate-fc-slide-in-right: fc-slide-in-right 250ms var(--ease-out-expo) both;
+  --animate-fc-slide-up: fc-slide-up 220ms var(--ease-out-expo) both;
+  --animate-fc-spin: fc-spin 800ms linear infinite;
 }
 
-body {
-  margin: 0;
-  background: var(--win);
-  color: var(--tx-1);
-  font-family: var(--font);
-  /* 正文 13px（6.10）。 */
-  font-size: 13px;
-  -webkit-font-smoothing: antialiased;
-  /* 桌面应用：文字默认不可选，路径、哈希等等宽内容单独放开。 */
-  user-select: none;
-  cursor: default;
+@keyframes fc-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
-button,
-input {
-  font: inherit;
+@keyframes fc-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
-button {
-  cursor: pointer;
+@keyframes fc-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.965) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
 }
 
-a {
-  color: var(--accent);
+@keyframes fc-slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
-a:hover {
-  color: var(--tx-1);
+@keyframes fc-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 5px;
+@keyframes fc-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
-code,
-pre,
-.mono,
-table,
-dd,
-.tabular {
-  font-variant-numeric: tabular-nums;
+/* 三档动态磨砂材质工具类（macOS 13.3+ WKWebView / Safari 16.4+ 兼容） */
+@utility fc-glass-bar {
+  backdrop-filter: blur(16px) saturate(165%);
+  -webkit-backdrop-filter: blur(16px) saturate(165%);
 }
 
-code,
-pre,
-.mono {
-  font-family: var(--mono);
-  user-select: text;
+@utility fc-glass-float {
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
 }
 
-/* 系统开了「减少动态效果」时动效全部关掉（6.1「键盘」、6.10）。各组件自己的写法之外再兜一层。 */
+@utility fc-glass-modal {
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+}
+
+/* 稳定滚动槽（避免滚动条显隐引起顶栏控件水平抖动） */
+@utility fc-scroll-pane {
+  scrollbar-gutter: stable;
+}
+
+@utility duration-instant {
+  transition-duration: var(--dur-instant);
+}
+
+@utility duration-fast {
+  transition-duration: var(--dur-fast);
+}
+
+@utility duration-base {
+  transition-duration: var(--dur-base);
+}
+
+@utility duration-slow {
+  transition-duration: var(--dur-slow);
+}
+
+@utility duration-press {
+  transition-duration: var(--dur-press);
+}
+
+@utility duration-micro {
+  transition-duration: var(--dur-micro);
+}
+
+@utility duration-ui {
+  transition-duration: var(--dur-ui);
+}
+
+@utility duration-layout {
+  transition-duration: var(--dur-layout);
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body {
+    margin: 0;
+    background: var(--win);
+    color: var(--tx-1);
+    font-family: var(--font);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+    cursor: default;
+  }
+
+  button,
+  input,
+  select {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--accent);
+    width: 15px;
+    height: 15px;
+    cursor: pointer;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  input:disabled {
+    cursor: not-allowed;
+  }
+
+  a {
+    color: var(--accent);
+  }
+
+  a:hover {
+    color: var(--tx-1);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 5px;
+  }
+
+  code,
+  pre,
+  .mono,
+  table,
+  dd,
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  code,
+  pre,
+  .mono {
+    font-family: var(--mono);
+    user-select: text;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
+    --dur-instant: 0ms;
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-slow: 0ms;
     --dur-press: 0ms;
     --dur-micro: 0ms;
     --dur-ui: 0ms;
@@ -98,9 +369,96 @@ pre,
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+    animation-delay: 0ms;
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+    scroll-behavior: auto;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-header: var(--win);
+    --glass-side: var(--side);
+    --glass-raised: var(--raised);
+    --glass-panel: var(--win);
+    --glass-pop: var(--pop-bg);
+  }
+
+  .fc-glass-bar,
+  .fc-glass-float,
+  .fc-glass-modal {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@layer components {
+  /* 统一单 Agent 列表 5 列网格（表头、普通行、冲突行共用同一轨道，保证 1440px 与 820px 像素对齐） */
+  .fc-ctx-grid {
+    display: grid;
+    grid-template-columns: minmax(220px, 1.55fr) 96px minmax(190px, 1.2fr) 86px 124px;
+    align-items: center;
+    gap: 10px;
+  }
+
+  @media (max-width: 960px) {
+    .fc-ctx-grid {
+      grid-template-columns: minmax(170px, 1.55fr) 78px minmax(145px, 1.15fr) 72px 108px;
+      gap: 6px;
+    }
+  }
+
+  /* 技能库多版本分布轨道 */
+  .fc-ver-track {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-left: 10px;
+    border-left: 2px solid var(--line-2);
+    margin-top: 4px;
+  }
+
+  .fc-ver-node {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    position: relative;
+    padding-left: 10px;
+  }
+
+  .fc-ver-node::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    background: var(--accent);
+    position: absolute;
+    left: -14.5px;
+    top: 5px;
+  }
+
+  .fc-drag-region {
+    -webkit-app-region: drag;
+  }
+
+  .fc-no-drag {
+    -webkit-app-region: no-drag;
+  }
+
+  /* Tauri macOS Overlay 红绿灯安全区（x: 0..78px, y: 0..52px） */
+  :root[data-tauri-overlay="true"] .fc-side-header-safe {
+    padding-left: 80px;
+  }
+
+  :root[data-tauri-overlay="true"] .fc-main-header-safe {
+    padding-left: 82px;
+  }
+
+  @media (max-width: 960px) {
+    :root[data-tauri-overlay="true"] .fc-main-header-mobile-safe {
+      padding-left: 82px;
+    }
   }
 }

@@ -1,114 +1,263 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
 import { Outlet, useNavigate } from "react-router";
-import { CommandPalette } from "@/components/CommandPalette";
-import { PlanHost } from "@/components/PlanHost";
-import { RegisterHost } from "@/components/RegisterHost";
+import { DetailDrawer } from "@/components/DetailDrawer";
+import { CommandPalette } from "@/components/modals/CommandPalette";
+import { ModalHost } from "@/components/modals/ModalHost";
+import { SettingsModal } from "@/components/modals/SettingsModal";
+import { ToastHost } from "@/components/ui/Toast";
 import { insideTauri } from "@/ipc/client";
-import styles from "./AppShell.module.css";
-import { SETTINGS_PATH } from "./nav";
+import { kernel } from "@/ipc/commands";
+import { prefetchIdleWarmup } from "@/ipc/prefetch";
+import { invalidateForKernelEvents } from "@/ipc/queries";
+import type { KernelEventExt } from "@/ipc/types";
+import { useDrafts } from "@/state/drafts";
+import { useUi } from "@/state/ui";
+import { INBOX_PATH, SHARED_PATH, TIMEMACHINE_PATH } from "./nav";
 import { Sidebar } from "./Sidebar";
-import { Toolbar } from "./Toolbar";
-import { useSidebar } from "./useSidebar";
+
+const KERNEL_EVENT_COALESCE_MS = 80;
+
+function isKernelEvent(value: unknown): value is KernelEventExt {
+  if (typeof value !== "object" || value === null) return false;
+  const type = (value as { type?: unknown }).type;
+  if (type === "journal-changed") return true;
+  if (type === "drift-detected") {
+    const ev = value as { project?: unknown; asset?: unknown };
+    return typeof ev.project === "string" && typeof ev.asset === "string";
+  }
+  if (type === "manifest-changed") {
+    const ev = value as { project?: unknown };
+    return typeof ev.project === "string";
+  }
+  return false;
+}
 
 /**
- * 窗口骨架（6.1，方寸 2），所有页面共用：左边是贯通到顶的侧栏，右边是统一工具栏和主区。
- *
- * 主区里的「列表 + 检查器」由各页面自己摆，因为套装页的左栏和别的页不一样。
- * 页面的标题和工具栏控件用 `PageToolbar` 放进工具栏。
- * 窗口固定为一屏高，各栏各自滚动；窄于 900px 时改为上下堆叠，整页滚动。
+ * 方案 B 窗口骨架：
+ * - 顶部常驻只读保护横幅（仅开启只读时出现）
+ * - 220px 3 空间左侧栏（窄于 960px 变滑出抽屉）
+ * - 唯一 `<main>` 地标承载全宽主工作区
+ * - 440px 详情抽屉、720px/460px 安全弹层宿主、居中悬浮设置、⌘K 面板、8s Toast
  */
 export function AppShell() {
-  useOpenSettings();
-  useSidebarShortcut();
+  useTauriOverlayAttr();
+  useNativeMenuEvents();
+  useGlobalShortcuts();
   useKernelEvents();
+  useWindowFocusRecheck();
+  useIdleWarmup();
+
   return (
-    <div className={styles.shell}>
-      <Sidebar />
-      <div className={styles.column}>
-        <Toolbar />
-        <main className={styles.main}>
+    <div className="flex h-screen flex-col overflow-hidden bg-win text-tx-1">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <Sidebar />
+        <main tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col bg-win outline-none">
           <Outlet />
         </main>
       </div>
-      <PlanHost />
-      <RegisterHost />
+      <DetailDrawer />
+      <ModalHost />
+      <SettingsModal />
       <CommandPalette />
+      <ToastHost />
     </div>
   );
 }
 
-/**
- * 内核事件（7.2 监听器、M1-15）：外壳发来 `kernel-event`（发现漂移、活动记录新增），
- * 让除了工具、设置以外的查询失效，界面自动重取：页头徽标、检查器、活动页、侧栏待处理数。
- */
+function useTauriOverlayAttr() {
+  useEffect(() => {
+    if (!insideTauri()) return;
+    document.documentElement.dataset.tauriOverlay = "true";
+  }, []);
+}
+
+function useIdleWarmup() {
+  const client = useQueryClient();
+  useEffect(() => prefetchIdleWarmup(client, useUi.getState().tool), [client]);
+}
+
 function useKernelEvents() {
   const client = useQueryClient();
   useEffect(() => {
     if (!insideTauri()) return;
     let stop: (() => void) | undefined;
     let gone = false;
-    void import("@tauri-apps/api/event").then(({ listen }) =>
-      listen("kernel-event", () => {
-        void client.invalidateQueries({
-          predicate: (q) => q.queryKey[0] !== "settings" && q.queryKey[0] !== "tools",
-        });
-      }).then((unlisten) => {
-        if (gone) unlisten();
-        else stop = unlisten;
-      }),
-    );
+    let timer: number | undefined;
+    const queue: KernelEventExt[] = [];
+
+    const flush = () => {
+      timer = undefined;
+      if (queue.length === 0) return;
+      const batch = queue.splice(0, queue.length);
+      for (const ev of batch) {
+        if (ev.type === "manifest-changed") {
+          useDrafts.getState().markStale(ev.project, true);
+        }
+      }
+      void invalidateForKernelEvents(client, batch);
+    };
+
+    void listen<KernelEventExt>("kernel-event", (event) => {
+      const payload = isKernelEvent(event.payload)
+        ? event.payload
+        : ({ type: "journal-changed" } satisfies KernelEventExt);
+      queue.push(payload);
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(flush, KERNEL_EVENT_COALESCE_MS);
+    }).then((unlisten) => {
+      if (gone) unlisten();
+      else stop = unlisten;
+    });
+
     return () => {
       gone = true;
+      if (timer !== undefined) window.clearTimeout(timer);
       stop?.();
     };
   }, [client]);
 }
 
 /**
- * 「设置…」：应用菜单发来 `open-settings` 事件（快捷键 ⌘, 在菜单上）；
- * 浏览器里没有应用菜单，直接听 ⌘,。
+ * 窗口重新获得焦点时校准外部编辑：
+ * - 在 Tauri 原生桌面内已由后端 `WindowEvent::Focused(true)` 统一触发并推送 `kernel-event`，
+ *   避免浏览器焦点事件重复触发双扫描；
+ * - 在纯 Web / 桥接模式下由前端兜底触发，并带进行中防重入守卫。
  */
-function useOpenSettings() {
-  const navigate = useNavigate();
+function useWindowFocusRecheck() {
+  const client = useQueryClient();
   useEffect(() => {
-    if (insideTauri()) {
-      let stop: (() => void) | undefined;
-      let gone = false;
-      void import("@tauri-apps/api/event").then(({ listen }) =>
-        listen("open-settings", () => navigate(SETTINGS_PATH)).then((unlisten) => {
-          if (gone) unlisten();
-          else stop = unlisten;
-        }),
-      );
-      return () => {
-        gone = true;
-        stop?.();
-      };
-    }
+    if (insideTauri()) return;
+    let inFlight = false;
+    const onFocus = () => {
+      if (inFlight) return;
+      inFlight = true;
+      void kernel
+        .recheckProject(null)
+        .then((events) => {
+          if (!events || events.length === 0) return;
+          for (const ev of events) {
+            if (ev.type === "manifest-changed") {
+              useDrafts.getState().markStale(ev.project, true);
+            }
+          }
+          void invalidateForKernelEvents(client, events);
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [client]);
+}
+
+function useNativeMenuEvents() {
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!insideTauri()) return;
+    let gone = false;
+    const stops: (() => void)[] = [];
+
+    const bind = (name: string, handler: () => void) => {
+      void listen(name, handler).then((unlisten) => {
+        if (gone) unlisten();
+        else stops.push(unlisten);
+      });
+    };
+
+    bind("open-settings", () => useUi.getState().toggleSettings());
+    bind("open-palette", () => useUi.getState().togglePalette());
+    bind("toggle-sidebar", () => useUi.getState().toggleSidebarCollapsed());
+    void listen<string>("navigate", (event) => {
+      if (typeof event.payload === "string" && event.payload.startsWith("/")) {
+        useUi.getState().setPaletteOpen(false);
+        if (event.payload === "/settings") {
+          useUi.getState().setSettingsOpen(true);
+        } else if (event.payload === "/checkup") {
+          navigate(INBOX_PATH);
+        } else if (event.payload === "/global" || event.payload === "/library") {
+          useUi.getState().setSharedTab(event.payload === "/library" ? "library" : "global");
+          navigate(SHARED_PATH);
+        } else if (event.payload === "/activity") {
+          navigate(TIMEMACHINE_PATH);
+        } else {
+          navigate(event.payload);
+        }
+      }
+    }).then((unlisten) => {
+      if (gone) unlisten();
+      else stops.push(unlisten);
+    });
+
+    return () => {
+      gone = true;
+      for (const stop of stops) stop();
+    };
+  }, [navigate]);
+}
+
+/**
+ * 全局快捷键：
+ * - `⌘K`：打开或关闭快捷命令面板
+ * - `⌘,`：打开或关闭居中悬浮设置浮层（双态切换，不跳转路由）
+ * - `⌘1`–`⌘3`：直达收件箱 / 全局与技能库 / 时光机
+ * - `Esc`：收起窄屏侧栏抽屉（弹窗与气泡由 Radix 自身处理 Esc）
+ */
+function useGlobalShortcuts() {
+  const navigate = useNavigate();
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey && e.key === ",") {
+      if (e.key === "Escape") {
+        useUi.getState().setSidebarMobileOpen(false);
+        return;
+      }
+
+      // ⌃⌘S（macOS 标准切换侧栏快捷键）
+      if (e.metaKey && e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        navigate(SETTINGS_PATH);
+        useUi.getState().toggleSidebarCollapsed();
+        return;
+      }
+
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+
+      if (e.key === "\\") {
+        e.preventDefault();
+        useUi.getState().toggleSidebarCollapsed();
+        return;
+      }
+
+      if (e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        useUi.getState().togglePalette();
+        return;
+      }
+
+      if (e.key === ",") {
+        e.preventDefault();
+        useUi.getState().toggleSettings();
+        return;
+      }
+
+      if (document.querySelector('[role="dialog"]')) return;
+
+      if (e.key === "1") {
+        e.preventDefault();
+        navigate(INBOX_PATH);
+      } else if (e.key === "2") {
+        e.preventDefault();
+        navigate(SHARED_PATH);
+      } else if (e.key === "3") {
+        e.preventDefault();
+        navigate(TIMEMACHINE_PATH);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [navigate]);
-}
-
-/** ⌃⌘S：收起或展开侧栏（与按钮 title 声明对齐），弹窗开着时不抢按键。 */
-function useSidebarShortcut() {
-  const { toggle } = useSidebar();
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey && e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
-        if (document.querySelector('[role="dialog"]')) return;
-        e.preventDefault();
-        toggle();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [toggle]);
 }

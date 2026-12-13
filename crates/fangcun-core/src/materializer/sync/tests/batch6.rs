@@ -196,7 +196,7 @@ fn global_skill_removal_needs_adoption_and_checkup_progress_follows_rollback() {
     assert_eq!(
         plan.changes
             .iter()
-            .filter(|c| c.path.starts_with(f.user_home.join(".claude")))
+            .filter(|c| c.path.starts_with(std::path::Path::new("~/.claude")))
             .count(),
         1,
         "{:?}",

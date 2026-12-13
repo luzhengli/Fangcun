@@ -22,7 +22,7 @@ use ts_rs::TS;
 use super::ledger::{Ledger, PathKind};
 use super::{PlanBuilder, State};
 use crate::Result;
-use crate::library::content::{hash_dir, hashed_files};
+use crate::library::content::{DirHashCache, hash_dir, hashed_files};
 use crate::model::ContentHash;
 
 /// 一处漂移。
@@ -60,6 +60,25 @@ pub enum DriftChoice {
 
 /// 按台账找这个项目的漂移。`objects` 是资产库的正本目录。
 pub fn detect(root: &Path, ledger: &Ledger, objects: &Path) -> Vec<Drifted> {
+    detect_with(root, ledger, objects, hash_dir)
+}
+
+/// 使用共享 `DirHashCache` 检测漂移：未改动的受管目录仅做 stat-tree 校验，零读盘重算 SHA-256。
+pub fn detect_cached(
+    root: &Path,
+    ledger: &Ledger,
+    objects: &Path,
+    cache: &DirHashCache,
+) -> Vec<Drifted> {
+    detect_with(root, ledger, objects, |dir| cache.hash_dir(dir))
+}
+
+fn detect_with(
+    root: &Path,
+    ledger: &Ledger,
+    objects: &Path,
+    hash_of: impl Fn(&Path) -> ContentHash,
+) -> Vec<Drifted> {
     let mut out = Vec::new();
     for owned in &ledger.paths {
         match owned.kind {
@@ -71,7 +90,7 @@ pub fn detect(root: &Path, ledger: &Ledger, objects: &Path) -> Vec<Drifted> {
                 if State::read(&path).ok() != Some(State::Dir) {
                     continue;
                 }
-                let current = hash_dir(&path);
+                let current = hash_of(&path);
                 if current.0 != *locked {
                     out.push(Drifted {
                         asset: owned.asset.clone(),
@@ -93,7 +112,7 @@ pub fn detect(root: &Path, ledger: &Ledger, objects: &Path) -> Vec<Drifted> {
                 else {
                     continue;
                 };
-                let current = hash_dir(&target);
+                let current = hash_of(&target);
                 if current.0 != name {
                     out.push(Drifted {
                         asset: owned.asset.clone(),

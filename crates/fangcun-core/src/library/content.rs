@@ -1,11 +1,17 @@
 //! 内容寻址（F2、7.4）：资产的内容哈希。资产库按它存正本，扫描按它归并副本，锁按它校验。
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
 use crate::model::ContentHash;
+
+/// racy-git 保护窗口（秒）：mtime 距当前不足 2 秒的文件始终重读重算，防同秒内修改漏检。
+const RACY_SECS: i64 = 2;
 
 /// 看作脚本的扩展名。Skill 里有这些文件时标「含脚本」。
 pub const SCRIPT_EXTENSIONS: &[&str] = &["sh", "bash", "zsh", "py", "js", "mjs", "cjs", "ts", "rb"];
@@ -38,7 +44,311 @@ const HASH_EXCLUDED_DIRS: &[&str] = &[".git", "__pycache__", "__pypackages__"];
 ///
 /// 读不了的文件跳过（CLI 遇到会整个失败）。
 pub fn hash_dir(dir: &Path) -> ContentHash {
-    hash_files(&hashed_files(dir))
+    hash_and_inspect_dir(dir).0
+}
+
+/// 相对路径是否视作脚本（`scripts/` 子目录或常见脚本扩展名）。与 `library::is_script` 同口径。
+pub fn is_script_rel(rel: &str) -> bool {
+    rel.split('/').next() == Some("scripts")
+        || Path::new(rel)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| SCRIPT_EXTENSIONS.contains(&e))
+}
+
+/// 单遍遍历计算目录的内容哈希与是否含脚本，避免 `hash_dir` + `has_scripts` 双重遍历，
+/// 且流式更新 SHA-256 不把整个目录字节同时常驻内存。与 `skills-lock.json` v2 哈希逐字节一致。
+pub fn hash_and_inspect_dir(dir: &Path) -> (ContentHash, bool) {
+    let root = canonical(dir);
+    let mut entries = Vec::new();
+    collect_stat_entries(dir, "", &root, &mut Vec::new(), &mut entries);
+    entries.sort_by(|a, b| a.rel.cmp(&b.rel));
+    hash_stat_entries(&entries)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    mtime_secs: i64,
+    mtime_nanos: u32,
+    len: u64,
+}
+
+impl FileStamp {
+    fn from_meta(meta: &fs::Metadata) -> Option<Self> {
+        let modified = meta.modified().ok()?;
+        let (mtime_secs, mtime_nanos) = match modified.duration_since(UNIX_EPOCH) {
+            Ok(d) => (
+                i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                d.subsec_nanos(),
+            ),
+            Err(e) => {
+                let d = e.duration();
+                (
+                    -i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                    d.subsec_nanos(),
+                )
+            }
+        };
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        };
+        #[cfg(not(unix))]
+        let (dev, ino) = (0, 0);
+        Some(Self {
+            dev,
+            ino,
+            mtime_secs,
+            mtime_nanos,
+            len: meta.len(),
+        })
+    }
+
+    fn is_racy(self, now_secs: i64) -> bool {
+        now_secs.saturating_sub(self.mtime_secs) < RACY_SECS
+    }
+}
+
+struct StatEntry {
+    rel: String,
+    source: PathBuf,
+    stamp: Option<FileStamp>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedDirHash {
+    stamps: Vec<(String, FileStamp)>,
+    hash: ContentHash,
+    has_scripts: bool,
+}
+
+/// 线程安全的目录哈希缓存：按整棵目录树的逐文件 `(rel, dev, ino, mtime_ns, len)` 校验。
+///
+/// - 命中时只做 `readdir + stat`（零文件读取与 SHA-256）。
+/// - 嵌套子目录内任意增删改重命名都会改变 `stamps` 列表，立即失效重算，绝不漏检漂移。
+/// - 含 racy-git 2 秒保护窗口：距当前不足 2 秒的修改始终重读重算。
+#[derive(Debug, Default)]
+pub struct DirHashCache {
+    entries: RwLock<HashMap<PathBuf, CachedDirHash>>,
+}
+
+impl DirHashCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn hash_dir(&self, dir: &Path) -> ContentHash {
+        self.hash_and_inspect(dir).0
+    }
+
+    pub fn hash_and_inspect(&self, dir: &Path) -> (ContentHash, bool) {
+        let root = canonical(dir);
+        self.hash_and_inspect_canonical(dir, &root)
+    }
+
+    /// 调用方已经算好规范路径 `root` 时使用，省去重复 `canonicalize`。
+    pub fn hash_and_inspect_canonical(&self, dir: &Path, root: &Path) -> (ContentHash, bool) {
+        let mut entries = Vec::new();
+        collect_stat_entries(dir, "", root, &mut Vec::new(), &mut entries);
+        entries.sort_by(|a, b| a.rel.cmp(&b.rel));
+
+        let now_secs = unix_now_secs();
+        let all_stamped = entries.iter().all(|e| e.stamp.is_some());
+        let any_racy = entries
+            .iter()
+            .any(|e| e.stamp.is_none_or(|st| st.is_racy(now_secs)));
+
+        if all_stamped && !any_racy {
+            let guard = self
+                .entries
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = guard.get(root)
+                && cached.stamps.len() == entries.len()
+                && cached
+                    .stamps
+                    .iter()
+                    .zip(&entries)
+                    .all(|((rel, st), entry)| rel == &entry.rel && Some(*st) == entry.stamp)
+            {
+                return (cached.hash.clone(), cached.has_scripts);
+            }
+        }
+
+        let (hash, has_scripts) = hash_stat_entries(&entries);
+        if all_stamped && !any_racy {
+            let stamps: Vec<(String, FileStamp)> = entries
+                .into_iter()
+                .filter_map(|e| e.stamp.map(|st| (e.rel, st)))
+                .collect();
+            let mut guard = self
+                .entries
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.insert(
+                root.to_path_buf(),
+                CachedDirHash {
+                    stamps,
+                    hash: hash.clone(),
+                    has_scripts,
+                },
+            );
+        }
+        (hash, has_scripts)
+    }
+
+    /// 并发计算一批唯一规范目录的 `(ContentHash, has_scripts)`。
+    pub fn hash_and_inspect_many(&self, dirs: &[PathBuf]) -> HashMap<PathBuf, (ContentHash, bool)> {
+        if dirs.is_empty() {
+            return HashMap::new();
+        }
+        if dirs.len() == 1 {
+            let dir = &dirs[0];
+            let mut out = HashMap::with_capacity(1);
+            out.insert(dir.clone(), self.hash_and_inspect_canonical(dir, dir));
+            return out;
+        }
+        let n_threads = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(4)
+            .min(dirs.len());
+        let chunk_size = dirs.len().div_ceil(n_threads);
+        let parts: Vec<Vec<(PathBuf, (ContentHash, bool))>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = dirs
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|dir| (dir.clone(), self.hash_and_inspect_canonical(dir, dir)))
+                            .collect()
+                    })
+                })
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        let mut out = HashMap::with_capacity(dirs.len());
+        for part in parts {
+            for (dir, info) in part {
+                out.insert(dir, info);
+            }
+        }
+        out
+    }
+
+    /// 主动丢弃某个目录（或其下目录）的缓存。
+    pub fn invalidate_prefix(&self, prefix: &Path) {
+        let real = canonical(prefix);
+        let mut guard = self
+            .entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|dir, _| !dir.starts_with(&real) && !real.starts_with(dir));
+    }
+
+    pub fn clear(&self) {
+        self.entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+}
+
+fn unix_now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn collect_stat_entries(
+    dir: &Path,
+    prefix: &str,
+    root: &Path,
+    ancestors: &mut Vec<PathBuf>,
+    out: &mut Vec<StatEntry>,
+) {
+    let real = if prefix.is_empty() {
+        root.to_path_buf()
+    } else {
+        canonical(dir)
+    };
+    if ancestors.contains(&real) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    ancestors.push(real);
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if hash_excluded(&name, file_type.is_dir()) {
+            continue;
+        }
+        let full = entry.path();
+        let path = format!("{prefix}{name}");
+        let mut is_dir = file_type.is_dir();
+        let stamp = if file_type.is_symlink() {
+            let Ok(target) = fs::canonicalize(&full) else {
+                continue;
+            };
+            if !target.starts_with(root) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&target) else {
+                continue;
+            };
+            is_dir = meta.is_dir();
+            if is_dir && hash_excluded(&name, true) {
+                continue;
+            }
+            if !is_dir && !meta.is_file() {
+                continue;
+            }
+            FileStamp::from_meta(&meta)
+        } else if !is_dir && !file_type.is_file() {
+            continue;
+        } else if !is_dir {
+            entry.metadata().ok().and_then(|m| FileStamp::from_meta(&m))
+        } else {
+            None
+        };
+        if is_dir {
+            collect_stat_entries(&full, &format!("{path}/"), root, ancestors, out);
+        } else {
+            out.push(StatEntry {
+                rel: path,
+                source: full,
+                stamp,
+            });
+        }
+    }
+    ancestors.pop();
+}
+
+fn hash_stat_entries(entries: &[StatEntry]) -> (ContentHash, bool) {
+    let mut hasher = Sha256::new();
+    let mut has_scripts = false;
+    for entry in entries {
+        if let Ok(bytes) = fs::read(&entry.source) {
+            if !has_scripts && is_script_rel(&entry.rel) {
+                has_scripts = true;
+            }
+            let content = normalize_line_endings(&bytes);
+            hasher.update(entry.rel.as_bytes());
+            hasher.update([0]);
+            hasher.update(content.len().to_string().as_bytes());
+            hasher.update([0]);
+            hasher.update(&content);
+        }
+    }
+    (ContentHash(hex(&hasher.finalize())), has_scripts)
 }
 
 /// 参与哈希的文件，按相对路径的字节序排好。
@@ -353,5 +663,62 @@ mod tests {
     fn crlf_only_normalized_without_nul() {
         assert_eq!(&*normalize_line_endings(b"a\r\nb\r"), b"a\nb\r");
         assert_eq!(&*normalize_line_endings(b"\0\r\n"), b"\0\r\n");
+    }
+
+    #[test]
+    fn dir_hash_cache_detects_nested_file_edits_and_script_changes() {
+        let base = std::env::temp_dir().join(format!("fangcun-dircache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir = base.join("skill");
+        fs::create_dir_all(dir.join("refs/deep")).unwrap();
+        fs::write(dir.join("SKILL.md"), "---\nname: s\n---\n").unwrap();
+        fs::write(dir.join("refs/deep/note.md"), "v1\n").unwrap();
+
+        let cache = DirHashCache::new();
+        let (h1, s1) = cache.hash_and_inspect(&dir);
+        assert_eq!(h1, hash_dir(&dir));
+        assert!(!s1);
+
+        // 模拟已过 racy 窗口的缓存项，再修改嵌套深层文件，验证缓存绝不漏检。
+        let root = canonical(&dir);
+        {
+            let mut entries = cache.entries.write().unwrap();
+            let mut stat_entries = Vec::new();
+            collect_stat_entries(&dir, "", &root, &mut Vec::new(), &mut stat_entries);
+            stat_entries.sort_by(|a, b| a.rel.cmp(&b.rel));
+            let old_stamps = stat_entries
+                .into_iter()
+                .map(|e| {
+                    let mut st = e.stamp.unwrap();
+                    st.mtime_secs -= 60;
+                    (e.rel, st)
+                })
+                .collect();
+            entries.insert(
+                root.clone(),
+                CachedDirHash {
+                    stamps: old_stamps,
+                    hash: h1.clone(),
+                    has_scripts: false,
+                },
+            );
+        }
+
+        // 修改深层文件：长度不变也要因 mtime/racy 立即失效并得到新哈希。
+        fs::write(dir.join("refs/deep/note.md"), "v2\n").unwrap();
+        let (h2, s2) = cache.hash_and_inspect(&dir);
+        assert_ne!(h2, h1);
+        assert_eq!(h2, hash_dir(&dir));
+        assert!(!s2);
+
+        // 新增脚本文件：哈希与 has_scripts 均立即更新。
+        fs::create_dir_all(dir.join("scripts")).unwrap();
+        fs::write(dir.join("scripts/run.sh"), "#!/bin/sh\n").unwrap();
+        let (h3, s3) = cache.hash_and_inspect(&dir);
+        assert_ne!(h3, h2);
+        assert_eq!(h3, hash_dir(&dir));
+        assert!(s3);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -190,7 +190,7 @@ pub fn redactions(
     out
 }
 
-/// 配置文件里 `path` 那个服务的 `env.<var>`。
+/// 配置文件里 `path` 那个服务的敏感字段（支持 `env.<var>`、`headers.<key>`、`oauth.clientSecret` 以及 JSONC）。
 fn env_value(file: &Path, path: &[String], var: &str) -> Option<String> {
     let text = fs::read_to_string(file).ok()?;
     if file.extension().is_some_and(|e| e == "toml") {
@@ -199,14 +199,48 @@ fn env_value(file: &Path, path: &[String], var: &str) -> Option<String> {
         for key in path {
             node = node.get(key)?;
         }
-        return Some(node.get("env")?.get(var)?.as_str()?.to_owned());
+        if let Some(v) = node
+            .get("env")
+            .and_then(|e| e.get(var))
+            .and_then(toml::Value::as_str)
+        {
+            return Some(v.to_owned());
+        }
+        if let Some(v) = node
+            .get("headers")
+            .and_then(|h| h.get(var))
+            .and_then(toml::Value::as_str)
+        {
+            return Some(v.to_owned());
+        }
+        if var == "clientSecret" || var == "oauth.clientSecret" {
+            return Some(node.get("oauth")?.get("clientSecret")?.as_str()?.to_owned());
+        }
+        return None;
     }
-    let root: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let root: serde_json::Value = super::jsonc::parse_value(&text).ok()?;
     let mut node = &root;
     for key in path {
         node = node.get(key)?;
     }
-    Some(node.get("env")?.get(var)?.as_str()?.to_owned())
+    if let Some(v) = node
+        .get("env")
+        .and_then(|e| e.get(var))
+        .and_then(serde_json::Value::as_str)
+    {
+        return Some(v.to_owned());
+    }
+    if let Some(v) = node
+        .get("headers")
+        .and_then(|h| h.get(var))
+        .and_then(serde_json::Value::as_str)
+    {
+        return Some(v.to_owned());
+    }
+    if var == "clientSecret" || var == "oauth.clientSecret" {
+        return Some(node.get("oauth")?.get("clientSecret")?.as_str()?.to_owned());
+    }
+    None
 }
 
 /// 收编换过的位置（M1-12）：原来是一份副本，现在是指向资产库的软链。

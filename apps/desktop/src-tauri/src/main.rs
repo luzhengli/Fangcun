@@ -8,6 +8,7 @@
 
 mod commands;
 mod state;
+mod tray;
 
 use fangcun_core::Kernel;
 use tauri::{Emitter, Manager};
@@ -22,15 +23,33 @@ fn main() {
             // 默认可写；设置里开了只读模式时只读（7.5）。
             let kernel = Kernel::open_configured(false)?;
             app.manage(AppState::new(kernel));
+            tray::init(app)?;
+            AppState::warmup_scan(app.handle());
             AppState::watch(app.handle());
             AppState::check_upstream_in_background(app.handle());
             add_settings_menu(app)?;
             Ok(())
         })
-        // 应用菜单「设置…」（⌘,）：让界面切到设置页（6.1）。
-        .on_menu_event(|app, event| {
-            if event.id() == SETTINGS_MENU {
+        // 原生菜单快捷键转发给界面（6.1、全局导航与面板切换）。
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            SETTINGS_MENU => {
                 let _ = app.emit("open-settings", ());
+            }
+            PALETTE_MENU => {
+                let _ = app.emit("open-palette", ());
+            }
+            SIDEBAR_MENU => {
+                let _ = app.emit("toggle-sidebar", ());
+            }
+            INSPECTOR_MENU => {
+                let _ = app.emit("toggle-inspector", ());
+            }
+            _ => {}
+        })
+        // 窗口重新聚焦时轻量校准外部编辑器对 fangcun.toml/fangcun.lock 或受管文件的改动（§6.1 #7）。
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Focused(true) = event {
+                AppState::recheck_on_focus(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -61,6 +80,18 @@ fn main() {
             commands::plan_drift,
             commands::check_upstream,
             commands::plan_remove_global,
+            commands::plan_demote_global,
+            commands::plan_adopt_and_remove_global,
+            commands::plan_unregister_project,
+            commands::plan_add_custom_mcp,
+            commands::secret_finding_status,
+            commands::plan_secret_migrate,
+            commands::secrets,
+            commands::local_sources,
+            commands::add_local_source,
+            commands::bind_asset_source,
+            commands::inspect_observed,
+            commands::recheck_project,
             commands::search_assets,
             commands::plan_add,
         ])
@@ -69,6 +100,14 @@ fn main() {
 }
 
 const SETTINGS_MENU: &str = "settings";
+const PALETTE_MENU: &str = "palette";
+const SIDEBAR_MENU: &str = "toggle-sidebar";
+const INSPECTOR_MENU: &str = "toggle-inspector";
+
+#[cfg(target_os = "macos")]
+const SIDEBAR_ACCEL: &str = "Ctrl+Cmd+S";
+#[cfg(not(target_os = "macos"))]
+const SIDEBAR_ACCEL: &str = "Ctrl+Shift+S";
 
 /// 界面、Dock、菜单栏里的名字（9.3「包标识与显示名」）。`.app` 文件名和命令行仍是 ASCII 的 Fangcun、fangcun。
 const DISPLAY_NAME: &str = "方寸";
@@ -129,7 +168,20 @@ fn add_settings_menu(app: &tauri::App) -> tauri::Result<()> {
         h,
         "显示",
         true,
-        &[&PredefinedMenuItem::fullscreen(h, Some("进入全屏幕"))?],
+        &[
+            &MenuItem::with_id(h, PALETTE_MENU, "命令面板…", true, Some("CmdOrCtrl+K"))?,
+            &sep()?,
+            &MenuItem::with_id(h, SIDEBAR_MENU, "显示或隐藏侧栏", true, Some(SIDEBAR_ACCEL))?,
+            &MenuItem::with_id(
+                h,
+                INSPECTOR_MENU,
+                "显示或隐藏检查器",
+                true,
+                Some("Alt+CmdOrCtrl+0"),
+            )?,
+            &sep()?,
+            &PredefinedMenuItem::fullscreen(h, Some("进入全屏幕"))?,
+        ],
     )?;
     let window = Submenu::with_id_and_items(
         h,

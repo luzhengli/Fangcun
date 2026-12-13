@@ -57,4 +57,12 @@ subject?: Subject | null,
 /**
  * 体检报告一键动作留下的记录：处理的是哪条发现（M1-28）。没回滚就算已处理。
  */
-finding?: string | null, };
+finding?: string | null, 
+/**
+ * 不可通过快照自动撤销的原因（如推送回本地源仓库）；非空时时光机隐藏自动回滚按钮（QA-03）。
+ */
+irrevocableReason?: string | null, 
+/**
+ * 不可自动撤销时的手动恢复命令指引，例如 `git -C '...' revert abc1234`（QA-03）。
+ */
+revertHint?: string | null, };

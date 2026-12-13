@@ -32,6 +32,7 @@ pub struct ToolId(pub String);
 impl ToolId {
     pub const CLAUDE_CODE: &'static str = "claude-code";
     pub const CODEX: &'static str = "codex";
+    pub const ANTIGRAVITY: &'static str = "antigravity";
 
     pub fn as_str(&self) -> &str {
         &self.0

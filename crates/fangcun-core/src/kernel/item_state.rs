@@ -5,11 +5,11 @@
 //! - 写入了哪些文件：台账里这一项的路径、软链指向和按键合并的键。
 //! - 最近活动：这个项目的活动记录里提到这一项的，新的在前。
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 use crate::adapter::Adapter;
-use crate::journal::Record;
+use crate::journal::{JournalSnapshot, Record};
 use crate::materializer::ledger::{KeyKind, Ledger, PathKind};
 use crate::model::{AssetKind, Scope};
 use crate::resolver::{EffectiveContext, EffectiveItem, ItemActivity};
@@ -21,14 +21,17 @@ pub(super) fn attach(
     context: &mut EffectiveContext,
     adapter: &Adapter,
     ledger: &Ledger,
-    records: &[Record],
+    snapshot: &JournalSnapshot,
+    project_root: &Path,
     library: &Path,
 ) {
     attach_secrets(context, adapter, ledger);
+    let wanted_root = crate::scanner::fsutil::canonical(project_root);
+    let mut canon_cache: HashMap<String, PathBuf> = HashMap::new();
     for item in &mut context.items {
         let names = names_of(item);
         item.files = written(item, &names, ledger, library);
-        item.recent = recent(item, &names, records);
+        item.recent = recent_in_project(item, &names, snapshot, &wanted_root, &mut canon_cache);
     }
 }
 
@@ -170,8 +173,14 @@ fn written(item: &EffectiveItem, names: &[String], ledger: &Ledger, library: &Pa
     out
 }
 
-/// 最近活动（6.3 检查器第 6 条）：记录里提到这一项的名字（或它用的密钥）的，新的在前。
-fn recent(item: &EffectiveItem, names: &[String], records: &[Record]) -> Vec<ItemActivity> {
+/// 最近活动（6.3 检查器第 6 条）：利用 Journal 倒排索引查这个项目的记录，O(|wanted|) 而非扫全表。
+fn recent_in_project(
+    item: &EffectiveItem,
+    names: &[String],
+    snapshot: &JournalSnapshot,
+    wanted_root: &Path,
+    canon_cache: &mut HashMap<String, PathBuf>,
+) -> Vec<ItemActivity> {
     let mut wanted: Vec<String> = names.to_vec();
     // 「GITHUB_TOKEN → 钥匙串 github-token」里的密钥名称：密钥记录也算这一项的。
     for line in &item.secrets {
@@ -179,18 +188,41 @@ fn recent(item: &EffectiveItem, names: &[String], records: &[Record]) -> Vec<Ite
             wanted.push(name.trim_end_matches('）').to_owned());
         }
     }
-    recent_named(&wanted, records)
+    recent_named_filtered(&wanted, snapshot, |record| {
+        record.project.as_ref().is_some_and(|p| {
+            let real = canon_cache
+                .entry(p.0.clone())
+                .or_insert_with(|| crate::scanner::fsutil::canonical(Path::new(&p.0)));
+            real.as_path() == wanted_root
+        })
+    })
 }
 
 /// 记录里提到这些名字的，新的在前，最多 5 条。全局页、资产库页的「最近活动」也用它。
-pub(super) fn recent_named(wanted: &[String], records: &[Record]) -> Vec<ItemActivity> {
+pub(super) fn recent_named(wanted: &[String], snapshot: &JournalSnapshot) -> Vec<ItemActivity> {
+    recent_named_filtered(wanted, snapshot, |_| true)
+}
+
+fn recent_named_filtered(
+    wanted: &[String],
+    snapshot: &JournalSnapshot,
+    mut allow: impl FnMut(&Record) -> bool,
+) -> Vec<ItemActivity> {
     let hits = |text: &str| {
-        text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '@'))
-            .flat_map(|t| t.split('@').next())
-            .any(|token| wanted.iter().any(|w| w == token))
+        let mut found = false;
+        crate::journal::for_each_asset_token(text, |token| {
+            if !found && wanted.iter().any(|w| w == token) {
+                found = true;
+            }
+        });
+        found
     };
     let mut out = Vec::new();
-    for record in records {
+    for idx in snapshot.matching_indices(wanted) {
+        let record = &snapshot.records[idx];
+        if !allow(record) {
+            continue;
+        }
         let row = record
             .files
             .iter()

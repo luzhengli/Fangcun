@@ -12,7 +12,7 @@ use crate::adapter::{Adapter, AdapterRegistry};
 use crate::model::{AssetKind, Scope, TokenEstimate, ToolId};
 use crate::resolver::{Budget, DEFAULT_BUDGET, mcp_command};
 use crate::scanner::fsutil::display_path;
-use crate::scanner::{Scan, SkillCopy, format_k, group_global_skills, short_hash};
+use crate::scanner::{Scan, SkillCopy, format_k, short_hash};
 
 /// 全局页的状态（6.6「状态」表），按近 30 天用到的项目数给出。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -192,13 +192,6 @@ struct SameName {
     overridden: BTreeSet<PathBuf>,
     /// 全局这一份照样生效，或两份都加载。
     conflicts: BTreeSet<PathBuf>,
-}
-
-impl SameName {
-    fn extend(&mut self, other: SameName) {
-        self.overridden.extend(other.overridden);
-        self.conflicts.extend(other.conflicts);
-    }
 }
 
 struct Ctx<'a> {
@@ -430,27 +423,23 @@ pub fn overview(scan: &Scan, adapters: &AdapterRegistry, adapter: &Adapter) -> G
     };
     let mut rows = Vec::new();
 
-    // Skills
+    // Skills：每个全局 skill 独立展示一行，不再按前缀/来源折叠合并（Wave 2 Item 1）。
     let mut seen = BTreeSet::new();
     let skills: Vec<&SkillCopy> = global
         .skills
         .iter()
         .filter(|s| s.disabled_by.is_none() && seen.insert(s.real_dir.clone()))
         .collect();
-    for group in group_global_skills(&skills) {
-        let names: Vec<&str> = group.members.iter().map(|m| m.name.as_str()).collect();
+    for skill in &skills {
+        let names = [skill.name.as_str()];
         let users = ctx.users(AssetKind::Skill, &names);
-        let mut same = SameName::default();
-        for n in &names {
-            same.extend(ctx.same_name_in(AssetKind::Skill, n));
-        }
-        let resident = TokenEstimate(group.members.iter().map(|m| m.resident.0).sum());
-        let unknown = group.members.iter().all(|m| m.source.is_none());
+        let same = ctx.same_name_in(AssetKind::Skill, &skill.name);
+        let resident = skill.resident;
         let status = if !same.overridden.is_empty() {
             GlobalStatus::Overridden
         } else if !same.conflicts.is_empty() {
             GlobalStatus::SameNameConflict
-        } else if unknown {
+        } else if skill.source.is_none() {
             GlobalStatus::UnknownSource
         } else {
             status_for(users.len(), total)
@@ -464,18 +453,7 @@ pub fn overview(scan: &Scan, adapters: &AdapterRegistry, adapter: &Adapter) -> G
             &same,
             &ctx.conflict_rule(AssetKind::Skill),
         );
-        let first = group.members[0];
-        let single = group.members.len() == 1;
-        let location = if single {
-            display_path(&first.dir, home)
-        } else {
-            let dir = first
-                .dir
-                .parent()
-                .map(|p| display_path(p, home))
-                .unwrap_or_default();
-            format!("{dir}/{}", group.label)
-        };
+        let location = display_path(&skill.dir, home);
         let used_text = if used_names.is_empty() {
             "近 30 天没有项目触发过".to_owned()
         } else if used_names.len() <= 2 {
@@ -483,35 +461,23 @@ pub fn overview(scan: &Scan, adapters: &AdapterRegistry, adapter: &Adapter) -> G
         } else {
             format!("近 30 天 {} 个项目触发过", used_names.len())
         };
-        let summary = if single {
-            format!("名称与描述常驻每个项目的上下文，{used_text}。")
-        } else {
-            format!(
-                "{} 个 skill，来自 {}。名称与描述常驻每个项目的上下文，{used_text}。",
-                group.members.len(),
-                group.source.as_deref().unwrap_or("同一来源")
-            )
-        };
+        let summary = format!("名称与描述常驻每个项目的上下文，{used_text}。");
         rows.push(GlobalRow {
             summary,
-            id: format!("skill:{}", group.label),
-            name: if single {
-                first.name.clone()
-            } else {
-                group.label.clone()
-            },
+            id: format!("skill:{}", skill.name),
+            name: skill.name.clone(),
             kind: AssetKind::Skill,
-            count: u32_of(group.members.len()),
-            members: names.iter().map(|n| (*n).to_owned()).collect(),
+            count: 1,
+            members: vec![skill.name.clone()],
             location,
-            source: group.source.clone(),
-            version: single.then(|| short_hash(&first.hash.0)),
+            source: skill.source.clone(),
+            version: Some(short_hash(&skill.hash.0)),
             resident: Some(resident),
             used_by: Some(u32_of(users.len())),
             status,
             overridden: u32_of(same.overridden.len()),
             conflicts: u32_of(same.conflicts.len()),
-            has_scripts: group.members.iter().any(|m| m.has_scripts),
+            has_scripts: skill.has_scripts,
             command: None,
             usage: ctx.usage(&users, &same),
             distribution: skill_distribution(&ctx, &names),

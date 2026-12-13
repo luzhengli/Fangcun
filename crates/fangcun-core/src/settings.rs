@@ -22,6 +22,9 @@ pub struct Settings {
     /// 每个项目（和全局层）至少保留最近几个快照，过期了也留（6.7），默认 20。
     #[serde(default = "default_snapshot_keep")]
     pub snapshot_keep: u32,
+    /// 文件监听发现新漂移时是否发送本机系统通知（D-45），默认关闭。
+    #[serde(default)]
+    pub notify_drift: bool,
 }
 
 fn default_snapshot_days() -> u32 {
@@ -38,11 +41,12 @@ impl Default for Settings {
             read_only: false,
             snapshot_days: default_snapshot_days(),
             snapshot_keep: default_snapshot_keep(),
+            notify_drift: false,
         }
     }
 }
 
-/// 设置页的表单：和 [`Settings`] 一样的三项，字段名按界面的写法（IPC 用 camelCase，文件用 kebab-case）。
+/// 设置页的表单：和 [`Settings`] 一样的四项，字段名按界面的写法（IPC 用 camelCase，文件用 kebab-case）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -50,6 +54,8 @@ pub struct SettingsForm {
     pub read_only: bool,
     pub snapshot_days: u32,
     pub snapshot_keep: u32,
+    #[serde(default)]
+    pub notify_drift: bool,
 }
 
 impl From<&Settings> for SettingsForm {
@@ -58,6 +64,7 @@ impl From<&Settings> for SettingsForm {
             read_only: s.read_only,
             snapshot_days: s.snapshot_days,
             snapshot_keep: s.snapshot_keep,
+            notify_drift: s.notify_drift,
         }
     }
 }
@@ -76,6 +83,7 @@ impl Settings {
             read_only: form.read_only,
             snapshot_days: form.snapshot_days,
             snapshot_keep: form.snapshot_keep,
+            notify_drift: form.notify_drift,
         };
         let text = format!(
             "# 方寸的本机设置。界面「设置」页会改写这个文件，也可以手改。\n{}",
@@ -131,6 +139,7 @@ mod tests {
         .unwrap();
         let settings = Settings::load(&home).unwrap();
         assert_eq!((settings.snapshot_days, settings.snapshot_keep), (7, 3));
+        assert!(!settings.notify_drift, "旧配置缺少 notify-drift 时默认关闭");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -144,6 +153,7 @@ mod tests {
             read_only: true,
             snapshot_days: 14,
             snapshot_keep: 5,
+            notify_drift: true,
         };
         Settings::save(&home, &form).unwrap();
         assert_eq!(SettingsForm::from(&Settings::load(&home).unwrap()), form);

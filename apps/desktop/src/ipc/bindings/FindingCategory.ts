@@ -3,4 +3,4 @@
 /**
  * 发现的类别。取自 6.2 线框图的「类别」列。
  */
-export type FindingCategory = "duplicate" | "global-tax" | "inconsistent" | "detached" | "secret";
+export type FindingCategory = "duplicate" | "global-tax" | "inconsistent" | "detached" | "secret" | "invalid-rule";

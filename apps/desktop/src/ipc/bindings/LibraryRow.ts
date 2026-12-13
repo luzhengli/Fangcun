@@ -37,4 +37,12 @@ summary: string, recent: Array<ItemActivity>,
 /**
  * 还没收编，可以「收编」（交给 `plan_adopt` 的名字就是 `name`）。
  */
-adoptable: boolean, };
+adoptable: boolean, 
+/**
+ * 不可收编时的原因（例如远程 URL MCP 或全局指令文件，QA-07）。
+ */
+adoptBlocked?: string | null, 
+/**
+ * 已收录但来源未知的 skill，可由用户在技能库绑定来源（§6.1 #11）。
+ */
+canBindSource: boolean, };

@@ -22,6 +22,13 @@ const BUILTIN: &[(&str, &str)] = &[
         )),
     ),
     (
+        "adapters/antigravity.toml",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../adapters/antigravity.toml"
+        )),
+    ),
+    (
         "adapters/cursor.toml",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -96,6 +103,20 @@ impl AdapterRegistry {
     pub fn iter(&self) -> impl Iterator<Item = &Adapter> {
         self.adapters.values()
     }
+
+    /// 返回 `targets` 中声明了 `follows-symlinks = false` 的工具显示名（按顺序去重，B18）。
+    pub fn symlink_disallowing_tools(&self, targets: &[ToolId]) -> Vec<String> {
+        let mut out = Vec::new();
+        for id in targets {
+            if let Some(adapter) = self.get(id)
+                && adapter.disallows_symlinks()
+                && !out.contains(&adapter.tool.name)
+            {
+                out.push(adapter.tool.name.clone());
+            }
+        }
+        out
+    }
 }
 
 fn parse(origin: &str, text: &str) -> Result<Adapter> {
@@ -166,6 +187,9 @@ fn apply_path_vars(adapter: &mut Adapter, env: impl Fn(&str) -> Option<String>) 
         if let Some(index) = &mut location.install_index {
             fix(&mut index.file);
         }
+        if let Some(state) = &mut location.plugin_state {
+            fix(&mut state.file);
+        }
     }
     for switches in &mut adapter.skill_switches {
         fix(&mut switches.file);
@@ -176,7 +200,7 @@ fn apply_path_vars(adapter: &mut Adapter, env: impl Fn(&str) -> Option<String>) 
     for switches in &mut adapter.mcp_switches {
         fix(&mut switches.file);
     }
-    if let Some(sessions) = &mut adapter.sessions {
+    for sessions in &mut adapter.sessions {
         fix(&mut sessions.dir);
     }
 }
@@ -189,8 +213,10 @@ mod tests {
     #[test]
     fn builtin_adapters_parse_and_fully_support_the_first_two_tools() {
         let registry = AdapterRegistry::builtin().expect("内置适配器应能解析");
-        for id in [ToolId::CLAUDE_CODE, ToolId::CODEX] {
-            let adapter = registry.get(&ToolId::from(id)).expect("首批工具应有适配器");
+        for id in [ToolId::CLAUDE_CODE, ToolId::CODEX, ToolId::ANTIGRAVITY] {
+            let adapter = registry
+                .get(&ToolId::from(id))
+                .expect("完整支持工具应有适配器");
             assert_eq!(adapter.tool.support, SupportLevel::Full);
         }
     }
@@ -209,9 +235,40 @@ mod tests {
         let mut adapter: Adapter = toml::from_str(text).expect("解析");
         let mut other = adapter.clone();
         apply_path_vars(&mut adapter, |_| None);
-        assert_eq!(adapter.sessions.expect("有会话").dir, "~/.x/sessions");
+        assert_eq!(adapter.sessions[0].dir, "~/.x/sessions");
         apply_path_vars(&mut other, |_| Some("/opt/x".to_owned()));
-        assert_eq!(other.sessions.expect("有会话").dir, "/opt/x/sessions");
+        assert_eq!(other.sessions[0].dir, "/opt/x/sessions");
+    }
+
+    #[test]
+    fn sessions_accept_multi_directory_array_of_tables() {
+        let text = "schema = 1\n[tool]\nid = \"x\"\nname = \"X\"\nsupport = \"full\"\n\
+                    [[sessions]]\ndir = \"~/.a\"\nformat = \"antigravity-sqlite-jsonl\"\n\
+                    [[sessions]]\ndir = \"~/.b\"\nformat = \"antigravity-sqlite-jsonl\"\n";
+        let adapter: Adapter = toml::from_str(text).expect("多目录会话应能解析");
+        assert_eq!(adapter.sessions.len(), 2);
+        assert_eq!(adapter.sessions[0].dir, "~/.a");
+        assert_eq!(adapter.sessions[1].dir, "~/.b");
+    }
+
+    #[test]
+    fn symlink_disallowing_tools_detects_antigravity_only() {
+        let registry = AdapterRegistry::builtin().expect("内置适配器应能解析");
+        assert_eq!(
+            registry.symlink_disallowing_tools(&[
+                ToolId::from(ToolId::CLAUDE_CODE),
+                ToolId::from(ToolId::CODEX),
+            ]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            registry.symlink_disallowing_tools(&[
+                ToolId::from(ToolId::CLAUDE_CODE),
+                ToolId::from(ToolId::ANTIGRAVITY),
+                ToolId::from(ToolId::ANTIGRAVITY),
+            ]),
+            vec!["Antigravity".to_owned()]
+        );
     }
 
     #[test]

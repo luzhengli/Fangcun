@@ -9,7 +9,7 @@ cask "fangcun" do
   desc "Agent 上下文的包管理器与环境管理器"
   homepage "https://github.com/luzhengli/Fangcun"
 
-  depends_on macos: ">= :high_sierra"
+  depends_on macos: ">= :ventura"
 
   app "Fangcun.app"
 
@@ -23,6 +23,8 @@ cask "fangcun" do
   ]
 
   caveats <<~EOS
+    本桌面应用需 macOS 13.3（Ventura）及以上系统（WKWebView 16.4+）。
+
     这一版没有签名公证。第一次打开时 macOS 会拦下：
     在「系统设置 → 隐私与安全性」里点「仍要打开」，之后照常使用。
 

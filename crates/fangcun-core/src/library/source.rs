@@ -87,8 +87,15 @@ struct SourcesFile {
 pub struct Sources {
     home: FangcunHome,
     github_base: String,
+    /// B17：只读模式下严禁触发 `fetch_github` 网络拉取或写入裸仓库缓存。
+    read_only: bool,
+    /// N01：使用本地来源时复核真实目录仍不在敏感系统/配置目录内。
+    user_home: Option<PathBuf>,
     /// 打开 [`Sources::fetching_once`] 后，这一轮已经拉过的裸仓库。
     fetched: Option<Arc<Mutex<BTreeSet<PathBuf>>>>,
+    /// 打开 [`Sources::deferring_ingests`] 后（QA-02 干跑模式），解析出的资产不直接写
+    /// `library/objects` 与 `index.sqlite`，而是暂存到这里由 `PlanBuilder` 延后到 `apply` 落盘。
+    deferred: Option<Arc<Mutex<Vec<crate::library::PendingIngest>>>>,
 }
 
 /// 本机已经装着的一份 skill，要找它对应上游的哪个提交（`fangcun init --from-existing`）。
@@ -129,6 +136,21 @@ pub struct Promotion {
     pub path: String,
 }
 
+/// 干跑阶段校验完的待回流信息（QA-02）：出计划时不写 `.git/objects`，直到 `apply` 才真正构造并推进提交。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingPromotion {
+    pub repo: PathBuf,
+    pub branch: String,
+    pub parent: String,
+    pub path: String,
+    pub from: PathBuf,
+    pub message: String,
+}
+
+/// 干跑回流计划里 `fangcun.lock` / `fangcun.toml` 的占位符，`apply` 生成真实 commit 后原地替换。
+pub const PROMOTE_COMMIT_PLACEHOLDER: &str = "«fangcun-promote-commit»";
+pub const PROMOTE_SHORT_PLACEHOLDER: &str = "«fangcun-promote-short»";
+
 /// 往回找多少个改过这个目录的提交。
 const HISTORY_DEPTH: &str = "200";
 
@@ -137,8 +159,25 @@ impl Sources {
         Self {
             home: home.clone(),
             github_base: "https://github.com".to_owned(),
+            read_only: false,
+            user_home: None,
             fetched: None,
+            deferred: None,
         }
+    }
+
+    /// 标记只读模式（B17）：禁止联网拉取或新建 git 缓存目录。
+    #[must_use]
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+
+    /// 绑定用户主目录，便于每次解析本地来源时复核安全边界（N01）。
+    #[must_use]
+    pub fn with_user_home(mut self, user_home: PathBuf) -> Self {
+        self.user_home = Some(user_home);
+        self
     }
 
     /// 同一个仓库只拉一次。一份清单里同一个仓库常有几十项，写锁、登记这样一轮解析一批时用；
@@ -149,6 +188,112 @@ impl Sources {
         self
     }
 
+    /// 开启干跑延迟入库（QA-02）：`resolve_skill` / `match_installed` 只读 git 缓存并在内存里算哈希，
+    /// 绝不向 `~/.fangcun/library` 或 `index.sqlite` 落盘，所有入库任务暂存在内存等待 `apply`。
+    #[must_use]
+    pub fn deferring_ingests(mut self) -> Self {
+        self.deferred = Some(Arc::default());
+        self
+    }
+
+    /// 取出干跑期间暂存的全部待入库任务。
+    pub(crate) fn take_deferred(&self) -> Vec<crate::library::PendingIngest> {
+        self.deferred
+            .as_ref()
+            .and_then(|d| d.lock().ok())
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default()
+    }
+
+    /// 按哈希查找干跑期间已经导出到内存里的 skill 文件快照（`Vendor` 同步直接读内存）。
+    pub(crate) fn deferred_files(
+        &self,
+        hash: &ContentHash,
+    ) -> Option<Vec<crate::library::IngestFile>> {
+        let guard = self.deferred.as_ref()?.lock().ok()?;
+        guard.iter().find_map(|item| match item {
+            crate::library::PendingIngest::SkillFiles {
+                expected_hash,
+                files,
+                ..
+            } if expected_hash == hash => Some(files.clone()),
+            _ => None,
+        })
+    }
+
+    fn push_deferred(&self, ingest: crate::library::PendingIngest) {
+        if let Some(deferred) = &self.deferred
+            && let Ok(mut list) = deferred.lock()
+            && !list.iter().any(|existing| existing == &ingest)
+        {
+            list.push(ingest);
+        }
+    }
+
+    /// 列出已登记的全部本地来源（`~/.fangcun/sources.toml`）。
+    pub fn list_local(&self) -> Result<Vec<(String, PathBuf)>> {
+        Ok(self.read()?.local.into_iter().collect())
+    }
+
+    /// 校验本地来源目录是否安全（§6.1 #11）：拒绝 `/`、`$HOME` 及系统/凭据敏感目录。
+    pub fn validate_local_dir(dir: &Path, user_home: &Path) -> Result<PathBuf> {
+        if !dir.exists() {
+            return Err(Error::NotFound(format!("目录 {}", dir.display())));
+        }
+        if !dir.is_dir() {
+            return Err(Error::Source(format!("{} 不是目录", dir.display())));
+        }
+        let canon = crate::scanner::fsutil::canonical(dir);
+        let home_canon = crate::scanner::fsutil::canonical(user_home);
+        if canon == Path::new("/") || canon.parent().is_none() {
+            return Err(Error::Source(
+                "不能将文件系统根目录添加为本地来源".to_owned(),
+            ));
+        }
+        if canon == home_canon {
+            return Err(Error::Source(
+                "不能将用户主目录本身添加为本地来源，请选具体的技能仓库子目录".to_owned(),
+            ));
+        }
+        const FORBIDDEN_SYSTEM: &[&str] = &[
+            "/System",
+            "/Library",
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/etc",
+            "/private/etc",
+            "/Applications",
+            "/Volumes",
+            "/dev",
+            "/proc",
+            "/sys",
+        ];
+        for blocked in FORBIDDEN_SYSTEM {
+            let blocked_path = Path::new(blocked);
+            if canon == blocked_path || canon.starts_with(blocked_path) {
+                return Err(Error::Source(format!(
+                    "不能将系统目录 {} 添加为本地来源",
+                    dir.display()
+                )));
+            }
+        }
+        const FORBIDDEN_HOME_SUBDIRS: &[&str] = &[
+            ".ssh", ".gnupg", ".aws", ".kube", ".fangcun", ".claude", ".codex", ".gemini",
+            ".agents", ".config", "Library",
+        ];
+        for sub in FORBIDDEN_HOME_SUBDIRS {
+            let blocked = home_canon.join(sub);
+            if canon == blocked || canon.starts_with(&blocked) {
+                return Err(Error::Source(format!(
+                    "不能将敏感配置目录 {} 添加为本地来源，请选择独立的技能仓库目录",
+                    dir.display()
+                )));
+            }
+        }
+        Ok(canon)
+    }
+
     /// 换掉 GitHub 的地址。测试用本地的裸仓库。
     #[must_use]
     pub fn with_github_base(mut self, base: impl Into<String>) -> Self {
@@ -156,13 +301,18 @@ impl Sources {
         self
     }
 
-    /// `local:<名字>` 对应的目录。没记过时报「本机没有来源」。
+    /// `local:<名字>` 对应的目录。没记过时报「本机没有来源」；使用时重新校验安全边界，防后续软链替换（N01）。
     pub fn local_dir(&self, name: &str) -> Result<PathBuf> {
-        self.read()?
+        let dir = self
+            .read()?
             .local
             .get(name)
             .cloned()
-            .ok_or_else(|| Error::Source(format!("本机没有来源 {name}，请选它所在的目录")))
+            .ok_or_else(|| Error::Source(format!("本机没有来源 {name}，请选它所在的目录")))?;
+        if let Some(user_home) = &self.user_home {
+            Self::validate_local_dir(&dir, user_home)?;
+        }
+        Ok(dir)
     }
 
     /// 记下一个本地来源。同名已记成别的目录时覆盖。
@@ -211,7 +361,7 @@ impl Sources {
             Source::Local { name: local } => {
                 let dir = self.local_dir(&local)?;
                 if policy.is_none() {
-                    return resolve_working_tree(library, name, source, &dir, path);
+                    return resolve_working_tree(library, self, name, source, &dir, path);
                 }
                 dir
             }
@@ -221,6 +371,42 @@ impl Sources {
             Some(path) => checked_path(path)?,
             None => find_in_commit(&repo, &commit, name)?,
         };
+        if self.deferred.is_some() {
+            let staging = os_staging()?;
+            let result = git::export(&repo, &commit, &dir, &staging).and_then(|()| {
+                if !staging.join("SKILL.md").is_file() {
+                    return Err(Error::Source(format!(
+                        "{} 的 {dir} 里没有 SKILL.md",
+                        source.0
+                    )));
+                }
+                let (hash, has_scripts, files) = crate::library::snapshot_dir_files(&staging)?;
+                let origin = Origin {
+                    source: Some(source.clone()),
+                    commit: Some(commit.clone()),
+                    tag: tag.clone(),
+                };
+                self.push_deferred(crate::library::PendingIngest::SkillFiles {
+                    name: name.to_owned(),
+                    origin,
+                    expected_hash: hash.clone(),
+                    has_scripts,
+                    files,
+                });
+                Ok(Version {
+                    hash,
+                    commit: Some(commit.clone()),
+                    tag: tag.clone(),
+                })
+            });
+            let _ = fs::remove_dir_all(&staging);
+            return Ok(Resolved {
+                commit: Some(commit),
+                tag,
+                path: dir,
+                version: result?,
+            });
+        }
         let staging = library.staging()?;
         let result = git::export(&repo, &commit, &dir, &staging).and_then(|()| {
             if !staging.join("SKILL.md").is_file() {
@@ -252,7 +438,12 @@ impl Sources {
     /// 来源对应的本机 git 仓库：GitHub 是缓存的裸仓库（`fetch` 为真时先拉），本地是登记的目录。
     fn repo_of(&self, source: &SourceRef, fetch: bool) -> Result<PathBuf> {
         match Source::parse(source)? {
-            Source::Github { owner, repo } if fetch => self.fetch_github(&owner, &repo),
+            Source::Github { owner, repo } if fetch => {
+                if self.read_only {
+                    return Err(Error::ReadOnly("fetch_github"));
+                }
+                self.fetch_github(&owner, &repo)
+            }
             Source::Github { owner, repo } => {
                 let dir = self
                     .home
@@ -262,6 +453,8 @@ impl Sources {
                     .join(format!("{repo}.git"));
                 if dir.join("HEAD").exists() {
                     Ok(dir)
+                } else if self.read_only {
+                    Err(Error::ReadOnly("fetch_github"))
                 } else {
                     self.fetch_github(&owner, &repo)
                 }
@@ -293,16 +486,15 @@ impl Sources {
         Ok(resolve_policy(&repo, policy.as_ref())?.0)
     }
 
-    /// 回流（M1-15，9.3）第一步，出计划时做：在本地来源的仓库里用临时索引造一个提交——当前分支的
-    /// 最新提交，把 `path` 换成 `from` 的内容。只写 git 的对象，不动分支、工作目录和索引；
-    /// 计划没应用时这些对象没人引用，等 git 自己回收。提交时间在这里定下，提交编号也就定了。
-    pub fn prepare_promote(
+    /// 回流（M1-15、QA-02）只读前置校验：检查本地源仓库处于分支上、有提交且设好了 git 作者信息。
+    /// 绝不往源仓库 `.git/objects` 写任何对象；真正的 git 对象构造推迟到 `apply` 时由 [`Self::execute_prepare_promote`] 完成。
+    pub fn check_promote(
         &self,
         source: &SourceRef,
         path: &str,
         from: &Path,
         message: &str,
-    ) -> Result<Promotion> {
+    ) -> Result<PendingPromotion> {
         let Source::Local { name } = Source::parse(source)? else {
             return Err(Error::Source("只有本地来源才能写回源仓库".to_owned()));
         };
@@ -326,6 +518,21 @@ impl Sources {
                 )));
             }
         }
+        Ok(PendingPromotion {
+            repo,
+            branch,
+            parent,
+            path,
+            from: from.to_path_buf(),
+            message: message.to_owned(),
+        })
+    }
+
+    /// 在 `apply` 阶段把干跑校验好的 [`PendingPromotion`] 真正写进源仓库 git 对象，返回包含真实 commit SHA 的 [`Promotion`]。
+    pub fn execute_prepare_promote(pending: &PendingPromotion) -> Result<Promotion> {
+        let repo = &pending.repo;
+        let path = &pending.path;
+        let parent = &pending.parent;
         let index = std::env::temp_dir().join(format!(
             "fangcun-promote-{}-{}.index",
             std::process::id(),
@@ -334,7 +541,7 @@ impl Sources {
         let index_s = index.to_string_lossy().into_owned();
         let env = [("GIT_INDEX_FILE", index_s.as_str())];
         let result = (|| {
-            git::run_env(&repo, &["read-tree", &parent], &env)?;
+            git::run_env(repo, &["read-tree", parent], &env)?;
             let prefix = if path.is_empty() {
                 String::new()
             } else {
@@ -342,23 +549,15 @@ impl Sources {
             };
             if !path.is_empty() {
                 git::run_env(
-                    &repo,
-                    &[
-                        "rm",
-                        "-r",
-                        "-q",
-                        "--cached",
-                        "--ignore-unmatch",
-                        "--",
-                        &path,
-                    ],
+                    repo,
+                    &["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", path],
                     &env,
                 )?;
             }
-            for file in super::content::hashed_files(from) {
+            for file in super::content::hashed_files(&pending.from) {
                 let full = format!("{prefix}{}", file.rel);
                 let blob = git::run_env(
-                    &repo,
+                    repo,
                     &[
                         "hash-object",
                         "-w",
@@ -375,7 +574,7 @@ impl Sources {
                     "100644"
                 };
                 git::run_env(
-                    &repo,
+                    repo,
                     &[
                         "update-index",
                         "--add",
@@ -385,15 +584,15 @@ impl Sources {
                     &env,
                 )?;
             }
-            let tree = git::run_env(&repo, &["write-tree"], &env)?;
+            let tree = git::run_env(repo, &["write-tree"], &env)?;
             let secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let when = format!("{secs} +0000");
             let commit = git::run_env(
-                &repo,
-                &["commit-tree", &tree, "-p", &parent, "-m", message],
+                repo,
+                &["commit-tree", &tree, "-p", parent, "-m", &pending.message],
                 &[("GIT_AUTHOR_DATE", &when), ("GIT_COMMITTER_DATE", &when)],
             )?;
             Ok(commit)
@@ -401,12 +600,24 @@ impl Sources {
         let _ = fs::remove_file(&index);
         let commit = result?;
         Ok(Promotion {
-            repo,
-            branch,
-            parent,
+            repo: pending.repo.clone(),
+            branch: pending.branch.clone(),
+            parent: pending.parent.clone(),
             commit,
-            path,
+            path: pending.path.clone(),
         })
+    }
+
+    /// 回流（M1-15，9.3）直接构造提交（仅供测试或立即执行的调用方使用；干跑请用 [`Self::check_promote`]）。
+    pub fn prepare_promote(
+        &self,
+        source: &SourceRef,
+        path: &str,
+        from: &Path,
+        message: &str,
+    ) -> Result<Promotion> {
+        let pending = self.check_promote(source, path, from, message)?;
+        Self::execute_prepare_promote(&pending)
     }
 
     /// 回流第二步，应用计划写完文件后做：把分支挪到新提交（分支还在原处才挪），再让索引里这个目录
@@ -503,7 +714,7 @@ impl Sources {
         })
     }
 
-    /// 导出某个提交里的目录，内容哈希和本机一样时存进资产库。
+    /// 导出某个提交里的目录，内容哈希和本机一样时存进资产库（干跑模式仅暂存内存）。
     fn ingest_if_same(
         &self,
         library: &Library,
@@ -512,7 +723,11 @@ impl Sources {
         commit: &str,
         dir: &str,
     ) -> Result<Option<Resolved>> {
-        let staging = library.staging()?;
+        let staging = if self.deferred.is_some() {
+            os_staging()?
+        } else {
+            library.staging()?
+        };
         let result = (|| {
             // 这个提交里没有这个目录（改名前、删掉后）时 git archive 会失败，跳过。
             if git::export(repo, commit, dir, &staging).is_err()
@@ -524,16 +739,28 @@ impl Sources {
                 .lines()
                 .next()
                 .map(str::to_owned);
-            let version = library.ingest(
-                installed.name,
-                AssetKind::Skill,
-                &staging,
-                &Origin {
-                    source: Some(installed.source.clone()),
+            let origin = Origin {
+                source: Some(installed.source.clone()),
+                commit: Some(commit.to_owned()),
+                tag: tag.clone(),
+            };
+            let version = if self.deferred.is_some() {
+                let (hash, has_scripts, files) = crate::library::snapshot_dir_files(&staging)?;
+                self.push_deferred(crate::library::PendingIngest::SkillFiles {
+                    name: installed.name.to_owned(),
+                    origin,
+                    expected_hash: hash.clone(),
+                    has_scripts,
+                    files,
+                });
+                Version {
+                    hash,
                     commit: Some(commit.to_owned()),
                     tag: tag.clone(),
-                },
-            )?;
+                }
+            } else {
+                library.ingest(installed.name, AssetKind::Skill, &staging, &origin)?
+            };
             Ok(Some(Resolved {
                 commit: Some(commit.to_owned()),
                 tag,
@@ -681,6 +908,7 @@ fn find_in_history(repo: &Path, head: &str, name: &str) -> Option<String> {
 /// 本地来源没写版本：在工作目录里按名字找，取现在的样子。
 fn resolve_working_tree(
     library: &Library,
+    sources: &Sources,
     name: &str,
     source: &SourceRef,
     root: &Path,
@@ -707,22 +935,52 @@ fn resolve_working_tree(
     } else {
         root.join(&dir)
     };
-    let version = library.ingest(
-        name,
-        AssetKind::Skill,
-        &from,
-        &Origin {
-            source: Some(source.clone()),
+    let origin = Origin {
+        source: Some(source.clone()),
+        commit: None,
+        tag: None,
+    };
+    let version = if sources.deferred.is_some() {
+        let (hash, has_scripts, files) = crate::library::snapshot_dir_files(&from)?;
+        sources.push_deferred(crate::library::PendingIngest::SkillFiles {
+            name: name.to_owned(),
+            origin,
+            expected_hash: hash.clone(),
+            has_scripts,
+            files,
+        });
+        Version {
+            hash,
             commit: None,
             tag: None,
-        },
-    )?;
+        }
+    } else {
+        library.ingest(name, AssetKind::Skill, &from, &origin)?
+    };
     Ok(Resolved {
         commit: None,
         tag: None,
         path: dir,
         version,
     })
+}
+
+/// 系统临时目录下的隔离导出目录：干跑模式使用它，绝不创建 `~/.fangcun/library`。
+fn os_staging() -> Result<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let base = std::env::temp_dir();
+    let mut attempts = 0;
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = base.join(format!("fangcun-preview-{}-{n}", std::process::id()));
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 10_000 => {
+                attempts += 1;
+            }
+            Err(source) => return Err(Error::Io { path: dir, source }),
+        }
+    }
 }
 
 /// `a/b/SKILL.md` → `a/b`，根目录的 `SKILL.md` → 空字符串，别的文件 → `None`。

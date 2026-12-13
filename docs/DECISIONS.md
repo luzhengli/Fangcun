@@ -8,6 +8,116 @@
 
 ---
 
+## 2026-12-14 撤销 Wave 3 新增动效，恢复即时零卡顿交互（人定）
+
+- **人定原话**：「算了，把你刚加的动效取消吧，我反而觉得交互变卡了。」
+- **处理与保留边界**：
+  - **全部取消 Wave 3 Item 4 新增动效**：移除 `base.css` 中新增的 8 个退场/弹出/切页动画与 `filter: blur()` 关键帧、`.fc-stagger` 错峰列表入场、`.fc-origin-*`；移除 5 个页面的 `animate-fc-page-enter`（及 `ProjectPage` 引发整棵正文树重挂的 `key`）、列表与抽屉/命令面板的 `.fc-stagger`；`UnderlineTabsList` 与 `SegmentedFilter` 还原为零 `MutationObserver`/`ResizeObserver` 的纯 CSS 即时切换；`Dialog`/`Sheet`/`DropdownMenu`/`InfoPopover`/`ToastHost`/`ApplyDock` 取消在 `backdrop-filter` 磨砂层上叠加进退场位移动画与退场延时（`ToastHost` 140ms 关闭计时、`ApplyDock` CSS Grid 折叠）；取消 `Switch` 按压拉伸、`Button`/`Sidebar`/`ChoiceCard`/`SearchInput`/`WelcomePage` 按压缩放与 `BudgetStrip` 弹出/悬停放大。
+  - **完整保留 Wave 3 其余 4 项与规范**：固定顶栏槽位（`AgentDropdown` `140×28px` + `SearchInput` `184×28px` 跨页 0px 偏移）、紧凑搜索框、无左彩条的 `NoticeRow`/`Callout`、三档动态磨砂材质（`fc-glass-*` + 滚入折射架构 + 系统深色 `@custom-variant dark`）与 Google `DESIGN.md` 双层正本（同步更新第 7–9 节与 Front Matter）。
+- **影响**：`DESIGN.md`、`apps/desktop/src/styles/{base.css,tokens.test.ts,designGuard.test.ts}`、`apps/desktop/src/components/ui/{Tabs,Dialog,Sheet,DropdownMenu,InfoPopover,Toast,Switch,Button,Card,SearchInput}.tsx`、`apps/desktop/src/components/modals/{CommandPalette,WorkflowModals}.tsx`、`apps/desktop/src/shell/{Sidebar,AppShell.test}.tsx`、`apps/desktop/src/pages/`、`docs/{STATUS,DECISIONS}.md`。
+
+---
+
+## 2026-12-13 Wave 3 桌面端精致度精修：顶栏固定槽位、紧凑搜索框、提示卡重构、丝滑动效、动态磨砂与 Google `DESIGN.md` 规范（人定）
+
+用户基于 Wave 2 实机体验提出 5 项界面精修与 1 项规范对齐需求（附 `AgentDropdown` 与左彩条提示卡 2 张参考图），拍板落地如下：
+
+- **人定（Item 1：跨页面复用控件位置零跳动）**：
+  - `PageHeader`（`apps/desktop/src/shell/PageHeader.tsx`）确立统一右侧固定槽位顺序：`[right 页面操作] | [agentSlot] [searchSlot]`，全部顶栏控件统一锁定 **`28px`** 高度（匹配 `52px` macOS Sequoia 顶栏 `12 + 28 + 12` 光学居中）。
+  - `AgentDropdown` 固定 `h-[28px] w-[140px]`（`align="end"`）挂载于 `agentSlot`，在 `ProjectPage`（任意项目/工具）与 `SharedPage`（全局默认）间及侧栏收放时实现 `Δx = 0.0px`、`Δy = 0.0px`、`Δw = 0.0px`。
+  - `SearchInput` 固定挂载于最右 `searchSlot`（`w-[184px] max-[1024px]:w-[156px]`），彻底消除原在内容工具栏中随预算条与提示条上下跳动（`y=66/124/225`）的问题。
+- **人定（Item 2：缩小并精炼 `SearchInput`）**：
+  - 由 `260×32px` 收紧至 **`184×28px`**（`text-[12px]`、`12.5px` 前置放大镜、`18×18px` 清空 `×`、`Esc` 清空/失焦），兼顾精炼密度与完整可用性。
+- **人定（Item 3：摒弃厚重左彩条 + 圆点提示卡，重构 `NoticeRow` / `Callout`）**：
+  - 全量移除 `border-l-[3px]` / `border-l-[2.5px]` 左彩条与冗余 `StatusDot` 双重编码；新增 `--ok-border` / `--info-border` 与 `AlertTriangleIcon` / `AlertCircleIcon` / `CheckCircleIcon`，统一为全周 `1px` 语义细描边 + 轻透语义底面 + 顶部对齐 `20×20px` 图标徽章（`density="default"` `rounded-md`，`density="compact"` `rounded-sm` 裸 `14px` 图标，替换 `ApplyDock` 两处手写提示条与 `ProjectPage` 冲突卡）。
+- **人定（Item 4：引入克制 macOS 级丝滑动效体系）〔2026-12-14 推翻〕**：
+  - 吸收 Emil Kowalski / Rauno Freiberg / Linear / Apple HIG 流体原则：将受控 `fc-*` 白名单扩至 14 个（补齐退场比入场快 ~30% 的 `fc-fade-out` / `fc-scale-out` / `fc-slide-out-right` / `fc-slide-down` / `fc-popover-in` / `fc-popover-out` 与 `fc-page-enter` / `fc-pop`）；落地 `UnderlineTabsList` 与新 `SegmentedFilter` 的 GPU 滑动指示器、`.fc-stagger` 封顶 8 项错峰入场、`Switch` 滑块按压延展、`ApplyDock` CSS Grid 手风琴与 `ToastHost` 退场动画；`@media (prefers-reduced-motion: reduce)` 归零 `animation-delay` 与时长。
+- **人定（Item 5：引入三档中性动态磨砂玻璃效果 `backdrop-filter`）**：
+  - 新增 7 个 4 象限对称零紫玻璃 token（`--glass-{header,side,raised,panel,pop,highlight}` + `--shadow-glass-float`）与 3 档工具类（`fc-glass-bar`、`fc-glass-float`、`fc-glass-modal`）及 `.fc-scroll-pane`（`scrollbar-gutter: stable`）；全部 5 页重构为滚动容器包住 `sticky top-0` 半透明 `PageHeader` 的滚入折射架构，`Sidebar`、`ApplyDock`、`DropdownMenu`、`InfoPopover`、`ToastHost`、`ModalDialog`、`Sheet`、`ReadOnlyBanner` 同步接入磨砂材质，并补齐 `@media (prefers-reduced-transparency: reduce)` 实色回退与 `@custom-variant dark` 对 macOS 系统深色模式（`prefers-color-scheme: dark`）的 4 象限覆盖。
+- **人定（`DESIGN.md` 遵循官方 Google `DESIGN.md` 规范）**：
+  - 重写根目录 `DESIGN.md` 为 Google Stitch `DESIGN.md` 双层格式（机读 YAML Front Matter `spec: "google-design-md/1.0"` + 9 个标准 `##` 章节），并与 `tokens.test.ts` 自动强检同步。
+- **影响**：`DESIGN.md`、`apps/desktop/src/styles/{tokens.css,base.css,tokens.test.ts,designGuard.test.ts}`、`apps/desktop/src/components/{Icons.tsx,ui/,modals/}`、`apps/desktop/src/shell/`、`apps/desktop/src/pages/`、`docs/{STATUS,DECISIONS}.md`。
+
+---
+
+## 2026-12-13 Wave 2 真机视觉与交互精修：独立展示全局 Skill 与「墨格 2.0 · Ink & Mineral」零紫设计系统（人定）
+
+用户实机运行 macOS Tauri 桌面应用后，针对 10 处体验与视觉问题（附 7 张实机截图）拍板调整，核心两项产品与设计决策固化如下：
+
+- **人定（Item 1：全局 Skill 一律独立展示，禁止按前缀折叠合并）**：
+  - `crates/fangcun-core/src/global.rs`（`global::overview()`）与 `crates/fangcun-core/src/resolver/mod.rs`（`effective_context`）停止调用 `group_global_skills` 将 `lark-*` 等同来源/同前缀技能折叠成单行；每一项全局 skill 均独立展示为单独一行（`count: 1`、独立名称/常驻/触发与单行停用控制）。
+  - 保留 `global_remove.rs` / `plan_demote_global` 的通配批量兼容（供 CLI 与多选下沉使用）及 `scanner/checkup.rs` 体检全局税汇总，避免误伤 CLI 兼容性。
+- **人定（Item 10 + Items 2–9：彻底移除紫色系，确立「墨格 2.0 · Ink & Mineral」设计系统并固化至仓库根目录 `DESIGN.md`）**：
+  - **色彩体系**：废止旧钴靛/紫（`#2F54EB`）与紫色外部标签（`#7C3AED`），参考 Vercel Geist / Linear / Raycast / Radix Colors / Apple macOS HIG，确立零紫「墨格 2.0」：纸炭中性阶梯表面 + **徽墨主行动色**（`--cta: #171717` 浅 / `#F2F2F0` 深，用于主按钮与品牌印章）+ **石青绿唯一强调色**（`--accent: #0F766E` / `#2DD4BF`，Hue `173°–176°`）+ **古铜褐**（`--unk` 替代旧紫）；清空整个 `210°–345°` 紫/蓝紫/紫红色相带，由 `tokens.test.ts`（校验 `DESIGN.md` 与 `tokens.css` 1:1 同步）与 `designGuard.test.ts`（Zero-Purple HSL Guard）机器守卫。
+  - **macOS 窗口外壳与交互精修**：
+    - 侧栏与全部 5 页顶栏统一锁高 `h-[52px] box-border border-b border-line`（`shell/PageHeader.tsx`），实现跨栏底线 0.0px 对齐；
+    - Tauri Overlay 模式下预留左上角红绿灯安全区（`x: 0..78px` 零碰撞，`ReadOnlyBanner` 下沉挂载至 `PageHeader` 52px 顶栏之下，兼保顶栏对齐与零遮挡）；
+    - 侧栏与全部 5 页 52px 顶栏加 `data-tauri-drag-region` 实现全顶栏顺畅拖拽，交互按钮保持 `fc-no-drag`；
+    - 桌面端（`>= 960px`）支持可折叠侧栏（按钮 + `⌘\` / `⌃⌘S` / Tauri `"toggle-sidebar"` 菜单事件），折叠后主区顶栏左留安全区展示展开按钮；
+    - 全站 5 页及弹层统一使用 32px `SearchInput`（宽 `260px` 防占位文案裁切、前置图标、清空 `×`、`Esc`）；
+    - 设置按钮改用标准 Lucide 6 齿齿轮 SVG（替旧太阳图标）；侧栏「最近发现」改用极简 `FolderPlus` 图标替重复 `接入` 胶囊；
+    - 落地受控 `fc-*` 丝滑动效体系（`ease-out-quart` / `ease-out-expo`，遵循 `prefers-reduced-motion: reduce`）。
+- **影响**：`DESIGN.md`（新增，仓库根目录）、`crates/fangcun-core/src/{global.rs,resolver/mod.rs}`、`apps/desktop/src/{styles/,components/ui/SearchInput.tsx,components/Icons.tsx,shell/,pages/,ipc/fixtures/store.ts}`、`docs/{ARCHITECTURE,DECISIONS,STATUS}.md`。
+
+---
+
+## 2026-12-13 方案 B 终版重构、Antigravity 原生支持、Tailwind CSS v4 与 Codex 跨模型审查加固
+
+本轮落地「方案 B 终版（Round 2 Final）」全栈重构、Antigravity 原生完整支持（第三完整支持工具）、Tailwind CSS v4 + Radix UI 组件底座（零 `.module.css`）、全部 P0/P1 安全与一致性修复，以及单轮 Codex `gpt-6.3-astra`（`high`，只读）跨模型审查的 22 项阻断级与关键建议加固。
+
+- **人定（2026-12-13）**：
+  - **方案 B 终版三空间重构**：主导航收敛为「收件箱 / 全局与技能库 / 时光机 + 我的项目（含可折叠最近发现）」，采用 46px 紧凑预算条（`BudgetStrip`）、440px 右侧详情抽屉（`DetailDrawer`）、居中浮层设置（`⌘,` 开关）、圆形 `ⓘ` 贴边气泡与三档风险分级写入（底部待写草稿栏 `ApplyDock` / 居中确认弹窗 / 不可撤销外部 `git revert` 指引）；**推翻 D-45 前半项「全工具对比视角」**，工具栏收敛为简洁单工具 `AgentDropdown`（Claude Code / Codex / Antigravity），跨工具近 30 天使用在抽屉 `tool_usage` 展示，保留 D-45 菜单栏常驻脉冲与系统通知开关。
+  - **Antigravity 原生完整支持（`support = "full"`）**：作为第三完整支持工具与 Claude Code、Codex 并列，完整落地 G1–G8 引擎扩展与护栏 A–D；经隔离 `HOME` 下 `agy 1.5.30` 实测与官方变更日志确认 Antigravity 阻断仓库外软链逃逸，设 `follows-symlinks = false`，含 Antigravity 目标的项目默认使用 `vendor`（拷入仓库）模式。
+  - **Tailwind CSS v4 + Radix UI 组件底座（macOS 13.3+）**：引入完整 Tailwind CSS v4（`@tailwindcss/vite`、`@theme inline` 清空默认色板与动效锁死「墨格」token，零 `.module.css`）与 shadcn/ui 风格 `components/ui/` 原语，升级最低系统版本至 macOS 13.3+（`minimumSystemVersion: "13.3"`、`build.target: "safari16.4"`、Homebrew cask `>= :ventura` + caveats），由正向白名单 `designGuard.test.ts` 与 `tokens.test.ts` 守卫。
+- **Agent 定，可逆（Codex `gpt-6.3-astra` 跨模型审查单轮加固取舍）**：
+  - **B21（`AddAssetModal` 移除空路径「仅存技能库」选项）**：真实内核尚未提供「只入库不加进项目」用例（`M1-45`），故移除仅在 fixtures 可用的空路径分支，0 项目时引导用户先接入项目；待 `M1-45` 落地真实内核用例后恢复。
+  - **B20（`UpgradeModal` 锁定触发项目复选框）**：`plan_sync_with(root, [Upgrade])` 语义上必然升级触发项目 `root`，将当前项目复选框锁定为已勾选不可取消，并按精确 `from→to` 版本键绑定脚本必查门禁。
+  - **B01/B05（`inspect_observed` 先完整解析脱敏再 64KB 截断）**：结构化配置（`.json`/`.jsonc`/`.toml`）读盘上限 1MB，先完整 AST 脱敏（叠加已知钥匙串明文表与 `--flag value` CLI 参对）再按 UTF-8 字符边界截断至 64KB；畸形或超 1MB 配置拒绝展示原始内容，杜绝截断破坏语法或边界半截密钥泄露。
+  - **B07/B15（快照阻断未纳管明文、编码感知占位符与零 `remove_tree` 回滚）**：快照落盘前经 `find_unredacted_config_secrets` 阻断遗留未纳管明文；使用 `«fangcun-secret-json:...»` / `«fangcun-secret-toml:...»` 无损支持任意长度与引号/反斜杠密钥并校验恢复 SHA-256；彻底删除 `rollback.rs` 的 `remove_tree()`，将 `implied` 路径纳入快照，含快照后用户新增文件的目录予以保留并发出告警（阻断级告警优先于保留提示展示）。
+  - **B12/B16（计划代次隔离、`apply_lock` 与钥匙串乐观并发/补偿）**：`plan.id` 高 16 位编码单调 `Kernel` 代次防 `reopen()` 撞号；`apply` 全事务由 `apply_lock` 串行化；钥匙串写入前核对存在性/哈希指纹（不符返回 `StalePlan`），文件写入失败时补偿还原钥匙串条目。
+- **影响**：`crates/fangcun-core/`、`crates/fangcun-cli/`、`adapters/antigravity.toml`、`apps/desktop/`、`packaging/homebrew/fangcun-cask.rb.tmpl`、`biome.json`、`docs/{product-design,ARCHITECTURE,DECISIONS,BACKLOG,STATUS}.md`、`.harness/{rules,oracles}.json`。
+
+---
+
+## 2026-12-13 D-42 至 D-45、H-15、H-17（人定）
+
+人对 `docs/BACKLOG.md`「待人处理」中的六项设计/流程议题（`D-42`、`D-43`、`D-44`、`D-45`、`H-15`、`H-17`）全部拍板选 **A（推荐）**，并要求先锁进文档、立即推进 `D-42`～`D-45` 实现。
+
+- **D-42（选 A：活动页待处理就地决策 + 项目页轻双路）**：保留活动页骨架不变，在待处理检查器直接嵌入「本地已改 / 可更新」决定卡片（支持就地 `⌘↩` 处理并保留「在项目页打开」次链接）；同时给项目页停用与升级提供「加入计划 / 立即应用」轻双路，两者均经变更计划预览与快照落盘。
+  - 未选：B（新增顶层「待办收件箱」页、活动页退回纯只读时间线）；C（维持活动页只跳转、仅加快捷键循环）。
+- **D-43（选 A：新增 `plan_demote_global` 全局下沉到项目清单）**：v0.1 新增内核 `plan_demote_global` 与命令行 `fangcun remove <资产> --global --move-to <项目…>`，全局页对「少数在用」提供「下沉到在用项目…」（默认预选近 30 天用到的项目），单份跨项目原子变更计划同时写入各项目清单并移出全局、各留快照，一键回滚整体还原；待 v0.2 套装开放后与「转成套装…」共存。
+  - 未选：B（v0.1 提前解锁无独立页面的最小套装写入）；C（维持 M1-35 现状，v0.1「少数在用」保持纯只读）。
+- **D-44（选 A：CLI 全局 `--json` + `disable`/`enable` 与桌面端清单核心声明直改）**：命令行补齐全局 `--json`（直接序列化现有内核 DTO）与 `fangcun disable` / `enable`；桌面端检查器与项目卡片开放最高频三项清单声明直改（版本策略「固定 / 跟随」、项目预算、从清单移除），均经 `toml_edit` 保注释改写与变更计划预览落盘。
+  - 未选：B（仅补齐命令行，桌面端清单纯只读配外部编辑器打开）；C（桌面端清单页签内置完整 TOML 文本编辑器）。
+- **D-45（选 A：项目/全局全工具对比视角 + 菜单栏常驻待处理脉冲提前入 v0.1）**：默认保持单工具聚焦，在 `ToolPicker` 提供「对比全部完整支持工具」切换（列表增加紧凑多工具状态点暴露缺失与同名冲突）；同时将 6.1 菜单栏单色模板图标与待处理小圆点提前落地至 v0.1，点击深链直达对应决定卡片，设置页增加可选「本地改动系统通知」（默认关闭）。
+  - 未选：B（仅落地菜单栏常驻图标，页面保持纯单工具）；C（两项均延后至 v0.2）。
+- **H-15（选 A：仅给第 5 节验收与第 6 节各页要求编号）**：保留设计文档正文叙述风格原样，仅给第 5 节验收（`R5-01`～`R5-07`）与第 6 节各页要求（`R6.1-01`～`R6.10-10`）加稳定编号，供测试与判官追溯（配套 `W-35`）。
+  - 未选：B（整份改写为纯规格书格式）；C（不编号，继续靠 `find` 与人工检索）。
+- **H-17（选 A：先完成 R-06 真机走查再发布 v0.1.0）**：在 `TAP_TOKEN`（`H-16`）就绪并完成 `R-06` 真机走查后，再推 `v0.1.0` 正式发版。
+  - 未选：B（先发版再在正式包走查）；C（先发 `v0.1.0-rc.1` 预发布）。
+- **影响**：`docs/product-design.md`（第 5 节、6.1–6.10、第 8 节、9.3）、`docs/BACKLOG.md`（结项上述 6 条并登记 `M1-49`～`M1-52` 与推进 `W-35`）、`docs/STATUS.md`，以及随之展开的 `D-42`～`D-45` 全栈实现。
+
+---
+
+## 2026-12-13 性能与交互帕累托优化（Agent 定）
+
+本轮围绕「首次加载/重扫延迟」「交互摩擦」「渲染与包体积」实施全栈优化（工作树暂未提交，待人审阅 diff）；全部改动均严格遵守 `docs/product-design.md` 与既定视觉 token，四项涉及产品边界演进的结构性提案已另立为 `docs/BACKLOG.md`「待人处理」`D-42`～`D-45`。
+
+- **Agent 定，可逆（Rust 内核与外壳）**：
+  - 引入 `memchr` 作为 `fangcun-core` 直接依赖（零新增传递依赖，原已在锁文件中），用于扫描会话日志前的 SIMD 预过滤，并配合 64KB 缓冲、`std::thread::scope` 并行扫与 `(mtime, len)` + 2 秒 racy 窗口缓存（`UsageCache`）；只读模式（`Access::ReadOnly`）严禁写缓存文件，保持不创建 `~/.fangcun` 契约。
+  - 目录哈希与脚本检测合并为单遍 `hash_and_inspect_dir` 并加 stat-tree `DirHashCache`（2 秒 racy 窗口）；`Kernel::apply` 写前核对刻意绕过缓存直读磁盘 `State::read`，写后按前缀清理缓存，确保写入安全零折损。
+  - SQLite 索引从 schema v1 幂等升至 v2 增加 `idx_versions_asset_seq (asset_id, seq)`，并仅在 `open_rw` 开启 WAL + `synchronous=NORMAL` + `temp_store=MEMORY`；只读路径坚持 `SQLITE_OPEN_READ_ONLY` 且库文件不存在时直接返回空，绝不触发磁盘写。
+  - `Kernel.scan` 改为 `RwLock<Option<CachedScan>>` + 独立 `scan_build` 锁，重扫在锁外构建再原子替换 `Arc<Scan>`，并发读零阻塞；文件监听改按路径增量刷新 `DriftCache`（`Watcher::start_with_paths` / `refresh_drift_paths`）；`manifest_view` 单次按需取 `store.names()` 保持规则 9 钥匙串卫生；Tauri `.setup()` 把预热扫描与监听移出主线程并将上游检查延后 3 秒；补全 macOS 原生「显示」菜单（`⌘K`、`⌃⌘S`、`⌥⌘0`）。
+  - 修复 `fangcun-cli` 两处文档/输出滞后：`commands.rs` 去掉 `duplicate:` 前缀直接输出可执行 `fangcun adopt <名称>`，并移除过时的 M0 提示。
+- **Agent 定，可逆（桌面端架构与交互）**：
+  - 路由拆分为 `app/appRouter.tsx`（6 个次级路由懒加载 + `app/routeChunks.ts` 悬停/空闲预取）与 `app/router.tsx`（保留同步 `routes` 供单测同步断言）；`vite.config.ts` 拆分 `vendor-react`/`router`/`query` 块，消除 Vite 500kB 分块告警。
+  - 双向悬停高亮（`state/hover.ts` `useHoverHighlight`）与滚动吸顶阴影（`useStickyShadow.ts`）改为直接切 DOM `data-*` 属性，消除鼠标划过与滚动时的 React 全树重渲染；`ActivityPage` 改为客户端全量缓存即时筛选，键盘切换 `RollbackCard` 增加 120ms 预览防抖。
+  - `AppShell` 对 `kernel-event` 实行 80ms 合并防抖并走作用域精准失效；写入提交（`PlanHost` 与内联动作）先反馈后异步失效，不阻塞交互；「同步 · N」复用 `syncPlan` 缓存避免重复 IPC；`UpdateBox` 按 `from:to` 设组件 `key`，保证切版本时含脚本差异的必查复核门禁不可绕过。
+  - 侧栏待同步徽标文案定为「暂存 N」，登记弹窗提交按钮加 `aria-label="登记"`（`⌘↩` 键帽 `aria-hidden="true"`），避免 `scenes.mjs` 按可见文字宽松子串匹配误点；全局页内联收录保留已勾选集合、检查器支持展开完整本地已改文件列表与可点项目链接、体检页补齐真实 CLI 命令与 `/projects`/`/global?asset=` 跳转，命令面板改为 0ms 本地直出且远端市场搜索按需触发、永不劫持第 0 项。
+- **影响**：`crates/fangcun-core/`、`crates/fangcun-cli/src/commands.rs`、`apps/desktop/src-tauri/src/`、`apps/desktop/src/`、`apps/desktop/vite.config.ts`、`docs/ARCHITECTURE.md`、`docs/BACKLOG.md`（`D-42`～`D-45`）、`docs/STATUS.md`、`docs/WORKFLOW.md`。
+
+---
+
 ## 2026-12-03 控制编译产物体积
 
 - 人说：「我注意到当前项目占据空间好像很大，帮我看下是什么原因」「对于每次构建保留必要的内容，同时减少编译占用可以么」

@@ -50,6 +50,63 @@ pub struct Origin {
     pub tag: Option<String>,
 }
 
+/// 延迟入库的单个文件快照（QA-02：干跑时只保存在内存，`apply` 时才落盘 `objects/`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IngestFile {
+    pub rel: String,
+    pub bytes: Vec<u8>,
+    pub mode: u32,
+}
+
+/// 延迟到 `Kernel::apply` 时才落盘的资产库写入（QA-02：保证所有 `plan_*` 干跑零副作用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingIngest {
+    /// 从磁盘已有目录入库 skill（如 `adopt` / `Promote` / 无版本本地源）。
+    SkillDir {
+        name: String,
+        dir: PathBuf,
+        origin: Origin,
+        expected_hash: ContentHash,
+        /// 若关联回流提交（`Promote`），在 `apply` 生成真实 commit SHA 后回填 `origin.commit`。
+        from_promotion: bool,
+    },
+    /// 从内存文件快照入库 skill（如 `plan_add` / `plan_lock` / `plan_init` 预览时从 git 导出的内容）。
+    SkillFiles {
+        name: String,
+        origin: Origin,
+        expected_hash: ContentHash,
+        has_scripts: bool,
+        files: Vec<IngestFile>,
+    },
+    /// 入库一个已替换为 `secret:` 引用的 MCP 规格。
+    McpSpec {
+        name: String,
+        spec: mcp::McpSpec,
+        origin: Origin,
+        expected_hash: ContentHash,
+    },
+}
+
+/// 读取一个 skill 目录里参与哈希的全部文件快照（纯只读，不写任何磁盘文件）。
+pub(crate) fn snapshot_dir_files(from: &Path) -> Result<(ContentHash, bool, Vec<IngestFile>)> {
+    if !from.is_dir() {
+        return Err(Error::NotFound(from.display().to_string()));
+    }
+    let files = hashed_files(from);
+    let hash = hash_files(&files);
+    let has_scripts = files.iter().any(is_script);
+    let mut out = Vec::with_capacity(files.len());
+    for file in files {
+        let mode = file_mode(&file.source);
+        out.push(IngestFile {
+            rel: file.rel,
+            bytes: file.bytes,
+            mode,
+        });
+    }
+    Ok((hash, has_scripts, out))
+}
+
 #[derive(Debug, Clone)]
 pub struct Library {
     root: PathBuf,
@@ -76,7 +133,18 @@ impl Library {
 
     /// 按种类、名字排序。
     pub fn entries(&self) -> Result<Vec<LibraryEntry>> {
-        let mut entries: Vec<LibraryEntry> = index::read(&self.index)?
+        Ok(self.entries_with_dates()?.0)
+    }
+
+    /// 一次查询同时返回按种类、名字排好的全部资产及各版本存入时间（避免双开 SQLite）。
+    pub fn entries_with_dates(
+        &self,
+    ) -> Result<(
+        Vec<LibraryEntry>,
+        std::collections::BTreeMap<String, crate::model::Timestamp>,
+    )> {
+        let (raw, dates) = index::read_with_dates(&self.index)?;
+        let mut entries: Vec<LibraryEntry> = raw
             .into_iter()
             .map(|asset| LibraryEntry {
                 name: asset.name,
@@ -87,7 +155,7 @@ impl Library {
             })
             .collect();
         entries.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
-        Ok(entries)
+        Ok((entries, dates))
     }
 
     /// 每个版本存进来的时间，按哈希（6.4 版本轨道）。
@@ -95,6 +163,11 @@ impl Library {
         &self,
     ) -> Result<std::collections::BTreeMap<String, crate::model::Timestamp>> {
         Ok(index::read_added(&self.index)?.into_iter().collect())
+    }
+
+    /// 按内容哈希算出正本路径（不创建目录，不检查是否存在）。干跑阶段算软链目标用。
+    pub fn object_path(&self, hash: &ContentHash) -> PathBuf {
+        self.objects().join(&hash.0)
     }
 
     /// 按内容哈希取正本：skill 是目录，指令是文件。没有就是 `None`。
@@ -105,6 +178,100 @@ impl Library {
         }
         let path = self.objects().join(&hash.0);
         Ok(path.exists().then_some(path))
+    }
+
+    /// 为资产库里的某项资产绑定来源（§6.1 #11）。
+    pub fn bind_source(&self, name: &str, kind: AssetKind, source: &SourceRef) -> Result<()> {
+        index::bind_source(&self.index, name, kind, source)
+    }
+
+    /// 在 `Kernel::apply` 阶段把干跑期间暂存的入库项落盘并写索引（QA-02）。
+    pub(crate) fn commit_ingest(
+        &self,
+        pending: &PendingIngest,
+        override_commit: Option<&str>,
+    ) -> Result<Version> {
+        match pending {
+            PendingIngest::SkillDir {
+                name,
+                dir,
+                origin,
+                expected_hash,
+                from_promotion,
+            } => {
+                let mut origin = origin.clone();
+                if *from_promotion && let Some(sha) = override_commit {
+                    origin.commit = Some(sha.to_owned());
+                }
+                let version = self.ingest(name, AssetKind::Skill, dir, &origin)?;
+                if version.hash != *expected_hash {
+                    return Err(Error::StalePlan(dir.clone()));
+                }
+                Ok(version)
+            }
+            PendingIngest::SkillFiles {
+                name,
+                origin,
+                expected_hash,
+                has_scripts,
+                files,
+            } => {
+                let object = self.objects().join(&expected_hash.0);
+                if !object.exists() {
+                    let tmp = self.staging()?;
+                    let result = (|| {
+                        for file in files {
+                            let path = tmp.join(&file.rel);
+                            if let Some(parent) = path.parent() {
+                                fs::create_dir_all(parent).map_err(io(parent))?;
+                            }
+                            fs::write(&path, &file.bytes).map_err(io(&path))?;
+                            set_mode(&path, file.mode)?;
+                        }
+                        if hash_dir(&tmp) != *expected_hash {
+                            return Err(Error::Parse {
+                                origin: name.clone(),
+                                message: "存进资产库时内容哈希不一致，请重试".to_owned(),
+                            });
+                        }
+                        self.commit(&tmp, &object)
+                    })();
+                    if tmp.exists() {
+                        let _ = fs::remove_dir_all(&tmp);
+                    }
+                    result?;
+                }
+                let version = Version {
+                    hash: expected_hash.clone(),
+                    commit: origin.commit.clone(),
+                    tag: origin.tag.clone(),
+                };
+                index::record(
+                    &self.index,
+                    name,
+                    AssetKind::Skill,
+                    origin.source.as_ref(),
+                    *has_scripts,
+                    &version,
+                )?;
+                Ok(version)
+            }
+            PendingIngest::McpSpec {
+                name,
+                spec,
+                origin,
+                expected_hash,
+            } => {
+                let version = self.ingest_mcp(name, spec, origin)?;
+                if version.hash != *expected_hash {
+                    return Err(Error::Parse {
+                        origin: name.clone(),
+                        message: "MCP 正本哈希不一致".to_owned(),
+                    });
+                }
+                Ok(version)
+            }
+        }
     }
 
     /// 把一份副本存进库，返回它的版本。原位置的替换由物化器做，不在这里。
@@ -292,16 +459,32 @@ fn is_script(file: &HashedFile) -> bool {
             .is_some_and(|e| SCRIPT_EXTENSIONS.contains(&e))
 }
 
-fn copy_mode(from: &Path, to: &Path) -> Result<()> {
+fn file_mode(path: &Path) -> u32 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(from).map_err(io(from))?.permissions().mode() & 0o777;
+        fs::metadata(path).map_or(0o644, |m| m.permissions().mode() & 0o777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        0o644
+    }
+}
+
+fn set_mode(to: &Path, mode: u32) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(to, fs::Permissions::from_mode(mode)).map_err(io(to))?;
     }
     #[cfg(not(unix))]
-    let _ = (from, to);
+    let _ = (to, mode);
     Ok(())
+}
+
+fn copy_mode(from: &Path, to: &Path) -> Result<()> {
+    set_mode(to, file_mode(from))
 }
 
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error {

@@ -14,22 +14,25 @@ pub use checkup::{
     GROUP_MIN, GlobalGroup, LocationTone, common_prefix_label, diagnose, finding_ready, format_k,
     group_global_skills, looks_like_secret, mark_handled, short_hash,
 };
-pub(crate) use collect::requirement_met;
 pub use collect::{
     Collected, InstructionFile, LockInfo, McpEntry, McpOff, ObservedEntry, Reach, SkillCopy,
     SwitchRule, collect, read_locks,
 };
+pub(crate) use collect::{ScanContext, collect_with_ctx, requirement_met};
 pub use usage::{
-    ProjectActivity, USAGE_WINDOW_DAYS, UsageKey, UsageStats, collect_usage, project_root,
+    ProjectActivity, USAGE_WINDOW_DAYS, UsageCache, UsageKey, UsageStats, collect_usage,
+    collect_usage_with_cache, project_root,
 };
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::adapter::{AdapterRegistry, SupportLevel};
 use crate::estimator::{estimate_text, skill_listing};
-use crate::model::{Scope, Timestamp, ToolId};
+use crate::library::content::DirHashCache;
+use crate::model::{ContentHash, Scope, Timestamp, ToolId};
 
 /// 来源仓库里放 skill 的目录。
 const SOURCE_REPO_SKILL_DIR: &str = "skills";
@@ -90,9 +93,44 @@ impl Scan {
 
 /// 遍历主目录与发现的项目目录，识别所有工具的 skill、MCP、指令文件。
 pub fn scan(adapters: &AdapterRegistry, home: &Path, options: &ScanOptions) -> Scan {
+    scan_with_caches(adapters, home, options, None, Arc::new(DirHashCache::new()))
+}
+
+/// 带共享会话缓存与目录哈希缓存的全盘扫描：
+/// - 跨全部适配器与项目按 `real_dir` 去重，唯一 skill 目录统一并行计算一次 `(hash, has_scripts)`。
+/// - 同一份工具配置（`~/.claude.json`、`~/.codex/config.toml` 等）在整轮扫描中只解析一次。
+pub fn scan_with_caches(
+    adapters: &AdapterRegistry,
+    home: &Path,
+    options: &ScanOptions,
+    usage_cache: Option<&UsageCache>,
+    dir_hashes: Arc<DirHashCache>,
+) -> Scan {
     let scanned_at = Timestamp::now();
+    let usage = collect_usage_with_cache(adapters, home, USAGE_WINDOW_DAYS, usage_cache);
+    scan_with_usage(adapters, home, options, usage, dir_hashes, scanned_at)
+}
+
+/// 复用既有会话统计，只重扫锁、全局配置、项目列表与受影响的目录哈希（`Kernel::apply` 后静默刷新，QA-05）。
+pub fn refresh_scan(
+    adapters: &AdapterRegistry,
+    home: &Path,
+    options: &ScanOptions,
+    usage: UsageStats,
+    dir_hashes: Arc<DirHashCache>,
+) -> Scan {
+    scan_with_usage(adapters, home, options, usage, dir_hashes, Timestamp::now())
+}
+
+fn scan_with_usage(
+    adapters: &AdapterRegistry,
+    home: &Path,
+    options: &ScanOptions,
+    usage: UsageStats,
+    dir_hashes: Arc<DirHashCache>,
+    scanned_at: Timestamp,
+) -> Scan {
     let locks = read_locks(adapters.iter(), home);
-    let usage = collect_usage(adapters, home, USAGE_WINDOW_DAYS);
 
     let mut projects: Vec<ProjectInfo> = usage
         .projects
@@ -123,12 +161,13 @@ pub fn scan(adapters: &AdapterRegistry, home: &Path, options: &ScanOptions) -> S
         .iter()
         .filter(|a| a.tool.support == SupportLevel::Full)
         .collect();
-    // 只读扫描的工具也收集，体检用；项目页、全局页只看完整支持的工具（`tools`）。
+    // 阶段 1：轻量收集目录结构与配置（延迟目录哈希，同一配置文件整轮只解析一次）。
+    let ctx = ScanContext::deferred(dir_hashes);
     let mut global = BTreeMap::new();
     for adapter in adapters.iter() {
         global.insert(
             adapter.tool.id.clone(),
-            collect(adapter, home, Reach::Global, &locks),
+            collect_with_ctx(adapter, home, Reach::Global, &locks, &ctx),
         );
     }
 
@@ -139,12 +178,49 @@ pub fn scan(adapters: &AdapterRegistry, home: &Path, options: &ScanOptions) -> S
         for adapter in adapters.iter() {
             per_tool.insert(
                 adapter.tool.id.clone(),
-                collect(adapter, home, Reach::Project(&project.root), &locks),
+                collect_with_ctx(adapter, home, Reach::Project(&project.root), &locks, &ctx),
             );
         }
         project_items.insert(project.root.clone(), per_tool);
-        read_repo_skills(&project.root, &mut repo_skills);
+        read_repo_skills(&project.root, &ctx, &mut repo_skills);
     }
+
+    // 阶段 2：按 `real_dir` 去重后，对唯一 skill 目录统一并行计算 `(hash, has_scripts)` 并回填。
+    let mut unique_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+    for collected in global.values() {
+        for skill in &collected.skills {
+            unique_dirs.insert(skill.real_dir.clone());
+        }
+    }
+    for per_tool in project_items.values() {
+        for collected in per_tool.values() {
+            for skill in &collected.skills {
+                unique_dirs.insert(skill.real_dir.clone());
+            }
+        }
+    }
+    for skill in &repo_skills {
+        unique_dirs.insert(skill.real_dir.clone());
+    }
+    let dirs_vec: Vec<PathBuf> = unique_dirs.into_iter().collect();
+    let inspected = ctx.dir_hashes().hash_and_inspect_many(&dirs_vec);
+    let fill = |skills: &mut [SkillCopy]| {
+        for skill in skills.iter_mut() {
+            if let Some((hash, has_scripts)) = inspected.get(&skill.real_dir) {
+                skill.hash = hash.clone();
+                skill.has_scripts = *has_scripts;
+            }
+        }
+    };
+    for collected in global.values_mut() {
+        fill(&mut collected.skills);
+    }
+    for per_tool in project_items.values_mut() {
+        for collected in per_tool.values_mut() {
+            fill(&mut collected.skills);
+        }
+    }
+    fill(&mut repo_skills);
 
     Scan {
         home: home.to_path_buf(),
@@ -175,32 +251,33 @@ pub fn project_name(root: &Path) -> String {
         .unwrap_or_else(|| root.display().to_string())
 }
 
-fn read_repo_skills(root: &Path, out: &mut Vec<SkillCopy>) {
+fn read_repo_skills(root: &Path, ctx: &ScanContext, out: &mut Vec<SkillCopy>) {
     let dir = root.join(SOURCE_REPO_SKILL_DIR);
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(text) = fs::read_to_string(path.join("SKILL.md")) else {
+        let real_dir = ctx.canonical(&path);
+        let Some(description) = ctx.skill_description(&real_dir) else {
             continue;
         };
         let name = entry.file_name().to_string_lossy().into_owned();
-        let description = fsutil::frontmatter_value(&text, "description");
         out.push(SkillCopy {
             tool: ToolId(String::new()),
             scope: Scope::Project,
             resident: estimate_text(&skill_listing(&name, description.as_deref())),
             description,
-            hash: fsutil::hash_dir(&path),
-            has_scripts: fsutil::has_scripts(&path),
+            hash: ContentHash(String::new()),
+            has_scripts: false,
             link_target: fsutil::link_target(&path),
-            real_dir: fsutil::canonical(&path),
+            real_dir,
             dir: path,
             name,
             source: None,
             disabled_by: None,
             project: Some(root.to_path_buf()),
+            disable_model_invocation: false,
         });
     }
 }

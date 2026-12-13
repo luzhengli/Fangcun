@@ -4,6 +4,7 @@
 //! 密钥只给名称和在不在钥匙串里；文件里写成明文的值在两种视图里都打码（规则 9 的精神：
 //! 界面上不出现密钥的值）。
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -125,18 +126,25 @@ fn short(hash: &str) -> String {
 }
 
 /// MCP 一行的「密钥」格：用到的密钥在不在钥匙串里。
-fn mcp_secret_cell(decl: &McpDecl, store: &dyn SecretStore) -> (String, Option<String>, bool) {
+/// 钥匙串名称集合整页只查询一次（惰性按需），不逐个环境变量查钥匙串，也不读取密钥值（规则 9）。
+fn mcp_secret_cell(
+    decl: &McpDecl,
+    store: &dyn SecretStore,
+    stored_cache: &mut Option<Result<BTreeSet<String>>>,
+) -> (String, Option<String>, bool) {
     let mut parts = Vec::new();
     let mut notes = Vec::new();
     let mut warn = false;
     for (var, value) in &decl.env {
         if let Some(name) = secrets::reference(value) {
-            match store.get(name) {
-                Ok(Some(_)) => {
+            let stored = stored_cache
+                .get_or_insert_with(|| store.names().map(|names| names.into_iter().collect()));
+            match stored {
+                Ok(names) if names.contains(name) => {
                     parts.push(format!("{var} 存在钥匙串"));
                     notes.push(format!("文件里只写引用 secret:{name}"));
                 }
-                Ok(None) => {
+                Ok(_) => {
                     warn = true;
                     parts.push(format!("{var} 钥匙串里没有"));
                     notes.push(format!("先运行 fangcun secret set {name}"));
@@ -286,11 +294,13 @@ pub(super) fn build(
         ));
     }
 
+    let mut stored_secrets: Option<Result<BTreeSet<String>>> = None;
+
     let mut mcp: Vec<ManifestRow> = team
         .mcp
         .iter()
         .map(|(name, item)| {
-            let (cell, note, warn) = mcp_secret_cell(&item.decl, store);
+            let (cell, note, warn) = mcp_secret_cell(&item.decl, store, &mut stored_secrets);
             let note = match (&item.layer, note) {
                 (Layer::Bundle(bundle), Some(n)) => Some(format!("来自套装「{bundle}」；{n}")),
                 (Layer::Bundle(bundle), None) => Some(format!("来自套装「{bundle}」")),
@@ -443,7 +453,7 @@ pub(super) fn build(
             ));
         }
         for (name, decl) in &local.mcp {
-            let (cell, note, warn) = mcp_secret_cell(decl, store);
+            let (cell, note, warn) = mcp_secret_cell(decl, store, &mut stored_secrets);
             let replaces = manifest.mcp.contains_key(name);
             personal.push(row(
                 [

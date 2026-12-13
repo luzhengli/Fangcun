@@ -25,4 +25,8 @@ state: AssetState | null, lastSeen: Timestamp | null, sessions: number, tools: A
 /**
  * 已登记（F3）。侧栏按它分「已登记项目」「近 30 天的项目」两组（D-28）。
  */
-registered: boolean, };
+registered: boolean, 
+/**
+ * 本项目当前待处理的本地修改与可更新数量（QA-06）。
+ */
+pending: number, };

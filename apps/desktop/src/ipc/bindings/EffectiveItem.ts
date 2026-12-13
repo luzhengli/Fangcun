@@ -5,8 +5,10 @@ import type { Declaration } from "./Declaration";
 import type { DisableOption } from "./DisableOption";
 import type { DriftInfo } from "./DriftInfo";
 import type { ItemActivity } from "./ItemActivity";
+import type { RuleTrigger } from "./RuleTrigger";
 import type { Scope } from "./Scope";
 import type { TokenEstimate } from "./TokenEstimate";
+import type { ToolUsage } from "./ToolUsage";
 import type { UpdateInfo } from "./UpdateInfo";
 
 /**
@@ -66,6 +68,10 @@ reason: string,
  */
 triggers: number | null, 
 /**
+ * 全部完整支持工具近 30 天在本项目的触发次数（防单工具视角误关，Blocker-6）。
+ */
+toolUsage: Array<ToolUsage>, 
+/**
  * 写入了哪些文件（6.3 检查器第 5 条）：方寸实际物化的路径与软链指向、按键合并的配置项，
  * 从台账取。方寸没写过的为空。
  */
@@ -93,4 +99,32 @@ overriddenBy: string | null,
 /**
  * 「在本项目停用」（6.3 全局税、7.4）。只有全局层的 skill 与 MCP 有，内核按清单和适配器填。
  */
-disable: DisableOption | null, };
+disable: DisableOption | null, 
+/**
+ * Antigravity 规则四态触发方式；普通指令/技能/MCP 为 `None`。
+ */
+ruleTrigger: RuleTrigger | null, 
+/**
+ * `trigger: glob` 的匹配模式。
+ */
+ruleGlobs: string | null, 
+/**
+ * 是否触发了大小截断（Codex 32 KiB 合并上限或 Antigravity 24 KB 单文件上限）。
+ */
+truncated: boolean, 
+/**
+ * 指令文件来自项目根目录的上层目录（Claude Code `walk = ancestors`）。
+ */
+aboveRoot: boolean, 
+/**
+ * `SKILL.md` 声明了 `disable-model-invocation: true`（仅手动触发、常驻为 0）。
+ */
+manualOnly: boolean, 
+/**
+ * MCP 服务在该工具下默认按需懒加载工具定义（Antigravity）。
+ */
+lazy: boolean, 
+/**
+ * MCP 配置中含有疑似明文密钥（覆盖 `env`/`headers`/`oauth.clientSecret`，绝不暴露值）。
+ */
+hasPlaintextSecret: boolean, };

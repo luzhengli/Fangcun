@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use super::ledger::{Adopted, AdoptedLink};
 use super::{PlanBuilder, State, WriteScope};
 use crate::library::mcp::McpSpec;
-use crate::library::{Library, Origin};
-use crate::model::{AssetKind, ContentHash, PlanNote, SourceRef};
+use crate::library::{Library, Origin, PendingIngest};
+use crate::model::{ContentHash, PlanNote, Scope, SourceRef};
 use crate::paths::FangcunHome;
 use crate::scanner::fsutil::display_path;
 use crate::scanner::{McpEntry, SkillCopy};
@@ -31,6 +31,8 @@ pub struct AdoptInput<'a> {
     pub user_home: &'a Path,
     pub scope: &'a WriteScope,
     pub library: &'a Library,
+    /// 为真时只备份/收编全局层副本，绝不动其他项目的实体目录（§6.1 #9、R2-1）。
+    pub global_only: bool,
 }
 
 pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
@@ -43,7 +45,18 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     // 同一个位置会被几个工具各扫到一次，提示里只列一次。
     let mut linked_elsewhere = std::collections::BTreeSet::new();
     let mut out_of_scope = std::collections::BTreeSet::new();
+    // 统计同一个磁盘目录被哪些工具共读（如 ~/.agents/skills/ 被 Codex 与 Antigravity 共读）。
+    let mut tools_at_dir: BTreeMap<PathBuf, std::collections::BTreeSet<String>> = BTreeMap::new();
     for copy in &input.copies {
+        tools_at_dir
+            .entry(copy.dir.clone())
+            .or_default()
+            .insert(copy.tool.as_str().to_owned());
+    }
+    for copy in &input.copies {
+        if input.global_only && copy.scope != Scope::Global {
+            continue;
+        }
         if copy
             .source
             .as_deref()
@@ -64,7 +77,13 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
             }
             continue;
         }
-        if input.scope.check(&copy.dir).is_err() {
+        let scope_ok = if copy.scope == Scope::Global {
+            // B04：全局副本强制校验 `check_global`，拒绝父目录软链劫持到已登记项目。
+            input.scope.check_global(&copy.dir).is_ok()
+        } else {
+            input.scope.check(&copy.dir).is_ok()
+        };
+        if !scope_ok {
             out_of_scope.insert(display_path(&copy.dir, input.user_home));
             continue;
         }
@@ -84,12 +103,15 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         return Err(Error::NotFound(why.join("。")));
     }
 
-    // 每种内容存一版。来源只有锁里记过的才知道，其余是「来源未知」。
+    // QA-02：干跑阶段只计算正本路径与哈希，把实际入库推迟到 `apply`（绝不提前写 objects/ 或 index.sqlite）。
     let mut versions: BTreeMap<ContentHash, (PathBuf, usize)> = BTreeMap::new();
     for copy in places.values() {
-        let entry = versions
-            .entry(copy.hash.clone())
-            .or_insert((PathBuf::new(), 0));
+        let hash = if copy.hash.0.is_empty() {
+            crate::library::content::hash_dir(&copy.dir)
+        } else {
+            copy.hash.clone()
+        };
+        let entry = versions.entry(hash.clone()).or_insert((PathBuf::new(), 0));
         entry.1 += 1;
         if entry.0.as_os_str().is_empty() {
             let source = copy
@@ -97,42 +119,69 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
                 .as_deref()
                 .filter(|s| s.split('/').count() == 2)
                 .map(|s| SourceRef(format!("github:{s}")));
-            let version = input.library.ingest(
-                name,
-                AssetKind::Skill,
-                &copy.dir,
-                &Origin {
+            let object = input.library.object_path(&hash);
+            builder.defer_ingest(PendingIngest::SkillDir {
+                name: name.to_owned(),
+                dir: copy.dir.clone(),
+                origin: Origin {
                     source,
                     commit: None,
                     tag: None,
                 },
-            )?;
-            entry.0 = input
-                .library
-                .locate(&version.hash)?
-                .ok_or_else(|| Error::NotFound(format!("资产库里的 {name}")))?;
+                expected_hash: hash,
+                from_promotion: false,
+            });
+            entry.0 = object;
         }
     }
 
     let mut ledger = Adopted::load(input.home)?;
+    let mut shared_warnings = std::collections::BTreeSet::new();
     for (dir, copy) in &places {
-        let (object, _) = &versions[&copy.hash];
-        let short = &copy.hash.0[..copy.hash.0.len().min(7)];
+        let hash = if copy.hash.0.is_empty() {
+            crate::library::content::hash_dir(&copy.dir)
+        } else {
+            copy.hash.clone()
+        };
+        let (object, _) = &versions[&hash];
+        let short = &hash.0[..hash.0.len().min(7)];
+        let is_global = copy.scope == Scope::Global;
+        if is_global {
+            builder.set_require_global(true);
+        }
         builder.set_quiet(true);
         let removed = remove_tree(builder, dir);
         builder.set_quiet(false);
-        let removed = removed?;
-        builder.symlink(
+        let removed = match removed {
+            Ok(n) => n,
+            Err(e) => {
+                builder.set_require_global(false);
+                return Err(e);
+            }
+        };
+        let link_res = builder.symlink(
             dir,
             object,
             format!("改为资产库软链，指向 {name}@{short}；原有 {removed} 个文件已备份"),
-        )?;
+        );
+        builder.set_require_global(false);
+        link_res?;
         ledger.links.retain(|l| l.path != *dir);
         ledger.links.push(AdoptedLink {
             path: dir.clone(),
             asset: name.to_owned(),
-            hash: copy.hash.0.clone(),
+            hash: hash.0.clone(),
         });
+        if let Some(tools) = tools_at_dir.get(dir)
+            && tools.len() > 1
+        {
+            let list: Vec<&str> = tools.iter().map(String::as_str).collect();
+            shared_warnings.insert(format!(
+                "{} 为多工具共享目录（{}），备份并替换为软链后这些工具仍照常读取同一份内容",
+                display_path(dir, input.user_home),
+                list.join("、")
+            ));
+        }
     }
     ledger.links.sort_by(|a, b| a.path.cmp(&b.path));
     builder.write_file(
@@ -146,6 +195,9 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         places.len(),
         versions.len()
     ));
+    for warning in shared_warnings {
+        builder.note(PlanNote::info(warning));
+    }
     if versions.len() > 1 {
         let mut counts: Vec<(usize, String)> = versions
             .iter()
@@ -181,6 +233,63 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     Ok(())
 }
 
+/// 仅备份进资产库但不改磁盘位置（用于 `plan_adopt_and_remove_global`：把全局单份备份后紧接着移出全局）。
+pub fn defer_global_skill_backup(
+    name: &str,
+    copies: &[&SkillCopy],
+    library: &Library,
+    builder: &mut PlanBuilder,
+) -> Result<Vec<ContentHash>> {
+    let mut hashes = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for copy in copies {
+        if copy.scope != Scope::Global {
+            continue;
+        }
+        if copy
+            .source
+            .as_deref()
+            .is_some_and(|s| s.starts_with("builtin:"))
+        {
+            continue;
+        }
+        let hash = if copy.hash.0.is_empty() {
+            crate::library::content::hash_dir(&copy.dir)
+        } else {
+            copy.hash.clone()
+        };
+        if !seen.insert(hash.clone()) {
+            continue;
+        }
+        if library.locate(&hash)?.is_none() {
+            let source = copy
+                .source
+                .as_deref()
+                .filter(|s| s.split('/').count() == 2)
+                .map(|s| SourceRef(format!("github:{s}")));
+            let object = library.object_path(&hash);
+            let short = &hash.0[..hash.0.len().min(7)];
+            builder.defer_ingest_visible(
+                PendingIngest::SkillDir {
+                    name: name.to_owned(),
+                    dir: copy.dir.clone(),
+                    origin: Origin {
+                        source,
+                        commit: None,
+                        tag: None,
+                    },
+                    expected_hash: hash.clone(),
+                    from_promotion: false,
+                },
+                &object,
+                format!("备份 {name}@{short} 进本机技能库"),
+            );
+        }
+        hashes.push(hash);
+    }
+    Ok(hashes)
+}
+
 /// 收编 MCP 的输入（M1-20）。
 pub struct McpAdoptInput<'a> {
     pub name: &'a str,
@@ -189,23 +298,31 @@ pub struct McpAdoptInput<'a> {
     pub user_home: &'a Path,
     pub library: &'a Library,
     pub secrets: &'a dyn crate::secrets::SecretStore,
+    /// 为真时只备份全局层的 MCP 配置。
+    pub global_only: bool,
 }
 
 /// 收编一个 MCP 服务：每种写法存一版进资产库，`env` 里的明文先换成 `secret:` 引用，
 /// 明文在应用时存进钥匙串（9.3「MCP 的明文密钥」）。
 ///
-/// 工具的配置原样不动：MCP 没有「受管链接」可换，Agent 读到的内容不变；收编后全局层的这一项
-/// 就能从全局移除（7.5）。和 skill 一样，资产库在出计划时就存（方寸自己的缓存）。
+/// QA-02：干跑阶段只在内存算哈希并把入库排入 `PlanBody.ingests`，绝不提前写资产库或索引。
 pub fn plan_mcp(input: &McpAdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     let name = input.name;
-    if input.entries.is_empty() {
+    let filtered: Vec<&McpEntry> = input
+        .entries
+        .iter()
+        .copied()
+        .filter(|e| !input.global_only || e.scope == Scope::Global)
+        .collect();
+    if filtered.is_empty() {
         return Err(Error::NotFound(format!("叫 {name} 的 skill 或 MCP")));
     }
     let mut versions: BTreeMap<ContentHash, Vec<String>> = BTreeMap::new();
     let mut remote = std::collections::BTreeSet::new();
     let mut plain: BTreeMap<String, crate::secrets::SecretValue> = BTreeMap::new();
     let mut clashes = std::collections::BTreeSet::new();
-    for entry in &input.entries {
+    let mut deferred_specs: BTreeMap<ContentHash, McpSpec> = BTreeMap::new();
+    for entry in &filtered {
         let place = format!(
             "{} · {}",
             display_path(&entry.file, input.user_home),
@@ -227,8 +344,9 @@ pub fn plan_mcp(input: &McpAdoptInput<'_>, builder: &mut PlanBuilder) -> Result<
                 }
             }
         }
-        let version = input.library.ingest_mcp(name, &spec, &Origin::default())?;
-        let places = versions.entry(version.hash).or_default();
+        let hash = spec.hash()?;
+        deferred_specs.entry(hash.clone()).or_insert(spec);
+        let places = versions.entry(hash).or_default();
         if !places.contains(&place) {
             places.push(place);
         }
@@ -237,6 +355,21 @@ pub fn plan_mcp(input: &McpAdoptInput<'_>, builder: &mut PlanBuilder) -> Result<
         return Err(Error::NotFound(format!(
             "{name} 没有可以收录的配置：只有远程服务（url），资产库还不支持"
         )));
+    }
+
+    for (hash, spec) in deferred_specs {
+        let short = hash.0[..hash.0.len().min(7)].to_owned();
+        let object = input.library.object_path(&hash);
+        builder.defer_ingest_visible(
+            PendingIngest::McpSpec {
+                name: name.to_owned(),
+                spec,
+                origin: Origin::default(),
+                expected_hash: hash,
+            },
+            &object,
+            format!("备份 MCP {name}@{short} 进本机技能库（密钥以引用保存）"),
+        );
     }
 
     let mut stored = Vec::new();
@@ -280,7 +413,7 @@ pub fn plan_mcp(input: &McpAdoptInput<'_>, builder: &mut PlanBuilder) -> Result<
         })
         .collect();
     builder.note(PlanNote::info(format!(
-        "已存进资产库：{}。工具的配置原样不动",
+        "应用后将存入本机技能库：{}。工具的配置原样不动",
         list.join("；")
     )));
     if !stored.is_empty() {

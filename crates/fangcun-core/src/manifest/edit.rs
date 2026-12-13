@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{Array, DocumentMut, Item, Table};
 use ts_rs::TS;
 
-use crate::model::AssetKind;
+use crate::model::{AssetKind, VersionPolicy};
 use crate::{Error, Result};
 
-/// 对清单的一处改动。界面先暂存，点「同步 · N」时和同步一起出计划（6.8）。
+/// 对清单的一处改动。界面先暂存，点「同步 · N」时和同步一起出计划（6.8、D-44）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", tag = "op")]
 #[ts(export)]
@@ -24,6 +24,20 @@ pub enum ManifestEdit {
         asset: String,
         projects: Vec<crate::model::ProjectId>,
     },
+    /// 改清单里一项资产的版本策略（`pin` / `track`，D-44）。
+    SetVersion {
+        kind: AssetKind,
+        name: String,
+        policy: VersionPolicy,
+    },
+    /// 改或清除项目常驻预算（`[project].budget`，估算 tokens，D-44）。`None` 表示恢复默认预算。
+    SetBudget { budget: Option<u32> },
+    /// 改项目协作方式（`[project].mode`：链接本机库 vs 拷入项目仓库）。
+    SetMode { mode: crate::model::SyncMode },
+    /// 改项目目标工具列表（`[project].targets`）。
+    SetTargets { targets: Vec<crate::model::ToolId> },
+    /// 从清单里移除一项资产声明，重算锁并同步清理方寸写入的文件（D-44）。
+    Remove { kind: AssetKind, name: String },
 }
 
 impl ManifestEdit {
@@ -33,6 +47,37 @@ impl ManifestEdit {
             Self::Disable { kind, names } => ("停用", kind, names),
             Self::Enable { kind, names } => ("恢复", kind, names),
             Self::Upgrade { asset, .. } => return format!("升级 {asset}"),
+            Self::SetVersion {
+                name,
+                policy: VersionPolicy::Pin(pin),
+                ..
+            } => return format!("[skills] {name} 改为固定 {pin}"),
+            Self::SetVersion {
+                name,
+                policy: VersionPolicy::Track(track),
+                ..
+            } => return format!("[skills] {name} 改为跟随 {track}"),
+            Self::SetBudget { budget: Some(b) } => return format!("[project] 常驻预算改为 {b}"),
+            Self::SetBudget { budget: None } => return "[project] 恢复默认常驻预算".to_owned(),
+            Self::SetMode { mode } => {
+                let label = match mode {
+                    crate::model::SyncMode::Link => "链接本机库",
+                    crate::model::SyncMode::Vendor => "拷入项目仓库",
+                };
+                return format!("[project] 协作方式改为 {label}");
+            }
+            Self::SetTargets { targets } => {
+                let list: Vec<&str> = targets.iter().map(crate::model::ToolId::as_str).collect();
+                return format!("[project] 目标工具改为 {}", list.join("、"));
+            }
+            Self::Remove { kind, name } => {
+                let what = match kind {
+                    AssetKind::Skill => "skill",
+                    AssetKind::Mcp => "MCP",
+                    AssetKind::Instruction => "指令文件",
+                };
+                return format!("从清单移除 {what} {name}");
+            }
         };
         let what = match kind {
             AssetKind::Skill => "skill",
@@ -57,33 +102,167 @@ pub fn apply_edits(origin: &str, text: &str, edits: &[ManifestEdit]) -> Result<S
             message: e.to_string(),
         })?;
     for edit in edits {
-        let (kind, names, add) = match edit {
-            ManifestEdit::Disable { kind, names } => (kind, names, true),
-            ManifestEdit::Enable { kind, names } => (kind, names, false),
+        match edit {
+            ManifestEdit::Disable { kind, names } | ManifestEdit::Enable { kind, names } => {
+                let add = matches!(edit, ManifestEdit::Disable { .. });
+                let key = match kind {
+                    AssetKind::Skill => "skills",
+                    AssetKind::Mcp => "mcp",
+                    AssetKind::Instruction => {
+                        return Err(Error::Parse {
+                            origin: origin.to_owned(),
+                            message: "指令文件不能按项目停用".to_owned(),
+                        });
+                    }
+                };
+                let list = disable_list(&mut doc, key, add);
+                let Some(list) = list else {
+                    continue;
+                };
+                for name in names {
+                    let has = list.iter().any(|v| v.as_str() == Some(name.as_str()));
+                    if add && !has {
+                        list.push(name.as_str());
+                    } else if !add && has {
+                        list.retain(|v| v.as_str() != Some(name.as_str()));
+                    }
+                }
+            }
             // 升级改的是锁（和 pin），由内核按上游检查的结果改，不在这里。
-            ManifestEdit::Upgrade { .. } => continue,
-        };
-        let key = match kind {
-            AssetKind::Skill => "skills",
-            AssetKind::Mcp => "mcp",
-            AssetKind::Instruction => {
-                return Err(Error::Parse {
-                    origin: origin.to_owned(),
-                    message: "指令文件不能按项目停用".to_owned(),
-                });
+            ManifestEdit::Upgrade { .. } => {}
+            ManifestEdit::SetVersion { kind, name, policy } => {
+                if *kind != AssetKind::Skill {
+                    return Err(Error::Parse {
+                        origin: origin.to_owned(),
+                        message: "只有 skill 支持设置版本策略（pin / track）".to_owned(),
+                    });
+                }
+                let Some(entry) = doc
+                    .get_mut("skills")
+                    .and_then(Item::as_table_like_mut)
+                    .and_then(|t| t.get_mut(name))
+                    .and_then(Item::as_table_like_mut)
+                else {
+                    return Err(Error::NotFound(format!("清单 [skills] 里的 {name}")));
+                };
+                match policy {
+                    VersionPolicy::Pin(pin) => {
+                        let pin = pin.trim();
+                        if pin.is_empty() {
+                            return Err(Error::Parse {
+                                origin: origin.to_owned(),
+                                message: format!("{name} 的固定版本（pin）不能为空"),
+                            });
+                        }
+                        entry.remove("track");
+                        entry.insert("pin", toml_edit::value(pin));
+                    }
+                    VersionPolicy::Track(track) => {
+                        let track = track.trim();
+                        if track.is_empty() {
+                            return Err(Error::Parse {
+                                origin: origin.to_owned(),
+                                message: format!("{name} 的跟随分支（track）不能为空"),
+                            });
+                        }
+                        entry.remove("pin");
+                        entry.insert("track", toml_edit::value(track));
+                    }
+                }
             }
-        };
-        let list = disable_list(&mut doc, key, add);
-        let Some(list) = list else {
-            continue;
-        };
-        for name in names {
-            let has = list.iter().any(|v| v.as_str() == Some(name.as_str()));
-            if add && !has {
-                list.push(name.as_str());
-            } else if !add && has {
-                list.retain(|v| v.as_str() != Some(name.as_str()));
+            ManifestEdit::SetBudget { budget } => {
+                if *budget == Some(0) {
+                    return Err(Error::Parse {
+                        origin: origin.to_owned(),
+                        message: "常驻预算至少为 1".to_owned(),
+                    });
+                }
+                if budget.is_some() && doc.get("project").is_none() {
+                    doc.insert("project", Item::Table(Table::new()));
+                }
+                if let Some(project) = doc.get_mut("project").and_then(Item::as_table_like_mut) {
+                    match budget {
+                        Some(b) => {
+                            project.insert("budget", toml_edit::value(i64::from(*b)));
+                        }
+                        None => {
+                            project.remove("budget");
+                        }
+                    }
+                }
             }
+            ManifestEdit::SetMode { mode } => {
+                if doc.get("project").is_none() {
+                    doc.insert("project", Item::Table(Table::new()));
+                }
+                if let Some(project) = doc.get_mut("project").and_then(Item::as_table_like_mut) {
+                    let text = match mode {
+                        crate::model::SyncMode::Link => "link",
+                        crate::model::SyncMode::Vendor => "vendor",
+                    };
+                    project.insert("mode", toml_edit::value(text));
+                }
+            }
+            ManifestEdit::SetTargets { targets } => {
+                if targets.is_empty() {
+                    return Err(Error::Parse {
+                        origin: origin.to_owned(),
+                        message: "至少需要保留一个目标工具".to_owned(),
+                    });
+                }
+                if doc.get("project").is_none() {
+                    doc.insert("project", Item::Table(Table::new()));
+                }
+                if let Some(project) = doc.get_mut("project").and_then(Item::as_table_like_mut) {
+                    let mut deduped = Vec::new();
+                    for t in targets {
+                        if !deduped.iter().any(|existing: &String| existing == &t.0) {
+                            deduped.push(t.0.clone());
+                        }
+                    }
+                    let arr: Array = deduped.iter().map(String::as_str).collect();
+                    project.insert("targets", toml_edit::value(arr));
+                }
+            }
+            ManifestEdit::Remove { kind, name } => match kind {
+                AssetKind::Skill => {
+                    let removed = doc
+                        .get_mut("skills")
+                        .and_then(Item::as_table_like_mut)
+                        .and_then(|t| t.remove(name));
+                    if removed.is_none() {
+                        return Err(Error::NotFound(format!("清单 [skills] 里的 {name}")));
+                    }
+                }
+                AssetKind::Mcp => {
+                    let removed = doc
+                        .get_mut("mcp")
+                        .and_then(Item::as_table_like_mut)
+                        .and_then(|t| t.remove(name));
+                    if removed.is_none() {
+                        return Err(Error::NotFound(format!("清单 [mcp] 里的 {name}")));
+                    }
+                    let empty_mcp = doc
+                        .get("mcp")
+                        .and_then(Item::as_table_like)
+                        .is_some_and(|t| t.is_empty());
+                    if empty_mcp {
+                        doc.remove("mcp");
+                    }
+                }
+                AssetKind::Instruction => {
+                    let matches = doc
+                        .get("instructions")
+                        .and_then(Item::as_table_like)
+                        .and_then(|t| t.get("canonical"))
+                        .and_then(Item::as_str)
+                        .is_some_and(|c| name.is_empty() || c == name);
+                    if !matches {
+                        return Err(Error::NotFound(format!("清单 [instructions] 里的 {name}")));
+                    }
+                    doc.remove("instructions");
+                }
+            },
         }
     }
     // 去掉改空了的 [disable]，免得清单里留一节空表。
@@ -301,5 +480,83 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out, text);
+    }
+
+    #[test]
+    fn set_version_budget_and_remove_preserve_comments_and_order() {
+        let text = "# 团队清单\n[project]\ntargets = [\"claude-code\"]\nbudget = 6000\n\n[skills]\ntdd = { source = \"github:a/b\", track = \"main\" } # 测试\nlint = { source = \"local:tools\", pin = \"abcdef1\" }\n\n[mcp.github]\ncommand = \"npx\"\nargs = [\"-y\", \"@modelcontextprotocol/server-github\"]\n\n[instructions]\ncanonical = \"AGENTS.md\"\nmirror = [\"CLAUDE.md\"]\n";
+
+        let edited = apply_edits(
+            "fangcun.toml",
+            text,
+            &[
+                ManifestEdit::SetVersion {
+                    kind: AssetKind::Skill,
+                    name: "tdd".into(),
+                    policy: VersionPolicy::Pin("1234567".into()),
+                },
+                ManifestEdit::SetVersion {
+                    kind: AssetKind::Skill,
+                    name: "lint".into(),
+                    policy: VersionPolicy::Track("main".into()),
+                },
+                ManifestEdit::SetBudget { budget: Some(9000) },
+                ManifestEdit::Remove {
+                    kind: AssetKind::Mcp,
+                    name: "github".into(),
+                },
+            ],
+        )
+        .unwrap();
+        assert!(edited.contains("# 团队清单"));
+        assert!(edited.contains("# 测试"));
+        let parsed = crate::manifest::parse_manifest("fangcun.toml", &edited).unwrap();
+        assert_eq!(parsed.project.budget, Some(9000));
+        assert_eq!(parsed.skills["tdd"].pin.as_deref(), Some("1234567"));
+        assert_eq!(parsed.skills["tdd"].track, None);
+        assert_eq!(parsed.skills["lint"].track.as_deref(), Some("main"));
+        assert_eq!(parsed.skills["lint"].pin, None);
+        assert!(parsed.mcp.is_empty());
+
+        let cleared = apply_edits(
+            "fangcun.toml",
+            &edited,
+            &[
+                ManifestEdit::SetBudget { budget: None },
+                ManifestEdit::Remove {
+                    kind: AssetKind::Skill,
+                    name: "lint".into(),
+                },
+                ManifestEdit::Remove {
+                    kind: AssetKind::Instruction,
+                    name: "AGENTS.md".into(),
+                },
+            ],
+        )
+        .unwrap();
+        let parsed = crate::manifest::parse_manifest("fangcun.toml", &cleared).unwrap();
+        assert_eq!(parsed.project.budget, None);
+        assert!(!parsed.skills.contains_key("lint"));
+        assert!(parsed.instructions.is_none());
+
+        assert!(
+            apply_edits(
+                "fangcun.toml",
+                text,
+                &[ManifestEdit::SetBudget { budget: Some(0) }]
+            )
+            .is_err()
+        );
+        assert!(
+            apply_edits(
+                "fangcun.toml",
+                text,
+                &[ManifestEdit::Remove {
+                    kind: AssetKind::Skill,
+                    name: "missing".into(),
+                }]
+            )
+            .is_err()
+        );
     }
 }

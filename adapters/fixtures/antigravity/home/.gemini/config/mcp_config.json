@@ -1,0 +1,16 @@
+{
+  // 全局 MCP 配置（JSONC 注释与尾逗号测试）
+  "mcpServers": {
+    /* 默认懒加载的全局服务 */
+    "context7": {
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp"],
+      "disabled": false,
+    },
+    "disabled-srv": {
+      "command": "node",
+      "args": ["disabled.js"],
+      "disabled": true,
+    },
+  },
+}

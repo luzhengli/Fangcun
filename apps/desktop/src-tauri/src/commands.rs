@@ -13,17 +13,21 @@ use fangcun_core::error::ErrorPayload;
 use fangcun_core::global::{GlobalItemRef, GlobalOverview};
 use fangcun_core::journal::{HistoryEntry, Record, RecordFilter};
 use fangcun_core::kernel::{
-    AssetHit, LibraryOverview, ManifestView, Overview, ProjectSummary, UpstreamReport,
+    AssetHit, CustomMcpInput, GlobalRemoveScope, LibraryOverview, LocalSourceInfo, ManifestView,
+    ObservedContent, Overview, ProjectSummary, SecretFindingItem, SecretInfo, SecretRefOverride,
+    UpstreamReport,
 };
 use fangcun_core::materializer::drift::DriftChoice;
 use fangcun_core::materializer::{Applied, ChangePlan};
-use fangcun_core::model::{SnapshotId, SyncMode, ToolId};
+use fangcun_core::model::{AssetKind, SnapshotId, SyncMode, ToolId};
 use fangcun_core::resolver::{EffectiveContext, Explanation, ModeSuggestion};
 use fangcun_core::scanner::CheckupReport;
 use fangcun_core::settings::SettingsForm;
-use tauri::State;
+use fangcun_core::watcher::KernelEvent;
+use tauri::{Emitter, State};
 
 use crate::state::AppState;
+use crate::tray;
 
 type CommandResult<T> = Result<T, ErrorPayload>;
 
@@ -53,8 +57,13 @@ pub async fn checkup(state: State<'_, AppState>) -> CommandResult<CheckupReport>
 
 /// 「重新体检」：重新扫描全盘，返回新的体检报告。
 #[tauri::command]
-pub async fn rescan(state: State<'_, AppState>) -> CommandResult<CheckupReport> {
-    state.run(|kernel| kernel.rescan()).await
+pub async fn rescan(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<CheckupReport> {
+    let report = state.run(|kernel| kernel.rescan()).await?;
+    tray::refresh(&app);
+    Ok(report)
 }
 
 /// 项目页的生效上下文（6.3）。
@@ -141,10 +150,17 @@ pub async fn plan_init(
         .await
 }
 
-/// 收编一项资产进资产库（F1、M1-26 体检的「重复」）。
+/// 收编一项资产进资产库（F1、M1-26 体检的「重复」）。`global_only` 为真时只备份并替换全局层单份。
 #[tauri::command]
-pub async fn plan_adopt(state: State<'_, AppState>, asset: String) -> CommandResult<ChangePlan> {
-    state.run(move |kernel| kernel.plan_adopt(&asset)).await
+pub async fn plan_adopt(
+    state: State<'_, AppState>,
+    asset: String,
+    global_only: Option<bool>,
+) -> CommandResult<ChangePlan> {
+    let global_only = global_only.unwrap_or(false);
+    state
+        .run(move |kernel| kernel.plan_adopt_with_scope(&asset, global_only))
+        .await
 }
 
 /// 历史页签「回滚到此」：把项目回滚到某个快照（6.3、M1-14）。
@@ -178,8 +194,9 @@ pub async fn apply_plan(
     plan: ChangePlan,
 ) -> CommandResult<Applied> {
     let applied = state.run(move |kernel| kernel.apply(&plan)).await?;
-    // 可能登记了新项目、换了正本：按现在的目录重设监听。
+    // 可能登记了新项目、换了正本：按现在的目录重设监听，并刷新菜单栏托盘。
     AppState::watch(&app);
+    tray::refresh(&app);
     Ok(applied)
 }
 
@@ -290,8 +307,13 @@ pub async fn plan_drift(
 
 /// 手动的上游检查（M1-16，9.3）。会联网拉 GitHub 来源。
 #[tauri::command]
-pub async fn check_upstream(state: State<'_, AppState>) -> CommandResult<UpstreamReport> {
-    state.run(|kernel| kernel.check_upstream()).await
+pub async fn check_upstream(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<UpstreamReport> {
+    let report = state.run(|kernel| kernel.check_upstream()).await?;
+    tray::refresh(&app);
+    Ok(report)
 }
 
 /// 全局页、检查器被覆盖块与同名冲突的「从全局移除…」（6.6、6.3、M1-34、M1-02）。
@@ -305,6 +327,145 @@ pub async fn plan_remove_global(
     state
         .run(move |kernel| kernel.plan_remove_global(Some(&tool), &items))
         .await
+}
+
+/// 全局页「下沉到在用项目…」（D-43、QA-16）：一份原子变更计划里把已收录的一组全局资产 1:1 加入目标项目并移出全局。
+#[tauri::command]
+pub async fn plan_demote_global(
+    state: State<'_, AppState>,
+    assets: Vec<String>,
+    projects: Vec<String>,
+) -> CommandResult<ChangePlan> {
+    let targets: Vec<PathBuf> = projects.into_iter().map(PathBuf::from).collect();
+    state
+        .run(move |kernel| kernel.plan_demote_global(&assets, &targets))
+        .await
+}
+
+/// 全局页原子组合操作：备份全局副本到本机技能库并按指定范围移出全局（§6.1 #9）。
+#[tauri::command]
+pub async fn plan_adopt_and_remove_global(
+    state: State<'_, AppState>,
+    scope: GlobalRemoveScope,
+    items: Vec<GlobalItemRef>,
+) -> CommandResult<ChangePlan> {
+    state
+        .run(move |kernel| kernel.plan_adopt_and_remove_global(scope, &items))
+        .await
+}
+
+/// 取消接入项目（§6.1 #12）：从登记表移除并写入 `[[ignored]]`，不删除项目文件。
+#[tauri::command]
+pub async fn plan_unregister_project(
+    state: State<'_, AppState>,
+    project_root: PathBuf,
+) -> CommandResult<ChangePlan> {
+    state
+        .run(move |kernel| kernel.plan_unregister_project(&project_root))
+        .await
+}
+
+/// 新增自定义 MCP（§6.1 #15，严守规则 9 零明文）。
+#[tauri::command]
+pub async fn plan_add_custom_mcp(
+    state: State<'_, AppState>,
+    project_root: PathBuf,
+    mcp: CustomMcpInput,
+) -> CommandResult<ChangePlan> {
+    state
+        .run(move |kernel| kernel.plan_add_custom_mcp(&project_root, &mcp))
+        .await
+}
+
+/// 只读查询明文密钥体检项的元数据与钥匙串碰撞状态（§6.1 #13，绝不返回明文值）。
+#[tauri::command]
+pub async fn secret_finding_status(
+    state: State<'_, AppState>,
+    finding_id: String,
+) -> CommandResult<Vec<SecretFindingItem>> {
+    state
+        .run(move |kernel| kernel.secret_finding_status(&finding_id))
+        .await
+}
+
+/// 明文密钥一键迁移（支持自定义引用名与未接入项目原子接入，§6.1 #13）。
+#[tauri::command]
+pub async fn plan_secret_migrate(
+    state: State<'_, AppState>,
+    finding_id: String,
+    overrides: Vec<SecretRefOverride>,
+) -> CommandResult<ChangePlan> {
+    state
+        .run(move |kernel| kernel.plan_secret_migrate(&finding_id, &overrides))
+        .await
+}
+
+/// 本机钥匙串条目与项目引用列表（仅名称和状态，绝不含值，供「重新检测」使用）。
+#[tauri::command]
+pub async fn secrets(state: State<'_, AppState>) -> CommandResult<Vec<SecretInfo>> {
+    state.run(|kernel| kernel.secrets()).await
+}
+
+/// 列出已登记的本地来源目录（§6.1 #11）。
+#[tauri::command]
+pub async fn local_sources(state: State<'_, AppState>) -> CommandResult<Vec<LocalSourceInfo>> {
+    state.run(|kernel| kernel.local_sources()).await
+}
+
+/// 登记本地技能目录作为来源（§6.1 #11，拒绝根目录与敏感系统目录）。
+#[tauri::command]
+pub async fn add_local_source(
+    state: State<'_, AppState>,
+    name: String,
+    dir: PathBuf,
+) -> CommandResult<LocalSourceInfo> {
+    state
+        .run(move |kernel| kernel.add_local_source(&name, &dir))
+        .await
+}
+
+/// 为来源未知的本机技能库资产绑定来源（§6.1 #11）。
+#[tauri::command]
+pub async fn bind_asset_source(
+    state: State<'_, AppState>,
+    asset: String,
+    kind: AssetKind,
+    source: String,
+) -> CommandResult<()> {
+    state
+        .run(move |kernel| kernel.bind_asset_source(&asset, kind, &source))
+        .await
+}
+
+/// 受限只读查看 Hook / 插件 / 命令 / 子代理 / 规则 / 指令文件内容（§6.1 #14，<=64KB、脱敏）。
+#[tauri::command]
+pub async fn inspect_observed(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    project_root: Option<PathBuf>,
+) -> CommandResult<ObservedContent> {
+    state
+        .run(move |kernel| kernel.inspect_observed(project_root.as_deref(), &path))
+        .await
+}
+
+/// 手动或聚焦校准项目清单/锁与本地修改（§6.1 #7）。
+#[tauri::command]
+pub async fn recheck_project(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project_root: Option<PathBuf>,
+) -> CommandResult<Vec<KernelEvent>> {
+    let events = state
+        .run(move |kernel| kernel.recheck_project(project_root.as_deref()))
+        .await?;
+    if !events.is_empty() {
+        for event in &events {
+            let _ = app.emit(crate::state::KERNEL_EVENT, event.clone());
+        }
+        tray::refresh(&app);
+    }
+    Ok(events)
 }
 
 /// 命令面板 `⌘K` 的搜索（6.9、M1-22）。`market` 为真时联网搜 skills.sh，只发搜索词。

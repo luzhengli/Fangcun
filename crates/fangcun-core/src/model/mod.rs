@@ -12,5 +12,5 @@ mod version;
 pub use asset::{AssetKind, ObservedKind, ProjectId, SnapshotId, SourceRef, ToolId};
 pub use note::{NoteTone, PlanNote};
 pub use scope::Scope;
-pub use status::{AssetState, Timestamp, TokenEstimate};
+pub use status::{AssetState, RuleTrigger, Timestamp, TokenEstimate};
 pub use version::{ContentHash, SyncMode, Version, VersionPolicy};

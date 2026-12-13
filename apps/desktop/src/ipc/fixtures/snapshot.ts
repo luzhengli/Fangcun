@@ -1,30 +1,24 @@
-/**
- * 真实数据快照：`pnpm screens --snapshot <文件>` 把内核跑出来的结果注入页面，
- * 用来在浏览器里看本机真实数据下的界面，不用开桌面窗口。快照由
- * `cargo run -p fangcun-core --example ipc_snapshot -- <文件>` 生成。
- *
- * 只在 fixtures 模式下加载，和示例数据一样不会进发布版。
- */
-import type { CheckupReport } from "../bindings/CheckupReport";
-import type { EffectiveContext } from "../bindings/EffectiveContext";
-import type { GlobalOverview } from "../bindings/GlobalOverview";
-import type { LibraryOverview } from "../bindings/LibraryOverview";
-import type { Overview } from "../bindings/Overview";
-import type { ProjectSummary } from "../bindings/ProjectSummary";
-import type { Record as ActivityRecord } from "../bindings/Record";
-import type { ToolInfo } from "../bindings/ToolInfo";
 import type { Commands } from "../commands";
+import type {
+  ActivityRecordExt,
+  CheckupReport,
+  EffectiveContextExt,
+  GlobalOverviewExt,
+  LibraryOverviewExt,
+  Overview,
+  ProjectSummaryExt,
+  ToolInfo,
+} from "../types";
 
 interface Snapshot {
   tools: ToolInfo[];
   overview: Overview;
-  projects: ProjectSummary[];
+  projects: ProjectSummaryExt[];
   checkup: CheckupReport;
-  /** 键是「项目根目录|工具」。 */
-  effective: Record<string, EffectiveContext>;
-  global: Record<string, GlobalOverview>;
-  activity: ActivityRecord[];
-  library?: LibraryOverview;
+  effective: Record<string, EffectiveContextExt>;
+  global: Record<string, GlobalOverviewExt>;
+  activity: ActivityRecordExt[];
+  library?: LibraryOverviewExt;
 }
 
 export function snapshotHandlers(): Partial<Commands> | null {
@@ -43,7 +37,7 @@ export function snapshotHandlers(): Partial<Commands> | null {
     effective_context: ({ projectRoot, tool }) =>
       pick(snapshot.effective[`${projectRoot}|${tool}`], `${projectRoot} 的 ${tool}`),
     global_overview: ({ tool }) => pick(snapshot.global[tool], `${tool} 的全局层`),
-    library_overview: () => pick(snapshot.library, "资产库"),
+    library_overview: () => pick(snapshot.library, "技能库"),
     activity: ({ filter }) =>
       snapshot.activity.filter(
         (r) =>

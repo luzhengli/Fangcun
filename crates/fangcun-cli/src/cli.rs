@@ -1,6 +1,8 @@
 //! 命令行的参数定义。命令和选项照设计文档第 5 节「配套：命令行」，不多不少。
 //! 要加命令或选项，先改设计文档。
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -17,6 +19,10 @@ pub struct Cli {
     /// 不问，直接应用变更计划（第 5 节）
     #[arg(long, global = true)]
     pub yes: bool,
+
+    /// 机器可读 JSON 输出，直接序列化内核数据（D-44）
+    #[arg(long, global = true)]
+    pub json: bool,
 
     #[command(subcommand)]
     pub command: Command,
@@ -51,15 +57,9 @@ pub enum Command {
         asset: String,
     },
 
-    /// 收录进本机资产库
-    Adopt {
-        /// 资产
-        asset: String,
-    },
-
-    /// 从全局层移除（只对已收录进资产库的项，6.6、7.5）
+    /// 从全局层移除（只对已收录进资产库的项，6.6、7.5）；加 --move-to 同步下沉到指定项目（D-43）
     Remove {
-        /// 资产，可以写几个，名字可以带 * 通配
+        /// 资产，可以写几个，名字可以带 * 通配（加 --move-to 时指定一项）
         #[arg(required = true)]
         assets: Vec<String>,
 
@@ -70,6 +70,36 @@ pub enum Command {
         /// 只动这个工具的全局层，例如 claude-code。不写时是全部完整支持的工具
         #[arg(long)]
         tool: Option<String>,
+
+        /// 下沉到指定项目（项目名或路径，可多次传入或逗号分隔）：写入项目清单并同步，再从全局移除（D-43）
+        #[arg(long, value_delimiter = ',')]
+        move_to: Vec<String>,
+    },
+
+    /// 在指定项目清单里停用全局资产并同步（写入 [disable]，D-44）
+    Disable {
+        /// 资产名称，可带 * 通配
+        asset: String,
+
+        /// 项目目录，默认当前目录所在的 Git 仓库根
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
+
+    /// 在指定项目清单里恢复已停用的全局资产并同步（从 [disable] 移除，D-44）
+    Enable {
+        /// 资产名称
+        asset: String,
+
+        /// 项目目录，默认当前目录所在的 Git 仓库根
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
+
+    /// 收录进本机资产库
+    Adopt {
+        /// 资产
+        asset: String,
     },
 
     /// 重新解析清单，更新锁
@@ -183,8 +213,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "doctor", "init", "status", "drift", "add", "adopt", "remove", "lock", "export",
-                "sync", "update", "rollback", "log", "why", "secret"
+                "doctor", "init", "status", "drift", "add", "remove", "disable", "enable", "adopt",
+                "lock", "export", "sync", "update", "rollback", "log", "why", "secret"
             ]
         );
     }
@@ -193,8 +223,10 @@ mod tests {
     fn documented_invocations_parse() {
         for line in [
             "fangcun doctor",
+            "fangcun --json doctor",
             "fangcun init --from-existing",
             "fangcun status",
+            "fangcun status --json",
             "fangcun drift",
             "fangcun drift project-harness",
             "fangcun drift project-harness promote",
@@ -204,6 +236,11 @@ mod tests {
             "fangcun adopt project-harness",
             "fangcun remove lark-* --global",
             "fangcun remove frontend-design context7 --global --tool claude-code",
+            "fangcun remove lark-doc --global --move-to evals_studio,client-acme",
+            "fangcun remove lark-doc --global --move-to evals_studio --move-to client-acme",
+            "fangcun disable lark-*",
+            "fangcun disable playwright --project /tmp/demo --yes",
+            "fangcun enable lark-* --project /tmp/demo",
             "fangcun lock",
             "fangcun export skills-lock",
             "fangcun sync",
@@ -212,11 +249,13 @@ mod tests {
             "fangcun update tdd --dry-run --projects evals_studio,client-acme",
             "fangcun rollback 126",
             "fangcun log",
+            "fangcun log --json",
             "fangcun why tdd",
             "fangcun why lark-doc --global",
             "fangcun secret set github-token",
             "fangcun secret rm github-token",
             "fangcun secret ls",
+            "fangcun secret ls --json",
         ] {
             Cli::try_parse_from(line.split_whitespace())
                 .unwrap_or_else(|e| panic!("`{line}` 应能解析：{e}"));

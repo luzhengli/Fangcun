@@ -1,0 +1,27 @@
+{
+  // 项目级 MCP 配置（JSONC）
+  "mcpServers": {
+    "remote-api": {
+      "serverUrl": "https://api.example.com/mcp/",
+      "headers": {
+        "Authorization": "Bearer sk-test-fake-000000000000",
+        "Accept": "application/json",
+      },
+      "oauth": {
+        "clientId": "demo-client",
+        "clientSecret": "fake_oauth_client_secret_987654321",
+      },
+    },
+    "url-alias-srv": {
+      "url": "https://legacy.example.com/mcp/",
+      "tools": {
+        "read_query": { "eager": true },
+      },
+    },
+    /* 与全局同名：Antigravity 全局已启动者保持占用 */
+    "context7": {
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp@local"],
+    },
+  },
+}

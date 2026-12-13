@@ -4,4 +4,4 @@ import type { ProjectId } from "./ProjectId";
 /**
  * 内核主动推给外壳的事件。桌面外壳把它转发给界面，命令行不订阅。
  */
-export type KernelEvent = { "type": "drift-detected", project: ProjectId, asset: string, } | { "type": "journal-changed" };
+export type KernelEvent = { "type": "drift-detected", project: ProjectId, asset: string, } | { "type": "manifest-changed", project: ProjectId, } | { "type": "journal-changed" };

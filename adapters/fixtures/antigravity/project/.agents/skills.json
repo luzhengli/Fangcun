@@ -1,0 +1,6 @@
+{
+  // Exclude global skill for this workspace
+  "exclude": [
+    "excluded-skill",
+  ],
+}

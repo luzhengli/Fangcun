@@ -5,7 +5,7 @@
 //! - 来源未知的：全局层与已登记项目里扫描到、没有来源、正本也不在库里的 skill，按名字合成一行，
 //!   决定卡片给「收编」（`plan_adopt`）。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -13,14 +13,14 @@ use ts_rs::TS;
 
 use super::Kernel;
 use super::item_state::recent_named;
+use super::upstream::{LockCache, UpstreamState};
 use crate::global::KindCounts;
-use crate::journal::RecordFilter;
 use crate::library::Library;
 use crate::manifest::Lock;
-use crate::model::{AssetKind, Scope, Timestamp, TokenEstimate};
+use crate::model::{AssetKind, Scope, Timestamp, TokenEstimate, ToolId};
 use crate::resolver::ItemActivity;
 use crate::scanner::fsutil::{display_path, frontmatter_value};
-use crate::scanner::{SkillCopy, short_hash};
+use crate::scanner::{Collected, SkillCopy, short_hash};
 use crate::{Result, estimator};
 
 /// 资产库页的来源分组：来源下拉框按它分组（6.4「筛选」）。
@@ -133,6 +133,12 @@ pub struct LibraryRow {
     pub recent: Vec<ItemActivity>,
     /// 还没收编，可以「收编」（交给 `plan_adopt` 的名字就是 `name`）。
     pub adoptable: bool,
+    /// 不可收编时的原因（例如远程 URL MCP 或全局指令文件，QA-07）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopt_blocked: Option<String>,
+    /// 已收录但来源未知的 skill，可由用户在技能库绑定来源（§6.1 #11）。
+    #[serde(default)]
+    pub can_bind_source: bool,
 }
 
 /// 来源下拉框的一项。
@@ -204,35 +210,41 @@ impl Kernel {
     pub fn library_overview(&self) -> Result<LibraryOverview> {
         let scan = self.scan();
         let library = Library::open(&self.home)?;
-        let entries = library.entries()?;
-        let dates = library.version_dates().unwrap_or_default();
+        let (entries, dates) = library.entries_with_dates()?;
         let registered = crate::registry::load(&self.home)?;
-        let records = self.journal.read(&RecordFilter::default())?;
-        let upstream = super::upstream::UpstreamState::load(&self.home).unwrap_or_default();
+        let journal_snap = self.journal.read_snapshot()?;
+        let upstream = UpstreamState::load(&self.home).unwrap_or_default();
         let home = scan.home.clone();
+
+        let mut locks = LockCache::default();
+        let mut scan_by_canon: HashMap<PathBuf, &BTreeMap<ToolId, Collected>> =
+            HashMap::with_capacity(scan.project_items.len());
+        for (root, items) in &scan.project_items {
+            let canon = locks.canonical(root);
+            scan_by_canon.insert(canon, items);
+        }
 
         // 各已登记项目的锁：资产（种类、名字）→ 固定的那一版。
         let mut pins: BTreeMap<(AssetKind, String), Vec<Pin>> = BTreeMap::new();
-        let mut project_names = Vec::new();
+        let mut project_names = Vec::with_capacity(registered.len());
+        let mut wanted_roots: HashSet<PathBuf> = HashSet::with_capacity(registered.len());
         for project in &registered {
             let root = &project.path;
             let name = crate::scanner::project_name(root);
             project_names.push(name.clone());
+            let wanted = locks.canonical(root);
+            wanted_roots.insert(wanted.clone());
             let Ok(Some(lock)) = Lock::load(root) else {
+                locks.insert(root, None);
                 continue;
             };
             let drifted: BTreeSet<String> = self
-                .drifts(root)
+                .drifts_for_read(root)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|d| d.asset)
                 .collect();
-            let wanted = crate::scanner::fsutil::canonical(root);
-            let items = scan
-                .project_items
-                .iter()
-                .find(|(r, _)| crate::scanner::fsutil::canonical(r) == wanted)
-                .map(|(_, items)| items);
+            let items = scan_by_canon.get(&wanted).copied();
             let linked = |skill: &str| {
                 items.is_some_and(|by_tool| {
                     by_tool.values().any(|c| {
@@ -287,6 +299,7 @@ impl Kernel {
                         drift: drifted.contains(file),
                     });
             }
+            locks.insert(root, Some(lock));
         }
         let total = u32_of(registered.len());
 
@@ -376,10 +389,10 @@ impl Kernel {
             }
             // 上游有新提交：最新的一版排在最后。
             let mut updatable = false;
-            if entry.kind == AssetKind::Skill {
+            if entry.kind == AssetKind::Skill && !upstream.entries.is_empty() {
                 let newer = pinned
                     .iter()
-                    .find_map(|p| upstream.for_project(&p.path, &entry.name));
+                    .find_map(|p| upstream.for_project_cached(&p.path, &entry.name, &mut locks));
                 if let Some(e) = newer {
                     updatable = true;
                     if let Some(v) = versions.iter_mut().find(|v| v.hash == e.to_hash) {
@@ -481,28 +494,26 @@ impl Kernel {
                 versions,
                 resident,
                 has_scripts: entry.has_scripts,
-                store: object.map(|p| display_path(&p, &home)),
+                store: object
+                    .map(|p| crate::materializer::format_display_path(&p, None, &home, &self.home)),
                 summary,
-                recent: recent_named(std::slice::from_ref(&entry.name), &records),
+                recent: recent_named(std::slice::from_ref(&entry.name), &journal_snap),
                 adoptable: false,
+                adopt_blocked: None,
+                can_bind_source: entry.source.is_none() && entry.kind == AssetKind::Skill,
             });
         }
 
         // 来源未知、还没收编的 skill：全局层和已登记项目里扫描到的，按名字合成一行。
-        let wanted_roots: BTreeSet<PathBuf> = registered
-            .iter()
-            .map(|p| crate::scanner::fsutil::canonical(&p.path))
-            .collect();
         let mut unknown: BTreeMap<String, Vec<&SkillCopy>> = BTreeMap::new();
         let in_library_name: BTreeSet<&str> = entries
             .iter()
             .filter(|e| e.kind == AssetKind::Skill)
             .map(|e| e.name.as_str())
             .collect();
-        let project_copies = scan
-            .project_items
+        let project_copies = scan_by_canon
             .iter()
-            .filter(|(root, _)| wanted_roots.contains(&crate::scanner::fsutil::canonical(root)))
+            .filter(|(canon, _)| wanted_roots.contains(*canon))
             .flat_map(|(_, by_tool)| by_tool.values())
             .flat_map(|c| c.skills.iter());
         let global_copies = scan
@@ -583,9 +594,176 @@ impl Kernel {
                 } else {
                     "项目里发现，尚未收录进资产库。收录后即可统一追踪版本与更新，原位置自动换为软链。".to_owned()
                 },
-                recent: recent_named(std::slice::from_ref(&name), &records),
+                recent: recent_named(std::slice::from_ref(&name), &journal_snap),
                 adoptable: true,
+                adopt_blocked: None,
+                can_bind_source: false,
             });
+        }
+
+        // QA-07：纳入全局层未收录的 MCP 服务（本地 stdio 可收录；远程 URL 显式标 `adoptable: false` 及原因）。
+        let in_library_mcp: BTreeSet<&str> = entries
+            .iter()
+            .filter(|e| e.kind == AssetKind::Mcp)
+            .map(|e| e.name.as_str())
+            .collect();
+        let mut unknown_mcp: BTreeMap<String, Vec<&crate::scanner::McpEntry>> = BTreeMap::new();
+        for collected in scan.global.values() {
+            for entry in collected.mcp.iter().filter(|m| m.scope == Scope::Global) {
+                if in_library_mcp.contains(entry.name.as_str())
+                    || pins.contains_key(&(AssetKind::Mcp, entry.name.clone()))
+                {
+                    continue;
+                }
+                unknown_mcp
+                    .entry(entry.name.clone())
+                    .or_default()
+                    .push(entry);
+            }
+        }
+        for (name, mcp_entries) in unknown_mcp {
+            let first = mcp_entries[0];
+            let local = mcp_entries.iter().copied().find(|e| e.command.is_some());
+            let (adoptable, adopt_blocked, source, summary, has_scripts) = match local {
+                Some(entry) => {
+                    let cmd = entry
+                        .command
+                        .as_deref()
+                        .map(|c| {
+                            std::iter::once(c)
+                                .chain(entry.args.iter().map(String::as_str))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_else(|| display_path(&entry.file, &home));
+                    (
+                        true,
+                        None,
+                        cmd,
+                        "全局层发现的本地 MCP 服务，尚未纳入本机技能库。备份纳入管理后可安全移出全局或按项目启用。"
+                            .to_owned(),
+                        true,
+                    )
+                }
+                None => {
+                    let url = first
+                        .url
+                        .clone()
+                        .unwrap_or_else(|| display_path(&first.file, &home));
+                    (
+                        false,
+                        Some(
+                            "远程地址型 MCP 暂不支持备份入本地技能库，请在全局默认视图直接管理"
+                                .to_owned(),
+                        ),
+                        url,
+                        "全局层发现的远程 MCP 服务（URL），暂不支持备份进本机技能库。".to_owned(),
+                        false,
+                    )
+                }
+            };
+            let users: Vec<VersionUser> = mcp_entries
+                .iter()
+                .map(|e| VersionUser {
+                    name: format!("全部 {total} 个项目"),
+                    path: None,
+                    mode: format!("{} 全局层", scan.tool_name(&e.tool)),
+                    drift: false,
+                })
+                .collect();
+            let versions = vec![LibraryVersion {
+                label: short_hash(&first.hash.0),
+                hash: first.hash.0.clone(),
+                note: if adoptable {
+                    "全局配置".to_owned()
+                } else {
+                    "远程服务".to_owned()
+                },
+                tag: VersionTag::Unadopted,
+                users,
+            }];
+            rows.push(LibraryRow {
+                id: format!("unknown:mcp:{name}"),
+                name: name.clone(),
+                kind: AssetKind::Mcp,
+                source,
+                group: SourceGroup::Unknown,
+                status: LibraryStatus::UnknownSource,
+                drift: 0,
+                used_by: total,
+                versions,
+                resident: None,
+                has_scripts,
+                store: None,
+                summary,
+                recent: recent_named(std::slice::from_ref(&name), &journal_snap),
+                adoptable,
+                adopt_blocked,
+                can_bind_source: false,
+            });
+        }
+
+        // QA-07：纳入全局层未收录的指令文件（只读展示，不误报为可收录）。
+        let in_library_instr: BTreeSet<&str> = entries
+            .iter()
+            .filter(|e| e.kind == AssetKind::Instruction)
+            .map(|e| e.name.as_str())
+            .collect();
+        let mut seen_instr_paths: BTreeSet<PathBuf> = BTreeSet::new();
+        for collected in scan.global.values() {
+            for file in collected
+                .instructions
+                .iter()
+                .filter(|i| i.scope == Scope::Global)
+            {
+                let name = file
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| file.name.clone());
+                if in_library_instr.contains(name.as_str())
+                    || pins.contains_key(&(AssetKind::Instruction, name.clone()))
+                    || !seen_instr_paths.insert(file.real_path.clone())
+                {
+                    continue;
+                }
+                let hash = file.hash.as_ref().map(|h| h.0.clone()).unwrap_or_default();
+                let counted = !file.on_demand && !file.truncated;
+                rows.push(LibraryRow {
+                    id: format!("unknown:instruction:{}", display_path(&file.path, &home)),
+                    name: name.clone(),
+                    kind: AssetKind::Instruction,
+                    source: display_path(&file.path, &home),
+                    group: SourceGroup::Unknown,
+                    status: LibraryStatus::UnknownSource,
+                    drift: 0,
+                    used_by: total,
+                    versions: vec![LibraryVersion {
+                        label: if hash.is_empty() {
+                            "全局文件".to_owned()
+                        } else {
+                            short_hash(&hash)
+                        },
+                        hash,
+                        note: "全局指令".to_owned(),
+                        tag: VersionTag::Unadopted,
+                        users: vec![VersionUser {
+                            name: format!("全部 {total} 个项目"),
+                            path: None,
+                            mode: format!("{} 全局层", scan.tool_name(&file.tool)),
+                            drift: false,
+                        }],
+                    }],
+                    resident: counted.then_some(file.resident),
+                    has_scripts: false,
+                    store: None,
+                    summary: "全局指令文件，在每个项目的每次会话中加载。".to_owned(),
+                    recent: recent_named(std::slice::from_ref(&name), &journal_snap),
+                    adoptable: false,
+                    adopt_blocked: Some("全局指令文件请直接在全局默认视图查看管理".to_owned()),
+                    can_bind_source: false,
+                });
+            }
         }
 
         let mut kinds = KindCounts::default();
