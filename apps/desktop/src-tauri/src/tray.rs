@@ -339,8 +339,10 @@ mod tests {
         assert_eq!(normal.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
         assert_eq!(pending.len(), normal.len());
         // 模板图 RGB 全部为 0，仅用 alpha。
-        for chunk in normal.chunks_exact(4).chain(pending.chunks_exact(4)) {
-            assert_eq!((chunk[0], chunk[1], chunk[2]), (0, 0, 0));
+        for pixels in [normal.as_chunks::<4>().0, pending.as_chunks::<4>().0] {
+            for &[r, g, b, _] in pixels {
+                assert_eq!((r, g, b), (0, 0, 0));
+            }
         }
         // 中心实心内方应当全不透明。
         let center_idx = (18 * ICON_SIZE as usize + 18) * 4;
