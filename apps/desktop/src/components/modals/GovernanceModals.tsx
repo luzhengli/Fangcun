@@ -49,6 +49,24 @@ export function BackupKeepModal({
     !plan?.blocked &&
     (plan?.changes.length ?? 0) > 0;
 
+  // 从收件箱「重复副本」进来时收录的是各处副本，不是只备份全局那一份（H-18 人选 A）。
+  const fromDuplicate = Boolean(findingId);
+  // 计划标题是「收录 X：N 份副本归并为 M 份正本」，说明里只取冒号后的那句。
+  const merged = plan?.title.split("：")[1];
+  const copy = fromDuplicate
+    ? {
+        title: `收录「${asset}」到资产库`,
+        subtitle: `${merged ? `${merged}，` : ""}原位置换为受管软链，事前自动备份。`,
+        confirm: "确认收录",
+        done: `✓ 已收录 ${asset} 到资产库，Agent 读取内容不变`,
+      }
+    : {
+        title: `备份「${asset}」纳入管理（保留在全局）`,
+        subtitle: "原目录内容会先完整备份进本机技能库，再替换为受管软链，不会从全局移出。",
+        confirm: "确认备份并纳入管理",
+        done: `✓ 已备份 ${asset} 纳入管理，原工具照常使用`,
+      };
+
   const handleConfirm = async () => {
     if (!planReady || !plan) return;
     setSubmitting(true);
@@ -56,7 +74,7 @@ export function BackupKeepModal({
       const applied = await kernel.applyPlan(plan);
       await invalidateAfterWrite(client, { kind: "adopt" });
       onClose();
-      showToast(`✓ 已备份 ${asset} 纳入管理，原工具照常使用`, {
+      showToast(copy.done, {
         actionLabel: "预览撤销",
         onAction: () =>
           openModal({
@@ -78,8 +96,8 @@ export function BackupKeepModal({
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      title={`备份「${asset}」纳入管理（保留在全局）`}
-      subtitle="原目录内容会先完整备份进本机技能库，再替换为受管软链，不会从全局移出。"
+      title={copy.title}
+      subtitle={copy.subtitle}
       footerLeft="写前自动保留快照，撤销前会先让你预览还原明细"
       footerRight={
         <>
@@ -89,12 +107,12 @@ export function BackupKeepModal({
             disabled={submitting || !planReady}
             onClick={() => void handleConfirm()}
           >
-            确认备份并纳入管理
+            {copy.confirm}
           </Button>
         </>
       }
     >
-      {sharedDir || location.includes("~/.agents/skills") ? (
+      {!fromDuplicate && (sharedDir || location.includes("~/.agents/skills")) ? (
         <NoticeRow tone="warn">
           <strong>共享目录提示</strong>：该项位于{" "}
           <code>{sharedDir ? `${sharedDir}${asset}` : location}</code>（由 Codex 与 Antigravity

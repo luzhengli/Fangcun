@@ -730,6 +730,9 @@ fn print_doctor(report: &CheckupReport) {
                         finding.action
                     )
                 }
+                FindingCategory::Duplicate if finding.id != "duplicate:repos" => {
+                    println!("  → 暂不能用 fangcun adopt 收录，原因见上")
+                }
                 _ => println!("  → {}（请在桌面端对应页面查看或处理）", finding.action),
             },
         }

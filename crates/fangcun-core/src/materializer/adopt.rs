@@ -10,7 +10,7 @@
 //! 存进资产库发生在出计划时（资产库是方寸自己的缓存，和写锁一样）；替换原位置走变更计划，
 //! 原内容进快照，回滚能还原。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::ledger::{Adopted, AdoptedLink};
@@ -40,67 +40,28 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     if input.copies.is_empty() {
         return Err(Error::NotFound(format!("叫 {name} 的 skill")));
     }
-    let objects = input.library.objects_dir();
-    let mut places: BTreeMap<PathBuf, &SkillCopy> = BTreeMap::new();
-    // 同一个位置会被几个工具各扫到一次，提示里只列一次。
-    let mut linked_elsewhere = std::collections::BTreeSet::new();
-    let mut out_of_scope = std::collections::BTreeSet::new();
+    let triage = triage(
+        &input.copies,
+        &input.library.objects_dir(),
+        input.scope,
+        input.user_home,
+        input.global_only,
+    )?;
+    if triage.places.is_empty() {
+        return Err(Error::Blocked(triage.why_nothing(name)));
+    }
+    let Triage {
+        places,
+        linked_elsewhere,
+        out_of_scope,
+    } = triage;
     // 统计同一个磁盘目录被哪些工具共读（如 ~/.agents/skills/ 被 Codex 与 Antigravity 共读）。
-    let mut tools_at_dir: BTreeMap<PathBuf, std::collections::BTreeSet<String>> = BTreeMap::new();
+    let mut tools_at_dir: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
     for copy in &input.copies {
         tools_at_dir
             .entry(copy.dir.clone())
             .or_default()
             .insert(copy.tool.as_str().to_owned());
-    }
-    for copy in &input.copies {
-        if input.global_only && copy.scope != Scope::Global {
-            continue;
-        }
-        if copy
-            .source
-            .as_deref()
-            .is_some_and(|s| s.starts_with("builtin:"))
-        {
-            continue;
-        }
-        if copy.link_target.is_some() {
-            // 软链：指向资产库的已经收编过；指向另一份副本的，那一份换掉它就跟着变；
-            // 指向别处（本地 skill 仓库）的保持不动。
-            let managed = copy.real_dir.starts_with(&objects);
-            let to_copy = input
-                .copies
-                .iter()
-                .any(|c| c.link_target.is_none() && c.real_dir == copy.real_dir);
-            if !managed && !to_copy {
-                linked_elsewhere.insert(display_path(&copy.dir, input.user_home));
-            }
-            continue;
-        }
-        let scope_ok = if copy.scope == Scope::Global {
-            // B04：全局副本强制校验 `check_global`，拒绝父目录软链劫持到已登记项目。
-            input.scope.check_global(&copy.dir).is_ok()
-        } else {
-            input.scope.check(&copy.dir).is_ok()
-        };
-        if !scope_ok {
-            out_of_scope.insert(display_path(&copy.dir, input.user_home));
-            continue;
-        }
-        // 扫描结果可能是旧的（收编过一次、还没重新体检）：磁盘上已经是软链的不再动，
-        // 否则逐个删的会是链接那头资产库里的文件。
-        if State::read(&copy.dir)? != State::Dir {
-            continue;
-        }
-        places.entry(copy.dir.clone()).or_insert(copy);
-    }
-    if places.is_empty() {
-        let mut why = vec![format!("{name} 没有可以收录的副本")];
-        if !out_of_scope.is_empty() {
-            let list: Vec<&str> = out_of_scope.iter().map(String::as_str).collect();
-            why.push(format!("不在写入范围里：{}", list.join("、")));
-        }
-        return Err(Error::NotFound(why.join("。")));
     }
 
     // QA-02：干跑阶段只计算正本路径与哈希，把实际入库推迟到 `apply`（绝不提前写 objects/ 或 index.sqlite）。
@@ -136,7 +97,7 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     }
 
     let mut ledger = Adopted::load(input.home)?;
-    let mut shared_warnings = std::collections::BTreeSet::new();
+    let mut shared_warnings = BTreeSet::new();
     for (dir, copy) in &places {
         let hash = if copy.hash.0.is_empty() {
             crate::library::content::hash_dir(&copy.dir)
@@ -231,6 +192,128 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// 收录前的分拣：哪些位置会换成软链，哪些跳过、为什么。体检判断「重复」能不能一键收录也用它，
+/// 免得报出来的按钮一点就失败。
+pub struct Triage<'a> {
+    /// 会被替换的实体目录。
+    pub places: BTreeMap<PathBuf, &'a SkillCopy>,
+    /// 软链到本地目录（例如本地 skill 仓库）的位置，保持不动。显示用路径。
+    pub linked_elsewhere: BTreeSet<String>,
+    /// 不在写入范围里的位置：未登记的项目、只读扫描的工具。显示用路径。
+    pub out_of_scope: BTreeSet<String>,
+}
+
+impl Triage<'_> {
+    /// 一份都收录不了时给人看的原因。
+    pub fn why_nothing(&self, name: &str) -> String {
+        let mut why = Vec::new();
+        if !self.linked_elsewhere.is_empty() {
+            why.push(format!(
+                "{} 份是指向本地目录的软链，保持不动：{}",
+                self.linked_elsewhere.len(),
+                join(&self.linked_elsewhere)
+            ));
+        }
+        if !self.out_of_scope.is_empty() {
+            why.push(format!(
+                "{} 份不在写入范围里（未登记的项目或只读扫描的工具）：{}",
+                self.out_of_scope.len(),
+                join(&self.out_of_scope)
+            ));
+        }
+        if why.is_empty() {
+            format!("{name} 没有可以收录的副本")
+        } else {
+            format!("{name} 没有可以收录的副本。{}", why.join("；"))
+        }
+    }
+
+    /// 体检卡片上的一句：只给数量，位置已经列在下面。
+    pub fn why_nothing_brief(&self) -> String {
+        let mut why = Vec::new();
+        if !self.linked_elsewhere.is_empty() {
+            why.push(format!(
+                "{} 份是指向本地目录的软链，保持不动",
+                self.linked_elsewhere.len()
+            ));
+        }
+        if !self.out_of_scope.is_empty() {
+            why.push(format!(
+                "{} 份在未登记的项目或只读扫描的工具里，不在写入范围",
+                self.out_of_scope.len()
+            ));
+        }
+        let mut text = format!("暂时不能一键收录：{}", why.join("；"));
+        if !self.out_of_scope.is_empty() {
+            text.push_str("。登记这些项目后可以收录");
+        }
+        text
+    }
+}
+
+fn join(set: &BTreeSet<String>) -> String {
+    set.iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+pub fn triage<'a>(
+    copies: &[&'a SkillCopy],
+    objects: &Path,
+    scope: &WriteScope,
+    user_home: &Path,
+    global_only: bool,
+) -> Result<Triage<'a>> {
+    let mut out = Triage {
+        places: BTreeMap::new(),
+        linked_elsewhere: BTreeSet::new(),
+        out_of_scope: BTreeSet::new(),
+    };
+    for copy in copies {
+        if global_only && copy.scope != Scope::Global {
+            continue;
+        }
+        if copy
+            .source
+            .as_deref()
+            .is_some_and(|s| s.starts_with("builtin:"))
+        {
+            continue;
+        }
+        if copy.link_target.is_some() {
+            // 软链：指向资产库的已经收编过；指向另一份副本的，那一份换掉它就跟着变；
+            // 指向别处（本地 skill 仓库）的保持不动。
+            let managed = copy.real_dir.starts_with(objects);
+            let to_copy = copies
+                .iter()
+                .any(|c| c.link_target.is_none() && c.real_dir == copy.real_dir);
+            if !managed && !to_copy {
+                out.linked_elsewhere
+                    .insert(display_path(&copy.dir, user_home));
+            }
+            continue;
+        }
+        let scope_ok = if copy.scope == Scope::Global {
+            // B04：全局副本强制校验 `check_global`，拒绝父目录软链劫持到已登记项目。
+            scope.check_global(&copy.dir).is_ok()
+        } else {
+            scope.check(&copy.dir).is_ok()
+        };
+        if !scope_ok {
+            out.out_of_scope.insert(display_path(&copy.dir, user_home));
+            continue;
+        }
+        // 扫描结果可能是旧的（收编过一次、还没重新体检）：磁盘上已经是软链的不再动，
+        // 否则逐个删的会是链接那头资产库里的文件。
+        if State::read(&copy.dir)? != State::Dir {
+            continue;
+        }
+        out.places.entry(copy.dir.clone()).or_insert(copy);
+    }
+    Ok(out)
 }
 
 /// 仅备份进资产库但不改磁盘位置（用于 `plan_adopt_and_remove_global`：把全局单份备份后紧接着移出全局）。

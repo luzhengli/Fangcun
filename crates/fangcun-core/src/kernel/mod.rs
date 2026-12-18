@@ -483,7 +483,9 @@ impl Kernel {
             prev_scan.usage.clone(),
             Arc::clone(&self.dir_hashes),
         ));
-        let report = Arc::new(crate::scanner::diagnose(&scan));
+        let mut report = crate::scanner::diagnose(&scan);
+        self.settle_duplicates(&scan, &mut report);
+        let report = Arc::new(report);
         *self
             .scan
             .write()
@@ -517,7 +519,9 @@ impl Kernel {
         }
         self.register_found(&scan, &registered);
         self.record_manifest_stamps();
-        let report = Arc::new(crate::scanner::diagnose(&scan));
+        let mut report = crate::scanner::diagnose(&scan);
+        self.settle_duplicates(&scan, &mut report);
+        let report = Arc::new(report);
         if record {
             self.record_checkup(&scan, &report);
         }

@@ -203,6 +203,7 @@ v0.1 起用 GitHub Releases 与自建 Homebrew tap 分发（9.3）。人说「�
 | 2026-11-22 | W-27 | 停写 LOG；STATUS 只留判断，事实由 `pnpm workflow` 算 | 手写的状态过期（STATUS 写 #45 待合并时已合）；LOG 与 PR 重复 |
 | 2026-11-22 | W-28 | 规则、判官盘成数据：`.harness/rules.json` 32 条、`oracles.json` 26 个维度 | 规则散在几份文档，不知道哪条有人守、哪条被违反过 |
 | 2026-11-22 | W-29 | self-harness 孵化：skill、`pnpm harness`（status、audit、metrics、find、check、init），`pnpm workflow` 改用它 | harness 的方法只活在本项目的文档里，换个项目要从头来 |
+| 2026-12-18 | W-43 | `Cargo.toml` 设 `split-debuginfo = "packed"`；`clean-stale.mjs` 增清活哈希旧 `.rcgu.o`、多余/中断增量会话与 `--release`，`--check` 增单仓 6 GB / 多 worktree 10 GB 提醒 | macOS `unpacked` 在活哈希下无限堆 `.rcgu.o`、`incremental/` 旧会话累积、多 worktree 合计占满磁盘未被及时感知 |
 
 ### 摩擦记录
 

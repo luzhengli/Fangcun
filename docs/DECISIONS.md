@@ -8,6 +8,39 @@
 
 ---
 
+## 2026-12-18 短期清理与编译产物/多 worktree 磁盘长期治理（人定方向，Agent 定实现，可逆）
+
+- **人说**：「当前项目是否存在磁盘占据较大的问题」「都要做，短期治理和长期治本。」
+- **实测诊断**：Git 跟踪源码仅 6.25 MB，但三份独立 worktree 关联目录合计占约 14.9 GB（主仓库 4.9 GB + `wobbegong` 7.5 GB + `stickleback` 2.3 GB + `~/.fangcun` 148 MB），其中三份 `target/` 共 13.9 GB；系统盘仅余 ~23–24 GiB。主因有三：已合入且干净的闲置 worktree `stickleback` 与主仓库旧 `target/release` 未清；macOS 默认 `split-debuginfo = "unpacked"` 导致同一活跃哈希每轮增量编译新增 256 个 `*.rcgu.o` 且永不清理（`wobbegong` 中 `fangcun_core` 5 个哈希堆积 17,152 个 `.rcgu.o` 占 2.2 GiB，加上 `incremental/` 多轮会话占 2.6 GB）；`clean-stale.mjs` 的 15 GB 单仓阈值偏高且不感知 `target/release` 与多 worktree 叠加体积。
+- **短期治理（已执行）**：
+  - 删除已合并 `main` 且工作区干净的 `stickleback/target`（2.3 GB → 246 MB，保留目录以免破坏 Orca worktree 管理）；
+  - 对活跃且有 11 处未提交改动的 `wobbegong` 执行 `cargo clean --workspace --locked`（保留第三方依赖缓存与全部未提交改动，`wobbegong/target` 7.2 GB → 1.2 GB）；
+  - 清空主仓库未跟踪 `apps/desktop/screens/`（24 MB）与旧 `target/`（`cargo clean --locked` 重建验证），并执行安全 `git gc`（`.git` 34 MB → 14 MB）。系统盘可用空间由 24 GiB 升至 32 GiB。
+- **长期治本（Agent 定，可逆）**：
+  - **根 `Cargo.toml` `[profile.dev]` 增加 `split-debuginfo = "packed"`**：实测 `rustc 1.97.1` on `aarch64-apple-darwin` 下，`packed` 对 `.rlib` 不遗留散落 `.rcgu.o`（`.rcgu.o` 归零）、对二进制/测试原地覆写 `.dSYM`（8 条日常命令后稳态 `target/debug` 为 4.0 GiB / 4.3 GB，全部 `.dSYM` 合计约 397 MB）且 `RUST_BACKTRACE=1` 仍保留完整 `文件:行号`；未选 `split-debuginfo = "off"`（会丢失行号，违背 W-42 约定）。
+  - **不设共享 `CARGO_TARGET_DIR`**：保留各 worktree 独立 `target/`，避免多会话并发编译锁竞争、路径哈希抖动及破坏 CI/脚本对仓库内 `target/` 的假定。
+  - **升级 `tools/clean-stale/clean-stale.mjs`**：单仓 `LIMIT_GB` 从 15 降为 6，新增全部非 `.orca-preparing/` worktree 合计阈值 `TOTAL_LIMIT_GB = 10` 及 7 天未更新的 `target/release`（≥ 0.5 GB）提醒（仍只提醒不自动清，守 2026-12-03 人定）；清理阶段新增活跃哈希旧批次 `*.rcgu.o` 清理、存活 `incremental/` 内 `*-working`/旧 `s-*` 会话/孤立 `.lock` 清理，以及可选 `--release` 清理。
+- **影响**：`Cargo.toml`、`tools/clean-stale/clean-stale.mjs`、`docs/{ARCHITECTURE,DECISIONS,BACKLOG,WORKFLOW}.md`。
+
+---
+
+## 2026-12-18 收件箱「重复副本」收录对话框按入口换文案（人定，H-18）
+
+- 人定原话：「A」。选项 A：同一个对话框按入口换文案，从重复副本进来时标题「收录 X 到资产库」，说明「N 份副本归并为 M 份正本，原位置换为受管软链，事前自动备份」，按钮「确认收录」。未选：B 单开对话框逐位置列替换/跳过；C 改用通用 PlanHost 预览。
+- 实现：`BackupKeepModal` 带 `findingId` 时换标题、说明、按钮与完成提示；说明里的「N 份副本归并为 M 份正本」取自内核计划标题；共享目录提示只在全局入口显示（重复副本的共享目录告警由计划备注给出）。
+- 影响：`apps/desktop/src/components/modals/GovernanceModals.tsx`；设计文档 9.3。
+
+---
+
+## 2026-12-18 「重复」体检项没有可收录副本时不亮一键按钮（Agent 定，可逆）
+
+- 起因：人截图反馈，收件箱里 self-harness「5 份副本」点收录后报「没有找到：self-harness 没有可以收录的副本。不在写入范围里：…」。5 份里 2 个已登记项目的 4 处是指向仓库内 `self-harness/` 源目录的软链（按 5 节「软链到本地 skill 仓库的不动」跳过），另 3 份在未登记项目里（不在写入范围）。体检却按编号无条件标 `ready`。
+- 取舍：体检照报重复（事实不变），但用收录同一套分拣复核；一份都收录不了时 `ready = false`，说明写跳过的两类数量，动作改为「去资产库查看 →」，与 6.2「不能在本页一键改动的发现提供情景化直达入口」一致。收录报错改用 `Blocked`，列全两类原因与路径。
+- 人回复「ok」同意按此修内核；收录对话框文案不符另列 H-18 等人定。
+- 影响：`materializer/adopt.rs`、`kernel/library_ops.rs`、`kernel/mod.rs`、`InboxPage.tsx`、CLI `doctor` 输出；M1-55。
+
+---
+
 ## 2026-12-14 撤销 Wave 3 新增动效，恢复即时零卡顿交互（人定）
 
 - **人定原话**：「算了，把你刚加的动效取消吧，我反而觉得交互变卡了。」
