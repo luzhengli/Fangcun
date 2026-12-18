@@ -560,6 +560,57 @@ fn adopt_merges_copies_into_the_library_and_rolls_back() {
     assert!(fs::symlink_metadata(&global).unwrap().is_dir());
 }
 
+/// 「重复」只在至少一份能收录时才亮一键按钮：这里一份软链到本地 skill 仓库，一份在未登记项目里，
+/// 体检照报重复，但不标可处理；硬点收录时说清两类原因，不报「没有找到」。
+#[test]
+fn duplicate_without_adoptable_copies_is_not_ready_and_says_why() {
+    let f = fixture("adopt-none");
+    let repo = f.user_home.join("dev/skills/harness");
+    write(&repo.join("SKILL.md"), "---\nname: harness\n---\nsame\n");
+    fs::create_dir_all(f.proj.join(".claude/skills")).unwrap();
+    symlink(&repo, f.proj.join(".claude/skills/harness")).unwrap();
+    let other = f.user_home.join("other");
+    fs::create_dir_all(other.join(".git")).unwrap();
+    write(
+        &other.join(".claude/skills/harness/SKILL.md"),
+        "---\nname: harness\n---\nforked\n",
+    );
+
+    let kernel = Kernel::with_home(f.home.clone(), Access::ReadWrite)
+        .unwrap()
+        .with_user_home(&f.user_home)
+        .with_project(&f.proj)
+        .with_project(&other);
+    let report = kernel.doctor().unwrap();
+    let finding = report
+        .findings
+        .iter()
+        .find(|x| x.id == "duplicate:harness")
+        .expect("两份副本照报重复");
+    assert!(!finding.ready, "没有可收录的副本，不该亮一键按钮");
+    assert!(
+        finding.intro.contains("1 份是指向本地目录的软链")
+            && finding.intro.contains("1 份在未登记的项目"),
+        "{}",
+        finding.intro
+    );
+
+    match kernel.plan_finding("duplicate:harness") {
+        Err(Error::Blocked(why)) => {
+            assert!(why.contains("proj/.claude/skills/harness"), "{why}");
+            assert!(why.contains("other/.claude/skills/harness"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        fs::symlink_metadata(f.proj.join(".claude/skills/harness"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(other.join(".claude/skills/harness").is_dir());
+}
+
 /// 按项目停用（M1-18）：全局装了 lark-doc、lark-im、keep-me 三个 skill 和 playwright 一个 MCP，
 /// 清单 `[disable]` 停用 `lark-*` 和 playwright。同步后写进三处开关，生效上下文显示「已停用」；
 /// 从清单里删掉后再同步，只撤方寸写的，别人写的键原样留着。

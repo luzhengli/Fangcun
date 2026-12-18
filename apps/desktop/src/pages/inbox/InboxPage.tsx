@@ -139,20 +139,21 @@ export function InboxPage() {
       }
     }
 
-    if (f.id.startsWith("duplicate:") && f.id !== "duplicate:repos") {
+    if (f.id.startsWith("duplicate:") && f.id !== "duplicate:repos" && f.ready) {
       const assetName = f.id.slice("duplicate:".length);
       if (assetName) {
         openModal({
           kind: "backup-keep",
           asset: assetName,
           location: locName,
-          findingId: f.ready ? f.id : null,
+          findingId: f.id,
         });
         return;
       }
     }
 
-    if (f.id === "duplicate:repos") {
+    // 多仓库重复，以及内核判定没有可收录副本的重复（指向本地目录的软链、未登记项目）：只导到资产库看。
+    if (f.id.startsWith("duplicate:")) {
       setSharedTab("library");
       navigate(SHARED_PATH);
       return;
@@ -236,7 +237,7 @@ export function InboxPage() {
                 f.category === "global-tax" ||
                 f.category === "inconsistent" ||
                 f.category === "detached" ||
-                f.id === "duplicate:repos" ||
+                (f.id.startsWith("duplicate:") && !f.ready) ||
                 f.id.startsWith("invalid-rule:") ||
                 f.id.startsWith("trunc:");
               const projectTag = f.locations[0]?.path;

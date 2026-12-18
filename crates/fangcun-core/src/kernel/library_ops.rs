@@ -105,33 +105,7 @@ impl Kernel {
     fn adopt_builder(&self, asset: &str, global_only: bool) -> Result<PlanBuilder> {
         self.require_write("adopt")?;
         let scan = self.scan();
-        let mut copies: Vec<&SkillCopy> = Vec::new();
-        let mut entries: Vec<&McpEntry> = Vec::new();
-        if global_only {
-            for collected in scan.global.values() {
-                copies.extend(
-                    collected
-                        .skills
-                        .iter()
-                        .filter(|s| s.scope == Scope::Global && s.name == asset),
-                );
-                entries.extend(
-                    collected
-                        .mcp
-                        .iter()
-                        .filter(|m| m.scope == Scope::Global && m.name == asset),
-                );
-            }
-        } else {
-            let all = scan
-                .global
-                .values()
-                .chain(scan.project_items.values().flat_map(|p| p.values()));
-            for collected in all {
-                copies.extend(collected.skills.iter().filter(|s| s.name == asset));
-                entries.extend(collected.mcp.iter().filter(|m| m.name == asset));
-            }
-        }
+        let (copies, entries) = named_copies(&scan, asset, global_only);
         let library = Library::open(&self.home)?;
         let mut builder = PlanBuilder::new(String::new(), RecordKind::Adopt, SnapshotScope::Global)
             .command(format!("fangcun adopt {asset}"));
@@ -171,6 +145,47 @@ impl Kernel {
     }
 
     // ───────────── 体检与明文密钥迁移（6.2、M1-26、§6.1 #13） ─────────────
+
+    /// 「重复」体检项只在至少有一份能收录时才亮一键按钮：全是指向本地目录的软链、
+    /// 或都在未登记项目里的，收录必然失败，改为说明原因并导到资产库查看。
+    pub(super) fn settle_duplicates(
+        &self,
+        scan: &crate::scanner::Scan,
+        report: &mut CheckupReport,
+    ) {
+        let Ok(scope) = self.write_scope() else {
+            return;
+        };
+        let Ok(library) = Library::open(&self.home) else {
+            return;
+        };
+        let objects = library.objects_dir();
+        for finding in &mut report.findings {
+            let Some(asset) = finding.id.strip_prefix("duplicate:") else {
+                continue;
+            };
+            if asset == "repos" || !finding.ready {
+                continue;
+            }
+            let (copies, _) = named_copies(scan, asset, false);
+            let Ok(triage) = crate::materializer::adopt::triage(
+                &copies,
+                &objects,
+                &scope,
+                &self.user_home,
+                false,
+            ) else {
+                continue;
+            };
+            if !triage.places.is_empty() {
+                continue;
+            }
+            finding.ready = false;
+            finding.intro = triage.why_nothing_brief();
+            finding.action = "去资产库查看 →".to_owned();
+            finding.foot = "不写文件。".to_owned();
+        }
+    }
 
     /// 体检报告的一键动作（6.2、M1-26、§6.1 #13）：支持 `duplicate:*` 与 `secret:*`。
     pub fn plan_finding(&self, finding_id: &str) -> Result<ChangePlan> {
@@ -1203,4 +1218,40 @@ fn mcp_in_library(library: &Library, entry: &McpEntry) -> bool {
         .ok()
         .and_then(|h| library.locate(&h).ok().flatten())
         .is_some()
+}
+
+/// 扫描里叫这个名字的 skill 副本与 MCP 条目。`global_only` 时只取全局层。
+fn named_copies<'a>(
+    scan: &'a crate::scanner::Scan,
+    asset: &str,
+    global_only: bool,
+) -> (Vec<&'a SkillCopy>, Vec<&'a McpEntry>) {
+    let mut copies: Vec<&SkillCopy> = Vec::new();
+    let mut entries: Vec<&McpEntry> = Vec::new();
+    if global_only {
+        for collected in scan.global.values() {
+            copies.extend(
+                collected
+                    .skills
+                    .iter()
+                    .filter(|s| s.scope == Scope::Global && s.name == asset),
+            );
+            entries.extend(
+                collected
+                    .mcp
+                    .iter()
+                    .filter(|m| m.scope == Scope::Global && m.name == asset),
+            );
+        }
+    } else {
+        let all = scan
+            .global
+            .values()
+            .chain(scan.project_items.values().flat_map(|p| p.values()));
+        for collected in all {
+            copies.extend(collected.skills.iter().filter(|s| s.name == asset));
+            entries.extend(collected.mcp.iter().filter(|m| m.name == asset));
+        }
+    }
+    (copies, entries)
 }
