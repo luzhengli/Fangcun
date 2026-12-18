@@ -379,6 +379,7 @@ v0.2：M1-19 简版套装、M1-21 套装页、M1-01 MCP 试启动。
 - [x] W-40 Tailwind CSS v4 批 C（全量迁移与 Radix UI 组件底座）：清零全部 `.module.css`（0 个文件），以 Tailwind CSS v4 + Radix UI / shadcn/ui 风格 `components/ui/` 原语完成桌面端全量页面与弹层迁移，通过 1440×900 / 820×900 浅深色双模式 Playwright 验收。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`。2026-12-13 完成并验收
 - [ ] W-41 展卷（`zhanjuan`）跨项目验证：在第二个异构 Web 项目 Habitat 上仅新增 `.harness/canvas.json` 接入独立仓库产出的 `zhanjuan` 工具，跑通一次完整画布启动与批注闭环，检验同源代理与零方寸耦合边界。详案：`docs/plans/zhanjuan-and-tailwind-v4.md`
 - [x] W-42 控制 `target/` 体积：dev profile 降调试信息，加 `pnpm clean:stale` 按在用哈希清旧产物，`pnpm workflow` 超过 15 GB 时提醒。2026-12-03 完成
+- [x] W-43 编译产物与多 worktree 磁盘治理（续 W-42）：根 `Cargo.toml` `[profile.dev]` 设 `split-debuginfo = "packed"` 消除 macOS `deps/` 散落 `*.rcgu.o` 堆积；升级 `tools/clean-stale/clean-stale.mjs`（清活哈希旧批次 `*.rcgu.o`、`incremental/` 多余与中断会话、支持 `--release`、`--check` 降为单仓 6 GB + 多 worktree 合计 10 GB + 陈旧 `release` 提醒）；并清理闲置 `stickleback/target`、瘦身 `wobbegong/target` 与主仓库旧产物（三仓 + `~/.fangcun` 合计约 14.9 GB → 6.2 GB，系统盘余量 24 GiB → 32 GiB）。2026-12-18 完成
 
 ## 之后
 
