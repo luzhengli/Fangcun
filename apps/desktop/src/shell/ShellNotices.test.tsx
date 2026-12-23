@@ -158,6 +158,32 @@ describe("设置文件坏了时的常驻说明", () => {
   });
 });
 
+describe("说明条在顶栏上面时，顶栏不再给红绿灯让位", () => {
+  const header = () => document.querySelector("[data-page-header]") as HTMLElement;
+  const PADDING = ["max-[960px]:pl-[82px]", "min-[961px]:pl-[82px]", "fc-main-header-safe"];
+
+  it("有说明条时顶栏左侧不留空，关掉后恢复", async () => {
+    useUi.setState({ sidebarCollapsed: true });
+    await renderApp("/timemachine");
+    await waitFor(() => expect(header()).not.toBeNull());
+    for (const name of [...PADDING, "fc-main-header-mobile-safe"]) {
+      expect(header().classList).toContain(name);
+    }
+
+    await emit("close-hint", null);
+    const bar = screen.getByTestId("close-hint");
+    // 让位的是最上面那一条。
+    expect(bar.className).toContain("min-[961px]:pl-[82px]");
+    expect(bar.className).toContain("max-[960px]:pl-[82px]");
+    for (const name of [...PADDING, "fc-main-header-mobile-safe"]) {
+      expect(header().classList).not.toContain(name);
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭说明" }));
+    for (const name of PADDING) expect(header().classList).toContain(name);
+  });
+});
+
 describe("navigate 事件保留查询参数", () => {
   it.each([
     ["/inbox?finding=secret%3Amcp", "/inbox", "?finding=secret%3Amcp"],

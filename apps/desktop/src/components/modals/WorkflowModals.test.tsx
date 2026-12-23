@@ -565,9 +565,7 @@ describe("UpgradeModal", () => {
       ...UPDATE,
       files: [],
       scripts: false,
-      others: [
-        { project: "/p/gone", name: "gone", note: "跟随 main", blocked: "unavailable" },
-      ],
+      others: [{ project: "/p/gone", name: "gone", note: "跟随 main", blocked: "unavailable" }],
     });
     vi.spyOn(kernel, "planSync").mockResolvedValue(
       plan(1, {

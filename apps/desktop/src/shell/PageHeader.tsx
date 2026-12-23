@@ -5,6 +5,7 @@ import { cn } from "@/components/ui/cn";
 import { insideTauri } from "@/ipc/client";
 import { useUi } from "@/state/ui";
 import { ReadOnlyBanner } from "./ReadOnlyBanner";
+import { useUnderShellNotice } from "./ShellNotices";
 
 export interface PageHeaderProps {
   /** 左侧主标题与附加控件（如页签）。 */
@@ -25,7 +26,7 @@ export interface PageHeaderProps {
  * - 右侧固定槽位顺序：`[right 页面操作] | [agentSlot Agent 切换] [searchSlot 紧凑搜索]`，
  *   保证 `AgentDropdown` 与 `SearchInput` 跨页面与侧栏折叠均保持零像素偏移；
  * - 空白区与标题默认支持 macOS 窗口拖拽 (`data-tauri-drag-region`)，交互控件自动豁免；
- * - Tauri Overlay 下桌面侧栏收起或窄屏时自动左留 82px macOS 红绿灯安全区；
+ * - Tauri Overlay 下桌面侧栏收起或窄屏时自动左留 82px macOS 红绿灯安全区（上面有外壳说明条时不留）；
  * - `⌘F` 聚焦 `searchSlot` 里的搜索框（弹窗打开时不抢焦点）。
  */
 export function PageHeader({ children, right, agentSlot, searchSlot, className }: PageHeaderProps) {
@@ -35,6 +36,8 @@ export function PageHeader({ children, right, agentSlot, searchSlot, className }
   const tauriOverlay =
     insideTauri() ||
     (typeof document !== "undefined" && document.documentElement.dataset.tauriOverlay === "true");
+  // 上面有外壳说明条时，红绿灯落在说明条上，顶栏不用让位。
+  const atTop = !useUnderShellNotice();
   const hasFixedSlots = Boolean(agentSlot || searchSlot);
   const headerRef = useRef<HTMLElement>(null);
 
@@ -62,10 +65,11 @@ export function PageHeader({ children, right, agentSlot, searchSlot, className }
         data-tauri-drag-region=""
         data-page-header=""
         className={cn(
-          "fc-drag-region fc-main-header-mobile-safe fc-glass-bar box-border flex h-[52px] shrink-0 flex-nowrap items-center gap-2.5 border-b border-line bg-glass-header px-5 transition-[padding-left,background-color] duration-base ease-out-quart max-[960px]:px-3.5",
-          tauriOverlay && "max-[960px]:pl-[82px]",
-          sidebarCollapsed && "fc-main-header-safe",
-          sidebarCollapsed && tauriOverlay && "min-[961px]:pl-[82px]",
+          "fc-drag-region fc-glass-bar box-border flex h-[52px] shrink-0 flex-nowrap items-center gap-2.5 border-b border-line bg-glass-header px-5 transition-[padding-left,background-color] duration-base ease-out-quart max-[960px]:px-3.5",
+          atTop && "fc-main-header-mobile-safe",
+          atTop && tauriOverlay && "max-[960px]:pl-[82px]",
+          atTop && sidebarCollapsed && "fc-main-header-safe",
+          atTop && sidebarCollapsed && tauriOverlay && "min-[961px]:pl-[82px]",
           className,
         )}
       >
