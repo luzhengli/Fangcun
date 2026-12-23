@@ -107,6 +107,7 @@ export function globalOverview(tool: string, rows: GlobalRow[]): GlobalOverview 
     tool,
     budget: { limit: 20000, instructions: 0, skills: 0, mcp: 0, mcpUnestimated: 0 },
     projectTotal: 1,
+    hasUsage: true,
     kinds: { skill: rows.length, mcp: 0, instruction: 0 },
     rarelyUsed: 0,
     neverUsed: 0,

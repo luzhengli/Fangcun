@@ -159,6 +159,8 @@ pub struct GlobalOverview {
     /// 全局层给每个项目带来的常驻。
     pub budget: Budget,
     pub project_total: u32,
+    /// 这个工具有没有近 30 天的使用记录。没有时，用过哪些项目查不到，不等于没人用。
+    pub has_usage: bool,
     pub kinds: KindCounts,
     /// 「很少用到 · N」：状态为建议转套装的项数。
     pub rarely_used: u32,
@@ -769,6 +771,7 @@ pub fn overview(scan: &Scan, adapters: &AdapterRegistry, adapter: &Adapter) -> G
         tool: ctx.tool().clone(),
         budget,
         project_total: u32_of(total),
+        has_usage,
         kinds,
         rarely_used,
         never_used,

@@ -1949,6 +1949,7 @@ export const fixtureStore = {
         mcpUnestimated,
       },
       projectTotal: state.projects.filter((p) => p.registered).length,
+      hasUsage: true,
       kinds: { skill: skillCount, mcp: mcpCount, instruction: instCount },
       rarelyUsed: visible.filter((g) => g.status === "suggest-bundle").length,
       neverUsed: visible.filter((g) => g.status === "never-used").length,

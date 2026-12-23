@@ -1202,6 +1202,7 @@
           "mcpUnestimated": 0
         },
         "projectTotal": 4,
+        "hasUsage": false,
         "kinds": {
           "skill": 1,
           "mcp": 0,
@@ -1350,6 +1351,7 @@
           "mcpUnestimated": 1
         },
         "projectTotal": 4,
+        "hasUsage": true,
         "kinds": {
           "skill": 3,
           "mcp": 1,
@@ -1930,6 +1932,7 @@
           "mcpUnestimated": 0
         },
         "projectTotal": 4,
+        "hasUsage": true,
         "kinds": {
           "skill": 1,
           "mcp": 0,
