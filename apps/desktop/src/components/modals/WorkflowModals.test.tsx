@@ -965,6 +965,7 @@ describe("SecretMigrateModal", () => {
     const manual = await screen.findByTestId("manual-secrets");
     expect(manual).toHaveTextContent(".agents/mcp_config.json · agy.env.API_KEY");
     expect(manual).toHaveTextContent("要改的是上面列出的文件和字段");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("写入钥匙串");
   });
 
   it("全部要手动处理时不给写入按钮，也不出计划", async () => {
