@@ -1,6 +1,6 @@
 //! 明文密钥一键合规迁移（§6.1 #13、Blocker-4、规则 9）：
 //! 把已提交项目 MCP 配置文件（`.mcp.json`、`.codex/config.toml`、`.agents/mcp_config.json`）中的
-//! 明文密钥（涵盖 `env`、`headers`、`http_headers`、`oauth.clientSecret`）迁入本机钥匙串，并在提交配置中
+//! 明文密钥（涵盖 `env`、`headers`、`http_headers`、`oauth`）迁入本机钥匙串，并在提交配置中
 //! 改为引用。只改适配器声明了能引用环境变量的字段（`reference-containers`、`env-forward`）；
 //! 其余字段一个字不动，计划里列为「需要手动处理」。方寸从不删掉让服务能连上的字段。
 //!
@@ -83,7 +83,8 @@ enum SecretFieldKind {
     Env(String),
     /// 请求头所在的键（`headers` 或 Codex 的 `http_headers`）和头名。
     Header(&'static str, String),
-    OauthClientSecret,
+    /// `oauth` 里的字段路径，例如 `oauth.clientSecret`。
+    Oauth(String),
 }
 
 impl SecretFieldKind {
@@ -91,7 +92,7 @@ impl SecretFieldKind {
         match self {
             Self::Env(v) => format!("env.{v}"),
             Self::Header(table, h) => format!("{table}.{h}"),
-            Self::OauthClientSecret => "oauth.clientSecret".to_owned(),
+            Self::Oauth(path) => path.clone(),
         }
     }
 
@@ -100,15 +101,15 @@ impl SecretFieldKind {
         match self {
             Self::Env(_) => "env",
             Self::Header(table, _) => table,
-            Self::OauthClientSecret => "oauth.clientSecret",
+            Self::Oauth(path) => path,
         }
     }
 
-    fn slug(&self) -> &str {
+    fn slug(&self) -> String {
         match self {
-            Self::Env(v) => v.as_str(),
-            Self::Header(_, h) => h.as_str(),
-            Self::OauthClientSecret => "oauth-client-secret",
+            Self::Env(v) => v.clone(),
+            Self::Header(_, h) => h.clone(),
+            Self::Oauth(path) => secrets::oauth_slug(path),
         }
     }
 }
@@ -288,7 +289,7 @@ fn collect_hits_live(
                     continue;
                 };
 
-                // `env`、请求头、`oauth.clientSecret` 里的明文（护栏 C，值来自实时文件字节，B09/B10）。
+                // `env`、请求头、`oauth` 里的明文（护栏 C，值来自实时文件字节，B09/B10）。
                 let mut found: Vec<(SecretFieldKind, &str)> = Vec::new();
                 for (var, val) in &live_server.env {
                     if secrets::looks_like_secret_in_container("env", var, val) {
@@ -300,14 +301,8 @@ fn collect_hits_live(
                         found.push((SecretFieldKind::Header(table, key.clone()), val));
                     }
                 }
-                if let Some(secret) = &live_server.oauth_client_secret
-                    && secrets::looks_like_secret_in_container(
-                        "oauth.clientSecret",
-                        "clientSecret",
-                        secret,
-                    )
-                {
-                    found.push((SecretFieldKind::OauthClientSecret, secret));
+                for (path, value) in &live_server.oauth {
+                    found.push((SecretFieldKind::Oauth(path.clone()), value));
                 }
                 for (field, value) in found {
                     let label = field.label();
@@ -341,7 +336,8 @@ struct LiveServerData {
     env: Vec<(String, String)>,
     /// （所在的键，头名，值）。
     headers: Vec<(&'static str, String, String)>,
-    oauth_client_secret: Option<String>,
+    /// `oauth` 里像明文密钥的字段：（字段路径，值）。
+    oauth: Vec<(String, String)>,
     original: Option<Value>,
 }
 
@@ -376,28 +372,26 @@ fn read_live_server(doc: &ConfigDoc, key_path: &[String], server: &str) -> Optio
                         .collect()
                 })
                 .unwrap_or_default();
-            let headers = entry
-                .get("headers")
-                .and_then(Value::as_object)
-                .map(|obj| {
-                    obj.iter()
-                        .filter_map(|(k, v)| {
-                            v.as_str().map(|s| ("headers", k.clone(), s.to_owned()))
+            let headers = ["headers", "http_headers"]
+                .into_iter()
+                .flat_map(|table| {
+                    entry
+                        .get(table)
+                        .and_then(Value::as_object)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(move |(k, v)| {
+                            v.as_str().map(|s| (table, k.clone(), s.to_owned()))
                         })
-                        .collect()
                 })
-                .unwrap_or_default();
-            let oauth_client_secret = entry
-                .get("oauth")
-                .and_then(|o| o.get("clientSecret"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+                .collect();
+            let oauth = entry.get("oauth").map(owned_oauth).unwrap_or_default();
             Some(LiveServerData {
                 command,
                 args,
                 env,
                 headers,
-                oauth_client_secret,
+                oauth,
                 original: Some(entry.clone()),
             })
         }
@@ -448,21 +442,32 @@ fn read_live_server(doc: &ConfigDoc, key_path: &[String], server: &str) -> Optio
                         .map(move |(k, v)| (table, k, v))
                 })
                 .collect();
-            let oauth_client_secret = entry
-                .get("oauth")
-                .and_then(|o| o.get("clientSecret"))
-                .and_then(|v| v.as_str())
-                .map(str::to_owned);
+            let oauth = secrets::toml_as_json(&doc.to_string())
+                .and_then(|root| {
+                    let mut node = &root;
+                    for seg in key_path {
+                        node = node.get(seg)?;
+                    }
+                    node.get(server)?.get("oauth").map(owned_oauth)
+                })
+                .unwrap_or_default();
             Some(LiveServerData {
                 command,
                 args,
                 env,
                 headers,
-                oauth_client_secret,
+                oauth,
                 original: None,
             })
         }
     }
+}
+
+fn owned_oauth(oauth: &Value) -> Vec<(String, String)> {
+    secrets::oauth_secrets(oauth)
+        .into_iter()
+        .map(|(path, value)| (path, value.to_owned()))
+        .collect()
 }
 
 fn resolve_location(adapter: &Adapter, entry: &McpEntry) -> (FileFormat, Vec<String>) {
@@ -514,7 +519,7 @@ pub fn inspect_status(
     let mut out = Vec::with_capacity(hits.len());
     for hit in hits {
         let adapter = adapters.get(&hit.tool);
-        let suggested_ref = secrets::reference_name(&hit.server, hit.field.slug());
+        let suggested_ref = secrets::reference_name(&hit.server, &hit.field.slug());
         let manual = matches!(handling(adapter, &hit.field), Handling::Manual);
         let (collision, already_stored_same) = match secrets_store.get(&suggested_ref)? {
             _ if manual => (false, false),
@@ -630,7 +635,7 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
                 }
                 name.to_owned()
             }
-            None => secrets::reference_name(&hit.server, hit.field.slug()),
+            None => secrets::reference_name(&hit.server, &hit.field.slug()),
         };
         let allow_overwrite = ov.is_some_and(|o| o.overwrite);
 
@@ -711,7 +716,7 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
                     rows.push(format!("{} 的 {var} 改为 {forward} 转发", hit.server));
                     forwarded.insert((tool_label(adapter, &hit.tool), var.clone()));
                 }
-                // 能引用的 oauth.clientSecret 还没有哪个工具声明；声明了再写，之前不动文件。
+                // 能引用的 oauth 字段还没有哪个工具声明；声明了再写，之前不动文件。
                 _ => {}
             }
         }
@@ -1190,9 +1195,7 @@ impl<'a> Backups<'a> {
             return Ok(());
         }
         let parsed: Value = if path.extension().is_some_and(|e| e == "toml") {
-            toml::from_str::<toml::Value>(text)
-                .ok()
-                .and_then(|v| serde_json::to_value(v).ok())
+            secrets::toml_as_json(text)
         } else {
             super::jsonc::parse_value(text).ok()
         }
@@ -1266,7 +1269,7 @@ fn walk_secrets<'v>(
 /// 一个服务整条里的明文：（台账里的字段名，值）。字段名的写法和 [`super::ledger::redactions`] 一致。
 fn entry_secrets(entry: &Value) -> Vec<(String, &str)> {
     let mut out = Vec::new();
-    for container in ["env", "headers"] {
+    for container in ["env", "headers", "http_headers"] {
         for (key, value) in entry
             .get(container)
             .and_then(Value::as_object)
@@ -1274,29 +1277,24 @@ fn entry_secrets(entry: &Value) -> Vec<(String, &str)> {
             .flatten()
         {
             if let Some(text) = value.as_str()
-                && secrets::looks_like_secret_in_container(container, key, text)
+                && secrets::looks_like_secret_in_container(
+                    if container == "env" { "env" } else { "headers" },
+                    key,
+                    text,
+                )
             {
                 // 请求头带前缀：同步靠它认出这是远程服务迁移时写的条目。
-                let field = if container == "headers" {
-                    format!("headers.{key}")
-                } else {
+                let field = if container == "env" {
                     key.clone()
+                } else {
+                    format!("headers.{key}")
                 };
                 out.push((field, text));
             }
         }
     }
-    for (key, value) in entry
-        .get("oauth")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-    {
-        if let Some(text) = value.as_str()
-            && secrets::looks_like_secret_in_container("oauth", key, text)
-        {
-            out.push((format!("oauth.{key}"), text));
-        }
+    if let Some(oauth) = entry.get("oauth") {
+        out.extend(secrets::oauth_secrets(oauth));
     }
     out
 }

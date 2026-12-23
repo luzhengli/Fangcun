@@ -22,6 +22,7 @@ use crate::estimator::{estimate_text, skill_listing};
 use crate::model::{ContentHash, ObservedKind, RuleTrigger, Scope, TokenEstimate, ToolId};
 use crate::secrets::{
     SecretValue, args_contain_secret, looks_like_secret, looks_like_secret_in_container,
+    oauth_secrets,
 };
 
 type ConfigCache = RwLock<HashMap<(PathBuf, bool), Option<Arc<serde_json::Value>>>>;
@@ -271,8 +272,9 @@ pub struct McpEntry {
     /// HTTP 请求头所在的表（`headers` 或 `http_headers`）、名字与值。值只在内核里检查明文密钥，
     /// 不出内核。
     pub headers: Vec<(&'static str, String, String)>,
-    /// `oauth.clientSecret` 明文值（仅内核内部检测，用 `SecretValue` 包装防止 Debug 泄漏）。
-    pub oauth_client_secret: Option<SecretValue>,
+    /// `oauth` 里像明文密钥的字段（不只 `clientSecret`）：字段路径与值。仅内核内部检测，值用
+    /// `SecretValue` 包装防止 Debug 泄漏。
+    pub oauth_client_secret: Option<Vec<(String, SecretValue)>>,
     pub url: Option<String>,
     pub enabled: bool,
     /// 被别处的开关停用时，写明是哪份配置，例如 `~/.claude.json`。
@@ -293,7 +295,7 @@ impl McpEntry {
     /// 找出这条 MCP 配置里疑似明文密钥的位置，只返回 `(字段路径, 键名)`，绝不返回明文值（规则 9 / B09）。
     ///
     /// 与 `materializer::secret_migrate`、`global_remove`、`snapshot` 共用
-    /// `crate::secrets::looks_like_secret_in_container` 唯一判定规则，覆盖 `env`、`headers` 与 `oauth.clientSecret`。
+    /// `crate::secrets::looks_like_secret_in_container` 唯一判定规则，覆盖 `env`、`headers` 与 `oauth`。
     pub fn plaintext_secret_fields(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for (name, value) in &self.env {
@@ -306,10 +308,9 @@ impl McpEntry {
                 out.push((format!("{table}.{name}"), name.clone()));
             }
         }
-        if let Some(secret) = &self.oauth_client_secret
-            && looks_like_secret_in_container("oauth.clientSecret", "clientSecret", secret.expose())
-        {
-            out.push(("oauth.clientSecret".to_owned(), "clientSecret".to_owned()));
+        for (path, _) in self.oauth_client_secret.iter().flatten() {
+            let key = path.rsplit('.').next().unwrap_or(path);
+            out.push((path.clone(), key.to_owned()));
         }
         out
     }
@@ -1574,11 +1575,12 @@ fn read_mcp(
                     })
             })
             .collect();
-        let oauth_client_secret = server
-            .pointer("/oauth/clientSecret")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(SecretValue::new);
+        let oauth_client_secret = server.get("oauth").map(|oauth| {
+            oauth_secrets(oauth)
+                .into_iter()
+                .map(|(path, value)| (path, SecretValue::new(value)))
+                .collect()
+        });
         let enabled = if let Some(val) = enabled_key
             .as_ref()
             .and_then(|k| server.get(k))

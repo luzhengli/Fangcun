@@ -14,6 +14,7 @@ use fangcun_core::library::{Library, Origin};
 use fangcun_core::materializer::ChangePlan;
 use fangcun_core::materializer::drift::DriftChoice;
 use fangcun_core::model::{AssetKind, SyncMode};
+use fangcun_core::secrets::SecretStore as _;
 use w1b_common as b;
 use w1c_common as c;
 
@@ -441,4 +442,218 @@ fn a_failed_local_source_does_not_hide_a_later_one_of_the_same_name() {
     let sources = c::read(&f.fangcun().sources_file());
     assert!(sources.contains("code/two/skills"), "{sources}");
     assert!(!sources.contains("code/one/skills"), "{sources}");
+}
+
+// ───────────── 6：移出全局时 TOML 配置里的请求头与 oauth 明文 ─────────────
+
+const AUTH: &str = "Bearer fix2-auth-0123456789abcdef";
+const CLIENT: &str = "fix2-client-secret-0123456789";
+const ACCESS: &str = "fix2-access-token-0123456789";
+const REFRESH: &str = "fix2-refresh-token-0123456789";
+const QUERY: &str = "fix2-query-secret-0123456789";
+
+fn assert_hidden(label: &str, text: &str) {
+    for (i, secret) in [AUTH, CLIENT, ACCESS, REFRESH, QUERY].iter().enumerate() {
+        assert!(!text.contains(secret), "{label} 里出现了第 {i} 个假密钥");
+    }
+}
+
+fn remove_and_restore(name: &str, file: &str, config: &str, stored: &[(&str, &str)]) {
+    let f = c::Fixture::new(name);
+    let path = f.home.join(file);
+    c::write(&path, config);
+    let (kernel, plan) = removal(&f, &["tool"]);
+    assert_hidden("计划", &serde_json::to_string(&plan).unwrap());
+    let applied = kernel.apply(&plan).unwrap();
+    assert!(!c::read(&path).contains("tool"), "应从全局配置移出");
+    for (key, value) in stored {
+        let kept = f.store.get(key).unwrap();
+        assert!(
+            kept.is_some_and(|v| v.expose() == *value),
+            "钥匙串里应有 {key}"
+        );
+    }
+    assert_hidden("活动记录与快照", &f.state_text());
+    let record = kernel
+        .log(&Default::default())
+        .unwrap()
+        .into_iter()
+        .find(|r| r.id == applied.record)
+        .unwrap();
+    let kernel = f.kernel(&[]);
+    let back = kernel.plan_rollback_record(&record.id).unwrap();
+    assert_hidden("回滚计划", &serde_json::to_string(&back).unwrap());
+    kernel.apply(&back).unwrap();
+    assert!(c::read(&path) == config, "回滚应逐字节一致");
+}
+
+#[test]
+fn a_global_codex_server_with_secret_headers_and_oauth_can_be_removed() {
+    remove_and_restore(
+        "f2-6-tables",
+        ".codex/config.toml",
+        &format!(
+            "[mcp_servers.tool]\ncommand = \"npx\"\n\n[mcp_servers.tool.http_headers]\nAuthorization = \"{AUTH}\"\n\n[mcp_servers.tool.oauth]\nclientSecret = \"{CLIENT}\"\nclientId = \"public-id\"\n"
+        ),
+        &[
+            ("tool-authorization", AUTH),
+            ("tool-oauth-client-secret", CLIENT),
+        ],
+    );
+}
+
+#[test]
+fn inline_toml_tables_are_read_too() {
+    remove_and_restore(
+        "f2-6-inline",
+        ".codex/config.toml",
+        &format!(
+            "[mcp_servers.tool]\ncommand = \"npx\"\nheaders = {{ Authorization = \"{AUTH}\" }}\noauth = {{ accessToken = \"{ACCESS}\" }}\n"
+        ),
+        &[
+            ("tool-authorization", AUTH),
+            ("tool-oauth-accesstoken", ACCESS),
+        ],
+    );
+}
+
+#[test]
+fn a_json_config_with_http_headers_can_be_removed() {
+    remove_and_restore(
+        "f2-6-json",
+        ".claude.json",
+        &format!(
+            r#"{{
+  "mcpServers": {{
+    "tool": {{
+      "command": "npx",
+      "http_headers": {{
+        "Authorization": "{AUTH}"
+      }}
+    }}
+  }}
+}}
+"#
+        ),
+        &[("tool-authorization", AUTH)],
+    );
+}
+
+#[test]
+fn two_headers_with_one_name_and_different_values_block() {
+    let f = c::Fixture::new("f2-6-clash");
+    let path = f.home.join(".codex/config.toml");
+    c::write(
+        &path,
+        &format!(
+            "[mcp_servers.tool]\ncommand = \"npx\"\nheaders = {{ Authorization = \"{AUTH}\" }}\nhttp_headers = {{ Authorization = \"Bearer {ACCESS}\" }}\n"
+        ),
+    );
+    let before = c::read(&path);
+    let kernel = f.kernel(&[]);
+    let items = [GlobalItemRef {
+        kind: None,
+        name: "tool".to_owned(),
+    }];
+    let plan = kernel
+        .plan_adopt_and_remove_global(GlobalRemoveScope::AllFullTools, &items)
+        .unwrap();
+    assert!(plan.blocked, "{:?}", plan.notes);
+    assert_hidden("计划", &serde_json::to_string(&plan).unwrap());
+    assert!(kernel.apply(&plan).is_err());
+    assert!(c::read(&path) == before);
+}
+
+// ───────────── 7：oauth 的其他密钥字段，体检、迁移、快照核验同一口径 ─────────────
+
+fn oauth_config() -> String {
+    format!(
+        r#"{{
+  "mcpServers": {{
+    "gh": {{
+      "command": "npx",
+      "env": {{ "GITHUB_TOKEN": "{CLIENT}" }},
+      "oauth": {{
+        "clientId": "public-id",
+        "accessToken": "{ACCESS}",
+        "nested": {{ "refreshToken": "{REFRESH}" }},
+        "tokenEndpoint": "https://auth.example.invalid/token?client_secret={QUERY}"
+      }}
+    }}
+  }}
+}}"#
+    )
+}
+
+const OAUTH_FIELDS: [&str; 3] = [
+    "oauth.accessToken",
+    "oauth.nested.refreshToken",
+    "oauth.tokenEndpoint",
+];
+
+#[test]
+fn every_secret_oauth_field_is_found_listed_as_manual_and_left_in_place() {
+    let f = c::Fixture::new("f2-7-project");
+    let root = f.project("demo", "\"claude-code\"", SyncMode::Link);
+    let file = root.join(".mcp.json");
+    c::write(&file, &oauth_config());
+    let kernel = f.kernel(&[&root]);
+
+    let id = format!("secret:mcp:{}:gh", root.display());
+    let status = kernel.secret_finding_status(&id).unwrap();
+    for field in OAUTH_FIELDS {
+        let item = status.iter().find(|s| s.field == field);
+        assert!(item.is_some_and(|s| s.manual), "{field} 应列为手动处理");
+    }
+    assert!(!status.iter().any(|s| s.field.contains("clientId")));
+    assert_hidden("状态", &serde_json::to_string(&status).unwrap());
+
+    let plan = kernel.plan_secret_migrate(&id, &[]).unwrap();
+    assert!(!plan.blocked, "{:?}", plan.notes);
+    for field in OAUTH_FIELDS {
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| n.text.contains("需要手动处理") && n.text.contains(field)),
+            "{field}：{:?}",
+            plan.notes
+        );
+    }
+    assert_hidden("计划", &serde_json::to_string(&plan).unwrap());
+    kernel.apply(&plan).unwrap();
+    let after: serde_json::Value = serde_json::from_str(&c::read(&file)).unwrap();
+    let oauth = &after["mcpServers"]["gh"]["oauth"];
+    assert!(oauth["accessToken"] == ACCESS, "oauth 不应被改");
+    assert!(oauth["nested"]["refreshToken"] == REFRESH);
+    assert_hidden("活动记录与快照", &f.state_text());
+}
+
+#[test]
+fn the_checkup_reports_a_codex_oauth_token() {
+    let f = c::Fixture::new("f2-7-checkup");
+    let root = f.project("demo", "\"codex\"", SyncMode::Link);
+    c::write(
+        &root.join(".codex/config.toml"),
+        &format!(
+            "[mcp_servers.gh]\ncommand = \"npx\"\noauth = {{ refreshToken = \"{REFRESH}\" }}\n"
+        ),
+    );
+    c::write(
+        &f.home.join(".codex/config.toml"),
+        &format!(
+            "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+            root.display()
+        ),
+    );
+    let kernel = f.kernel(&[&root]);
+    let id = format!("secret:mcp:{}:gh", root.display());
+    let status = kernel.secret_finding_status(&id).unwrap();
+    assert!(
+        status.iter().any(|s| s.field == "oauth.refreshToken"),
+        "{status:?}"
+    );
+    let report = kernel.doctor().unwrap();
+    let shown = serde_json::to_string(&report).unwrap();
+    assert!(shown.contains("oauth.refreshToken"), "体检应报出");
+    assert_hidden("体检报告", &shown);
 }
