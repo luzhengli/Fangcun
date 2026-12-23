@@ -3,14 +3,17 @@ import { useState } from "react";
 import { NoticeRow } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { CardBox } from "@/components/ui/Card";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { InfoPopover } from "@/components/ui/InfoPopover";
+import { QueryState } from "@/components/ui/QueryState";
 import { kernel } from "@/ipc/commands";
 import { invalidateAfterWrite, useManifestView, useTools } from "@/ipc/queries";
 import type { EffectiveContextExt, ToolId } from "@/ipc/types";
-import { agentDisplayName, copyText, fmtK } from "@/lib/format";
+import { agentDisplayName, copyText, errorText, fmtK } from "@/lib/format";
 import { getDraftChangeCount, type ProjectDraft } from "@/state/drafts";
 import { useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
+import { READ_ONLY_REASON } from "./itemModel";
 
 export interface ManifestTabProps {
   projectRoot: string;
@@ -32,6 +35,7 @@ export function ManifestTab({
   const tools = useTools().data ?? [];
   const openModal = useModals((s) => s.openModal);
   const showToast = useToast((s) => s.show);
+  const showError = useToast((s) => s.showError);
   const client = useQueryClient();
   const [editingTargets, setEditingTargets] = useState(false);
   const [selectedTargets, setSelectedTargets] = useState<ToolId[]>(context.targets);
@@ -45,7 +49,7 @@ export function ManifestTab({
       : "拷入项目仓库（技能进 Git，免装方寸可用）";
 
   const fullTools = tools.filter((t) => t.support === "full");
-  const primaryFile = manifestQuery.data?.files[0];
+  const primaryName = manifestQuery.data?.files[0]?.name ?? "fangcun.toml";
 
   const handleSaveTargets = async () => {
     if (readOnly || selectedTargets.length === 0) return;
@@ -64,7 +68,7 @@ export function ManifestTab({
       });
       setEditingTargets(false);
     } catch (err) {
-      showToast(`生成变更预览失败：${err instanceof Error ? err.message : String(err)}`);
+      showError(`计算目标工具的改动失败：${errorText(err)}`);
     } finally {
       setSavingTargets(false);
     }
@@ -101,7 +105,7 @@ export function ManifestTab({
           <Button
             size="sm"
             onClick={async () => {
-              const path = `${context.projectPath}/${primaryFile?.name ?? "fangcun.toml"}`;
+              const path = `${context.projectPath}/${primaryName}`;
               await copyText(path);
               showToast(`✓ 已复制清单路径：${path}`);
             }}
@@ -129,6 +133,7 @@ export function ManifestTab({
             <Button
               size="sm"
               disabled={readOnly}
+              title={readOnly ? READ_ONLY_REASON : undefined}
               onClick={() =>
                 openModal({
                   kind: "mode-switch",
@@ -154,6 +159,7 @@ export function ManifestTab({
                 <Button
                   size="sm"
                   disabled={readOnly}
+                  title={readOnly ? READ_ONLY_REASON : undefined}
                   onClick={() => {
                     setSelectedTargets(context.targets);
                     setEditingTargets(true);
@@ -211,6 +217,7 @@ export function ManifestTab({
             <Button
               size="sm"
               disabled={readOnly}
+              title={readOnly ? READ_ONLY_REASON : undefined}
               onClick={() =>
                 openModal({
                   kind: "budget",
@@ -230,6 +237,7 @@ export function ManifestTab({
               size="sm"
               variant="danger"
               disabled={readOnly}
+              title={readOnly ? READ_ONLY_REASON : undefined}
               onClick={() =>
                 openModal({
                   kind: "unregister",
@@ -250,33 +258,37 @@ export function ManifestTab({
           <span>fangcun.toml（只读预览）</span>
           <span className="text-[11px] font-medium">纯文本声明，提交进 Git</span>
         </div>
-        {manifestQuery.isLoading ? (
-          <CardBox className="text-[12px] text-tx-3">正在读取项目清单…</CardBox>
-        ) : primaryFile?.exists && primaryFile.lines.length > 0 ? (
-          <pre className="m-0 overflow-x-auto rounded-md border border-line bg-code px-3.5 py-3 font-mono text-[12px] leading-[1.6] text-tx-1">
-            {primaryFile.lines.join("\n")}
-          </pre>
-        ) : (
-          <CardBox className="text-[12px] text-tx-3">
-            当前项目尚未生成 fangcun.toml。
-            <Button
-              size="sm"
-              disabled={readOnly}
-              onClick={() => {
-                void invalidateAfterWrite(client, { project: projectRoot, kind: "register" });
-                openModal({
-                  kind: "onboard",
-                  projectRoot,
-                  projectName: context.projectName,
-                  projectPath: context.projectPath,
-                });
+        <QueryState
+          query={manifestQuery}
+          loadingText="正在读取项目清单…"
+          errorTitle="读取项目清单失败"
+          isEmpty={(view) => !view?.files[0]?.exists || view.files[0].lines.length === 0}
+          empty={
+            <EmptyState
+              title="当前项目尚未生成 fangcun.toml"
+              action={{
+                label: "立即接入生成清单",
+                disabled: readOnly,
+                title: readOnly ? READ_ONLY_REASON : undefined,
+                onClick: () => {
+                  void invalidateAfterWrite(client, { project: projectRoot, kind: "register" });
+                  openModal({
+                    kind: "onboard",
+                    projectRoot,
+                    projectName: context.projectName,
+                    projectPath: context.projectPath,
+                  });
+                },
               }}
-              className="self-start"
-            >
-              立即接入生成清单
-            </Button>
-          </CardBox>
-        )}
+            />
+          }
+        >
+          {(view) => (
+            <pre className="m-0 overflow-x-auto rounded-md border border-line bg-code px-3.5 py-3 font-mono text-[12px] leading-[1.6] text-tx-1">
+              {view?.files[0]?.lines.join("\n")}
+            </pre>
+          )}
+        </QueryState>
       </div>
     </div>
   );
