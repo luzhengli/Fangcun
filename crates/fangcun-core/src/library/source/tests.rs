@@ -326,6 +326,7 @@ fn promote_never_writes_through_a_link_and_ignores_untracked_files_behind_one() 
         from: from.clone(),
         message: "m".to_owned(),
         fingerprint: hash_dir(&from),
+        files: Vec::new(),
     };
 
     let through = Sources::promote_changes(&pending("foo")).unwrap();
@@ -340,5 +341,31 @@ fn promote_never_writes_through_a_link_and_ignores_untracked_files_behind_one() 
     fs::remove_file(from.join("scripts/run.sh")).unwrap();
     let deleted = Sources::promote_changes(&pending("lib/foo")).unwrap();
     assert_eq!(deleted.refused, ["scripts/run.sh"]);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn what_a_probe_resolved_counts_only_after_it_is_accepted() {
+    let base = std::env::temp_dir().join(format!("fangcun-source-probe-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    write(&base.join("repo/a/SKILL.md"), &skill_md("a", "x"));
+    let home = FangcunHome::at(base.join("fangcun"));
+    let library = Library::open(&home).unwrap();
+    let sources = Sources::open(&home).deferring_ingests();
+    sources.remember_local("repo", &base.join("repo")).unwrap();
+    let source = SourceRef("local:repo".to_owned());
+    let probe = sources.probe();
+    probe
+        .resolve_skill(&library, "a", &source, None, None)
+        .unwrap();
+    assert!(sources.take_bound().unwrap().is_none());
+
+    sources.remember_local("repo", &base.join("repo")).unwrap();
+    let probe = sources.probe();
+    probe
+        .resolve_skill(&library, "a", &source, None, None)
+        .unwrap();
+    sources.accept(&library, &probe).unwrap();
+    assert_eq!(sources.take_bound().unwrap().unwrap().0, ["repo"]);
     let _ = fs::remove_dir_all(&base);
 }

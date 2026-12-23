@@ -208,15 +208,17 @@ fn env_value(file: &Path, path: &[String], var: &str) -> Option<String> {
         {
             return Some(v.to_owned());
         }
-        if let Some(v) = node
-            .get("headers")
-            .and_then(|h| h.get(var))
-            .and_then(toml::Value::as_str)
+        if let Some(v) = ["headers", "http_headers"]
+            .iter()
+            .find_map(|table| node.get(table)?.get(var)?.as_str())
         {
             return Some(v.to_owned());
         }
-        let field = oauth_key(var)?;
-        return Some(node.get("oauth")?.get(field)?.as_str()?.to_owned());
+        let field = node.get("oauth")?;
+        let field = oauth_key(var)?
+            .split('.')
+            .try_fold(field, |at, key| at.get(key))?;
+        return Some(field.as_str()?.to_owned());
     }
     let root: serde_json::Value = super::jsonc::parse_value(&text).ok()?;
     let mut node = &root;
@@ -230,15 +232,17 @@ fn env_value(file: &Path, path: &[String], var: &str) -> Option<String> {
     {
         return Some(v.to_owned());
     }
-    if let Some(v) = node
-        .get("headers")
-        .and_then(|h| h.get(var))
-        .and_then(serde_json::Value::as_str)
+    if let Some(v) = ["headers", "http_headers"]
+        .iter()
+        .find_map(|table| node.get(table)?.get(var)?.as_str())
     {
         return Some(v.to_owned());
     }
-    let field = oauth_key(var)?;
-    Some(node.get("oauth")?.get(field)?.as_str()?.to_owned())
+    let field = node.get("oauth")?;
+    let field = oauth_key(var)?
+        .split('.')
+        .try_fold(field, |at, key| at.get(key))?;
+    Some(field.as_str()?.to_owned())
 }
 
 /// 台账里的字段名指的是 `oauth` 里的哪个键。旧台账也有单写 `clientSecret` 的。

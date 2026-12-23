@@ -221,6 +221,52 @@ fn looks_like_oauth_secret(name: &str, value: &str) -> bool {
     looks_like_secret(name, value)
 }
 
+/// 一个服务的 `oauth` 表里像明文密钥的字符串（含嵌套表和数组里的）：（`oauth.` 开头的字段路径，值）。
+/// 体检、迁移、移出全局和快照落盘前的核对同一口径。
+pub(crate) fn oauth_secrets(oauth: &serde_json::Value) -> Vec<(String, &str)> {
+    fn walk<'v>(value: &'v serde_json::Value, path: &str, out: &mut Vec<(String, &'v str)>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, child) in map {
+                    let next = format!("{path}.{key}");
+                    match child.as_str() {
+                        Some(text) if looks_like_secret_in_container("oauth", key, text) => {
+                            out.push((next, text));
+                        }
+                        Some(_) => {}
+                        None => walk(child, &next, out),
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    walk(item, &format!("{path}[{i}]"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(oauth, "oauth", &mut out);
+    out
+}
+
+/// `oauth` 里一个字段在钥匙串引用名里的写法。
+pub(crate) fn oauth_slug(path: &str) -> String {
+    if path == "oauth.clientSecret" {
+        "oauth-client-secret".to_owned()
+    } else {
+        path.replace('.', "-")
+    }
+}
+
+/// TOML 配置按 JSON 的样子读，两种格式的字段用同一套代码认。读不懂时为空。
+pub(crate) fn toml_as_json(text: &str) -> Option<serde_json::Value> {
+    toml::from_str::<toml::Value>(text)
+        .ok()
+        .and_then(|v| serde_json::to_value(v).ok())
+}
+
 /// 网址的查询串里有没有带着凭据的参数。
 fn url_query_has_secret(url: &str) -> bool {
     let Some((_, query)) = url.split_once('?') else {
@@ -354,7 +400,7 @@ fn redact_json_value(
             for (k, v) in map.iter_mut() {
                 let next_container = match k.as_str() {
                     "env" => Some("env"),
-                    "headers" => Some("headers"),
+                    "headers" | "http_headers" => Some("headers"),
                     "oauth" => Some("oauth"),
                     _ => container,
                 };
@@ -597,7 +643,7 @@ fn collect_uncovered_json_secrets(
                 };
                 let next_container = match k.as_str() {
                     "env" => Some("env"),
-                    "headers" => Some("headers"),
+                    "headers" | "http_headers" => Some("headers"),
                     "oauth" => Some("oauth"),
                     _ => container,
                 };

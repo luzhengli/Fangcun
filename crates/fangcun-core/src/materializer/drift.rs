@@ -22,6 +22,7 @@ use ts_rs::TS;
 use super::ledger::{Ledger, PathKind};
 use super::{After, Change, ChangeOp, PlanBuilder, State};
 use crate::journal::FileOp;
+use crate::library::IngestFile;
 use crate::library::content::{DirHashCache, HashedFile, hash_dir, hashed_files};
 use crate::model::ContentHash;
 use crate::{Error, Result};
@@ -138,40 +139,58 @@ pub fn replace_dir(
     from: &Path,
     detail: String,
 ) -> Result<usize> {
-    let files = hashed_files(from);
+    let files: Vec<IngestFile> = hashed_files(from)
+        .into_iter()
+        .map(|f| IngestFile {
+            mode: super::snapshot::file_mode(&f.source),
+            rel: f.rel,
+            bytes: f.bytes,
+        })
+        .collect();
     let wanted: BTreeSet<PathBuf> = files.iter().map(|f| dest.join(&f.rel)).collect();
     let current = State::read(dest)?;
     let mut changed = 0;
     // 原来是软链或文件时换成目录，说明挂在目录这一行上。
     let mut detail = Some(detail);
     if current == State::Dir {
-        remove_extra(builder, dest, &wanted, &mut changed)?;
+        remove_extra(builder, dest, &wanted, KEPT, &mut changed)?;
     } else {
         builder.dir(dest, detail.take().unwrap_or_default())?;
     }
-    for file in &files {
+    changed += write_tree(builder, dest, &files, current == State::Dir, detail)?;
+    Ok(changed)
+}
+
+/// 把 `files` 写进 `dest`：内容和可执行位都对得上的不动。返回写了几个文件。
+/// `was_dir`：`dest` 本来就是目录；`detail` 挂在第一个改写的文件上。
+pub(super) fn write_tree(
+    builder: &mut PlanBuilder,
+    dest: &Path,
+    files: &[IngestFile],
+    was_dir: bool,
+    mut detail: Option<String>,
+) -> Result<usize> {
+    let mut written = 0;
+    for file in files {
         let target = dest.join(&file.rel);
-        // 上级这次从软链换成目录时，现在读到的是软链那头的东西，一样也得写。
-        let same = current == State::Dir
+        // 上级这次从软链换成目录时现在读到的是软链那头的东西，只改大小写时读到的是要删掉的
+        // 旧名：内容一样也得写。
+        let same = was_dir
             && !builder.under_replaced(&target)
+            && !builder.vacated(&target)
             && State::read(&target).ok()
                 == Some(State::File(crate::library::content::hash_bytes(
                     &file.bytes,
                 )))
-            && executable(&target) == executable(&file.source);
+            && (super::snapshot::file_mode(&target) & 0o111 != 0) == (file.mode & 0o111 != 0);
         if same {
             continue;
         }
-        let mode = super::snapshot::file_mode(&file.source);
         let line = detail.take().unwrap_or_default();
-        builder.write_file_mode(&target, file.bytes.clone(), mode, line)?;
-        changed += 1;
+        builder.write_file_mode(&target, file.bytes.clone(), file.mode, line)?;
+        written += 1;
     }
-    Ok(changed)
-}
-
-fn executable(path: &Path) -> bool {
-    super::snapshot::file_mode(path) & 0o111 != 0
+    Ok(written)
 }
 
 /// 写回源仓库时改它的工作目录：只动 `files`（和提交同一份清单）里列的，别的文件、软链一概不碰。
@@ -242,7 +261,16 @@ pub(crate) fn write_listed(
             builder.remove(dir, String::new())?;
         }
     }
-    for path in &turned {
+    // 只改大小写时上级目录现在读到的还是旧名，同样要重建；浅的在前。
+    let mut ups: BTreeSet<PathBuf> = turned;
+    ups.extend(writes.iter().flat_map(|(rel, _)| {
+        rel.ancestors()
+            .skip(1)
+            .filter(|up| *up != Path::new(""))
+            .map(|up| dest.join(up))
+            .filter(|path| builder.vacated(path))
+    }));
+    for path in &ups {
         builder.dir(path, String::new())?;
     }
     // 只改大小写的改名：大小写不敏感的盘上两个名字是同一个文件，删了旧名就得重写新名。
@@ -277,7 +305,7 @@ pub(crate) fn write_listed(
                     continue;
                 }
             }
-            State::Dir if !gone.contains(&target) => {
+            State::Dir if !gone.contains(&target) && !builder.vacated(&target) => {
                 return Err(Error::Blocked(format!(
                     "写回源仓库：{} 是一个目录，里面有方寸不会改动的文件，无法替换为同名文件。源仓库和项目都没有改动",
                     target.display()
@@ -291,15 +319,18 @@ pub(crate) fn write_listed(
     Ok(())
 }
 
-/// 删掉 `dir` 里不在 `keep` 里的东西。返回删完之后这个目录是不是空的。
-fn remove_extra(
+/// 不参与内容哈希的东西不算漂移，处理漂移时留着。
+const KEPT: &[&str] = &[".git", "__pycache__", "__pypackages__", "metadata.json"];
+
+/// 删掉 `dir` 里不在 `keep` 里的东西（不跟随软链），子目录先删里面的；名字在 `spared`
+/// 里的不动。返回删完之后这个目录是不是空的，删掉的文件数记进 `changed`。
+pub(super) fn remove_extra(
     builder: &mut PlanBuilder,
     dir: &Path,
     keep: &BTreeSet<PathBuf>,
+    spared: &[&str],
     changed: &mut usize,
 ) -> Result<bool> {
-    // 不参与内容哈希的东西（`.git`、`__pycache__`、`metadata.json`）不算漂移，留着。
-    const KEPT: &[&str] = &[".git", "__pycache__", "__pypackages__", "metadata.json"];
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|e| e.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
@@ -308,7 +339,7 @@ fn remove_extra(
     for entry in entries {
         if entry
             .file_name()
-            .is_some_and(|n| KEPT.contains(&n.to_string_lossy().as_ref()))
+            .is_some_and(|n| spared.contains(&n.to_string_lossy().as_ref()))
         {
             empty = false;
             continue;
@@ -317,7 +348,7 @@ fn remove_extra(
         let wanted_below = keep.iter().any(|k| k != &entry && k.starts_with(&entry));
         match State::read(&entry)? {
             State::Dir => {
-                let emptied = remove_extra(builder, &entry, keep, changed)?;
+                let emptied = remove_extra(builder, &entry, keep, spared, changed)?;
                 if emptied && !wanted_below {
                     builder.remove(&entry, String::new())?;
                 }
