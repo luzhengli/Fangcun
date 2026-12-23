@@ -183,7 +183,7 @@ src/
 | `pnpm format` | 自动格式化 |
 | `pnpm build` | 打包桌面应用 |
 
-环境：Rust stable（1.85 以上，用到 2024 edition）、Node 24、pnpm 11。截图和原型检查要 Playwright 的浏览器：`pnpm exec playwright install chromium --only-shell`。
+环境：Rust stable（1.89 以上，用到 2024 edition 和标准库的文件锁）、Node 24、pnpm 11。截图和原型检查要 Playwright 的浏览器：`pnpm exec playwright install chromium --only-shell`。
 
 CI 在 `.github/workflows/ci.yml`：跑 `pnpm check`，检查类型绑定与内核一致，检查原型能渲染；示例数据落后于原型时留警告，不失败。
 
@@ -199,6 +199,10 @@ CI 在 `.github/workflows/ci.yml`：跑 `pnpm check`，检查类型绑定与内�
 - **登记与反推**（`Kernel::plan_init`、`resolver::infer`）：一份计划写清单、锁、登记表三个文件；已有清单的只登记、缺锁补锁。反推出的 skill 先解析好，作为「上一份锁」交给 `resolve_lock`，约束没变就原样沿用，所以登记后 `fangcun lock` 是「已是最新」。查不出来源、做不到的写进 `ChangePlan.notes`，不报错。`skills-lock.json` 的位置从适配器查（项目层 skill 目录的 `lock`）。扫描时把登记表里的项目也扫进来；可写时带 `fangcun.toml` 的项目直接登记（`registry::register_found`）。
 - **`skills-lock.json` 互通**（`manifest::interop`）：v1 哈希是旧算法（`content::legacy_hash_dir`，路径按 `localeCompare` 排），读的时候对已安装的目录校验，对得上才换算成 v2，和 CLI 一样。导出照 CLI 写项目锁的字段顺序。边界样例在 `library::hash_samples`，`content.rs` 的测试和 CI 的比对（W-13）共用，改了两边一起变。
 - **同步**（`materializer::sync`）：先查锁与清单一致（`resolver::lock_mismatches`），再按台账（`materializer::ledger`，`~/.fangcun/state/projects/<键>.toml`）判断哪些是自己的。整棵目录的增删用 `PlanBuilder::set_quiet` 只列一行。目录由软链换成实体目录时，下面的路径是「推出来的」（`Action::implied`）：不核对、不进快照，回滚和失败还原时由上级目录的快照整棵还原。MCP 只比较 command、args、env 三个字段，别的字段保留。
+- **跨进程写锁**（`process_lock`）：命令行和桌面应用是两个进程，凡是读改写用户文件或方寸自己的共享表（`projects.toml`、`sources.toml`、`upstream.toml`）都先拿 `~/.fangcun/lock`，等 10 秒拿不到返回 `Error::Busy`。同一线程可重入。联网的部分放在锁外面。
+- **内容指纹**（`PlanBody.basis`）：改写已有文件前先调 `PlanBuilder::planned_bytes`，返回 `None` 才读磁盘，它会记下此刻的指纹；只当依据、不改写的文件用 `depends_on`。应用前指纹对不上返回 `StalePlan`。先读后调等于没记。要建的目录在应用前已经有人建好不算过期。
+- **预览不写盘**：出计划用 `Kernel::sources_preview`，新内容和新认出的本机来源都先放内存，由计划写进资产库和 `sources.toml`。锁默认沿用旧版本，只有 `plan_lock` 打开 `Sources::refreshing_local` 时才把本地来源的新内容带进锁。
+- **软链换成目录时的范围判断**：里面的路径用 `WriteScope::check_below` 按软链自身的位置判断，不跟进它现在指向的地方；应用和回滚用同一套。
 - **回滚**（`materializer::rollback`）：快照的每个路径记着写入前（`state`）和写入后（`after`）。回滚把每个范围的快照倒着还原；现状和 `after` 不同就挡住计划。记录只追加，`Journal::read` 从新到旧扫一遍，被未撤销的回滚记录 `reverts` 指着的算「已回滚」。时间只精确到秒，同一秒的按写入先后排。
 - **收编**（`materializer::adopt`）：同名副本按 `real_dir` 去重，只换 `link_target` 为空、在写入范围里的；台账 `state/adopted.toml`。
 - **命令行应用计划**：`commands.rs` 的 `confirm_and_apply` 先打印计划再问，`--yes` 不问，不在终端里又没加 `--yes` 只打印。新的写入命令都走它。
@@ -216,7 +220,7 @@ CI 在 `.github/workflows/ci.yml`：跑 `pnpm check`，检查类型绑定与内�
 - **看真实数据**：`cargo run -p fangcun-core --example ipc_snapshot -- target/ipc-snapshot.json`，再 `pnpm screens --snapshot target/ipc-snapshot.json`，图在 `apps/desktop/screens/real-*.png`。
 - **使用数据**：Claude Code 认 `Skill` 工具调用、用户输入的 `/命令`、`mcp__服务__工具`；Codex 认命令里读了 `…/skills/<名称>/SKILL.md`（插件缓存里的不算）和 `mcp__` 调用。Codex 的 MCP 调用本机没有样本。
 - **计划只留最近 64 份**：界面每次预览都在内核里出一份计划（`Kernel::issue`），旧的被挤掉后应用会报「计划不存在」，重新预览即可。「同步 · N」的查询不自动重取，写入后才失效。
-- **历史页签的「当前磁盘状态」**是最新一条已应用、不是回滚的写入（`journal::history_of`）；「回滚到此」调 `plan_rollback(项目, 快照)`，即撤销比它新的写入。
+- **历史页签的「当前磁盘状态」**是最新一条已应用、不是回滚的写入（`journal::history_of`）；「回滚到此」撤销比它新的写入。`fangcun rollback N` 撤销的是第 N 条本身（提示里写的那个快照号），全局层用 `plan_rollback_global`。
 - **体检的一键动作**按发现编号分派（`Kernel::plan_finding`），能用的由 `scanner::finding_ready` 决定，界面只看 `Finding.ready`。
 - **设置**存在 `~/.fangcun/settings.toml`，`Settings::save` 不经变更计划（方寸自己的文件），只读模式下也能存。
 - **快照按范围各自编号**，跨项目操作每个项目各留一个快照（M1）。
@@ -228,6 +232,8 @@ CI 在 `.github/workflows/ci.yml`：跑 `pnpm check`，检查类型绑定与内�
 - **漂移**（M1-15）：`materializer::drift::detect` 按台账判断（入库比实体目录，链接比正本目录名）。`Kernel::plan_drift` 的三种处理都走 `sync_into`（分叉传 `forked`，同步留着那一份、不再记账）。整目录改写用 `drift::replace_dir`，只列一行。回流用 `Sources::prepare_promote` / `finish_promote`，计划体里的 `promotions` 在写完文件后执行。待处理记录带 `subject`，`Kernel::log` 读的时候按现状结算（`settle_pending`），侧栏待处理数也走它。
 - **更新**（M1-16）：`Kernel::check_upstream` 写 `~/.fangcun/state/upstream.toml`，新版本各记一条待处理；`still_behind` 用锁里的哈希判断还要不要升。升级走 `apply_upgrades`（改 pin 和锁）再 `sync_into`；界面暂存的是 `ManifestEdit::Upgrade`，`plan_sync_with` 里处理，勾选的其他项目用 `upgrade_into`。差异在 `library::diff`，脚本按路径、可执行位、`#!`、扩展名判断。
 - **资产库里的 MCP**（M1-20，`library::mcp`）：正本是 `McpSpec`（command、args、env）的 TOML 字节，字段顺序固定、`env` 排序，所以哈希就是版本。`Library::ingest_mcp` 不收带明文的（`secrets::looks_like_secret`）；调用方先 `McpSpec::from_config` 把明文换成 `secret:<服务>-<变量>` 引用（和登记反推同一个名字），明文用 `PlanBuilder::store_secret` 在应用时进钥匙串。`fangcun adopt <名字>` 没有同名 skill 时走 `adopt::plan_mcp`，工具配置不动。
+- **迁移明文密钥**（`materializer::secret_migrate`）：只改适配器声明能引用环境变量的字段（`reference-containers`、`env-forward`），其余字段一个字不动，列为「需要手动处理」。Antigravity 没有引用写法，整份文件不动。Claude Code 的服务改成引用后，原来的整条写进 `~/.claude.json` 个人层，连接不断。快照不能带明文，所以同一个文件里这次不动的明文也备份进钥匙串，计划里写明处数。
+- **收录跟随同步方式**：拷入仓库的项目只把内容存进资产库，实体文件原样不动，收录台账记 `kept`；本机软链的项目换成软链。`plan_release` 把受管软链换回实体文件，每个范围一份计划。
 - **从全局移除**（M1-34，`materializer::global_remove`）：先查「已收编」（skill 的内容哈希在库里；MCP 换成引用后的那一版在库里），否则 `Error::NotAdopted`（`not-adopted`）。skill 按磁盘现在的样子（`State::read`）判断软链还是实体目录，不信扫描缓存：收编后没重扫时扫描里还是实体目录，照它逐个删会删到资产库里。MCP 用 `sync::ConfigDoc` 按键删，一个文件只写一次；配置里用户写的明文用 `PlanBuilder::redact` 在快照里换占位，回滚从钥匙串取回。受影响的项目取 `global::overview` 的 `usage`。全局页的 `GlobalRow.inLibrary` 由 `Kernel::mark_in_library` 补上，`global` 模块本身不碰资产库。
 - **加入清单**（M1-22，`Kernel::plan_add`）：`manifest::add_skill`/`add_mcp` 用 `toml_edit` 加一项，别的不动；再 `resolve_lock`（新项联网解析、存库）和 `sync_into`，一份计划，最后把标题改回「把 X 加进 Y」（`sync_into` 会改标题）。已在清单里的出一份没有变更的计划。
 - **体检的处理进度**（M1-28）：`plan_finding` 的计划用 `PlanBuilder::finding` 记下发现编号，进 `Record.finding`。`doctor`/`rescan` 之后 `scanner::mark_handled` 按「这次扫描之后、状态仍是已应用」的记录标 `resolved` 和 `Finding.record`，`CheckupReport.progress` 是已处理 / 总数（尚未扫描的不算）。不另存状态，回滚自然回到待处理。

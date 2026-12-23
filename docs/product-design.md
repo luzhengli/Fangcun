@@ -282,7 +282,7 @@ fangcun export skills-lock    # 把锁导出成 skills-lock.json，与 skills �
 fangcun sync                  # 按清单与锁同步写入工具配置
 fangcun sync --frozen         # CI 用：锁与清单不一致就失败
 fangcun update [资产]          # 检查并升级。--dry-run 只看差异，--projects 指定项目
-fangcun rollback <快照>        # 回滚到某个快照
+fangcun rollback <快照>        # 撤销快照 #N 对应的那次写入。--global 撤销全局层的
 fangcun log                   # 查看活动记录
 fangcun why <资产>             # 解释它为何生效、来自哪一层。--global 看全局层
 fangcun secret set <名称>      # 存入或替换钥匙串里的密钥，终端里输入不回显。rm 删除，ls 列出谁在用

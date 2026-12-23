@@ -79,6 +79,7 @@ url-aliases = ["url"]          # 可选，url 兼容别名（如 Antigravity 主
 enabled = "enabled"            # 可选，正向开关，值为 false 时不加载
 disabled = "disabled"          # 可选，反向开关，值为 true 时不加载（Antigravity）
 env-reference = { prefix = "${", suffix = "}" }   # 可选：提交的配置里 env 怎么引用环境变量（密钥，M1-17）
+reference-containers = ["env", "headers"]   # 可选：哪些字段里能写上面的引用。没列出的当作不支持，迁移密钥时不改
 env-forward = "env_vars"       # 可选：没有 env-reference 时，按名字转发环境变量的列表字段
 lazy-by-default = false        # 可选：工具是否默认懒加载 MCP 工具 schema（Antigravity 为 true）
 secret-containers = ["env", "headers", "oauth.clientSecret"] # 可选：明文密钥巡检容器
