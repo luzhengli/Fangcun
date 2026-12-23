@@ -1,0 +1,150 @@
+//! `fangcun status`：清单或锁写坏、有待同步、没查过更新、设置文件坏了（C-10、K-14）。
+
+mod common;
+
+use std::fs;
+
+use common::{Env, write};
+
+#[test]
+fn broken_manifest_or_lock_fails_with_the_path() {
+    let env = Env::new("broken");
+    env.adopted_project("link");
+    let manifest = env.read("fangcun.toml");
+    let lock = env.read("fangcun.lock");
+
+    write(
+        &env.proj.join("fangcun.toml"),
+        &format!("{manifest}x = = y\n"),
+    );
+    let path = env.proj.join("fangcun.toml").display().to_string();
+    env.run(&["status"]).fail().has(&path).lacks("没有本地改动");
+    let out = env.run(&["--json", "status"]).fail();
+    assert_eq!(out.json()["error"]["code"], "parse");
+    write(&env.proj.join("fangcun.toml"), &manifest);
+
+    write(
+        &env.proj.join("fangcun.lock"),
+        &format!("{lock}<<<<<<< HEAD\n"),
+    );
+    let path = env.proj.join("fangcun.lock").display().to_string();
+    env.run(&["status"]).fail().has(&path).lacks("没有本地改动");
+}
+
+#[test]
+fn synced_project_says_nothing_pending_and_never_checked() {
+    let env = Env::new("synced");
+    env.adopted_project("link");
+    env.run(&["status"])
+        .ok()
+        .has("没有本地改动，没有待同步的变更。")
+        .has("还没有检查过更新")
+        .lacks("上次上游检查的结果");
+    let json = env.run(&["--json", "status"]).ok().json();
+    assert_eq!(json["pendingSync"], serde_json::json!([]));
+    assert!(json["lastUpstreamCheck"].is_null());
+    assert_eq!(json["hasManifest"], true);
+
+    env.run(&["update", "--dry-run"]).ok();
+    env.run(&["status"])
+        .ok()
+        .has("上次检查更新")
+        .has("没有可更新的项")
+        .lacks("还没有检查过更新");
+}
+
+#[test]
+fn pending_changes_are_listed() {
+    let env = Env::new("pending");
+    env.run(&["--yes", "init", "--from-existing"]).ok();
+    env.run(&["status"])
+        .ok()
+        .has("待同步")
+        .has(".agents/skills/harness")
+        .has("fangcun sync")
+        .lacks("没有待同步的变更");
+    env.run(&["--yes", "sync"]).ok();
+    fs::remove_file(env.proj.join(".claude/skills/harness")).unwrap();
+    env.run(&["status"])
+        .ok()
+        .has("待同步")
+        .has(".claude/skills/harness");
+    let json = env.run(&["--json", "status"]).ok().json();
+    assert!(!json["pendingSync"].as_array().unwrap().is_empty());
+
+    let manifest = env.read("fangcun.toml");
+    write(
+        &env.proj.join("fangcun.toml"),
+        &format!("{manifest}\n[mcp.extra]\ncommand = \"echo\"\n"),
+    );
+    env.run(&["status"])
+        .ok()
+        .has("清单和锁不一致")
+        .has("extra")
+        .has("fangcun lock")
+        .lacks("没有待同步的变更");
+}
+
+#[test]
+fn missing_local_source_is_not_reported_as_clean() {
+    let env = Env::new("nosource");
+    env.adopted_project("link");
+    env.commit(&env.proj, "tracked");
+    let other = env.base.join("other");
+    fs::create_dir_all(&other).unwrap();
+    env.git(&other, &["clone", "-q", env.proj.to_str().unwrap(), "proj"]);
+    let second = Env {
+        base: env.base.join("second"),
+        home: env.base.join("second/home"),
+        proj: other.join("proj"),
+    };
+    fs::create_dir_all(&second.home).unwrap();
+    second
+        .run(&["status"])
+        .ok()
+        .has("my-skills")
+        .lacks("没有待同步的变更")
+        .has("桌面应用");
+
+    // 同一台新机器上 `sync --frozen`：有项还原不了，退出码非 0（C-16）。
+    second
+        .run(&["--yes", "sync", "--frozen"])
+        .fail()
+        .has("harness")
+        .has("桌面应用");
+    let out = second.run(&["--yes", "--json", "sync", "--frozen"]).fail();
+    assert_eq!(out.json()["error"]["code"], "frozen");
+}
+
+#[test]
+fn upstream_errors_are_shown() {
+    let env = Env::new("upstream-err");
+    env.adopted_project("link");
+    fs::rename(env.home.join("my-skills"), env.home.join("gone")).unwrap();
+    env.run(&["update", "--dry-run"]).has("没查到");
+    env.run(&["status"]).ok().has("没查到").has("harness");
+}
+
+#[test]
+fn broken_settings_fail_with_the_path() {
+    let env = Env::new("settings");
+    env.adopted_project("link");
+    let settings = env.home.join(".fangcun/settings.toml");
+    write(&settings, "read-only = false\nnot toml =\n");
+    let path = settings.display().to_string();
+    for args in [vec!["status"], vec!["log"], vec!["--yes", "sync"]] {
+        env.run(&args)
+            .fail()
+            .has(&path)
+            .has("第 2 行")
+            .lacks("只读模式");
+    }
+    let out = env.run(&["--json", "log"]).fail();
+    assert_eq!(out.json()["error"]["code"], "parse");
+    assert!(
+        out.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&path)
+    );
+}
