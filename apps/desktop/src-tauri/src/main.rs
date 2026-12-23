@@ -7,8 +7,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod startup;
 mod state;
 mod tray;
+mod window;
 
 use fangcun_core::Kernel;
 use tauri::{Emitter, Manager};
@@ -16,18 +18,20 @@ use tauri::{Emitter, Manager};
 use crate::state::AppState;
 
 fn main() {
-    tauri::Builder::default()
-        // 只给外壳用（`commands::pick_directory`），capabilities 里不开它的权限，界面调不到。
+    let built = tauri::Builder::default()
+        // 只给外壳用（`commands::pick_directory`、启动失败的错误窗口），capabilities 里不开它的权限，
+        // 界面调不到。
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // 默认可写；设置里开了只读模式时只读（7.5）。
-            let kernel = Kernel::open_configured(false)?;
-            app.manage(AppState::new(kernel));
-            tray::init(app)?;
-            AppState::warmup_scan(app.handle());
-            AppState::watch(app.handle());
-            AppState::check_upstream_in_background(app.handle());
-            add_settings_menu(app)?;
+            // 菜单先挂上：启动失败时也要能 ⌘Q。菜单和菜单栏图标挂不上不影响主窗口。
+            if let Err(error) = add_app_menu(app) {
+                eprintln!("应用菜单没有挂上：{error}");
+            }
+            // 默认可写；设置里开了只读模式、或设置文件读不出来时只读（7.5）。
+            match Kernel::open_configured(false) {
+                Ok(kernel) => start(app, kernel),
+                Err(error) => startup::show_failure(app.handle(), &error),
+            }
             Ok(())
         })
         // 原生菜单快捷键转发给界面（6.1、全局导航与面板切换）。
@@ -41,15 +45,26 @@ fn main() {
             SIDEBAR_MENU => {
                 let _ = app.emit("toggle-sidebar", ());
             }
-            INSPECTOR_MENU => {
-                let _ = app.emit("toggle-inspector", ());
-            }
             _ => {}
         })
-        // 窗口重新聚焦时轻量校准外部编辑器对 fangcun.toml/fangcun.lock 或受管文件的改动（§6.1 #7）。
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Focused(true) = event {
-                AppState::recheck_on_focus(window.app_handle());
+            // 启动失败时内核没有打开，下面两件事都不做，关窗按系统默认。
+            if window.app_handle().try_state::<AppState>().is_none() {
+                return;
+            }
+            match event {
+                // 窗口重新聚焦时轻量校准外部编辑器对 fangcun.toml/fangcun.lock 或受管文件的改动（§6.1 #7）。
+                tauri::WindowEvent::Focused(true) => {
+                    AppState::recheck_on_focus(window.app_handle());
+                }
+                // 红色按钮、⌘W 只隐藏（6.1）。
+                tauri::WindowEvent::CloseRequested { api, .. }
+                    if window.label() == window::MAIN_WINDOW =>
+                {
+                    api.prevent_close();
+                    window::hide_instead_of_close(window);
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -94,15 +109,41 @@ fn main() {
             commands::recheck_project,
             commands::search_assets,
             commands::plan_add,
+            commands::unregistered_targets,
+            commands::last_upstream_check,
+            commands::upstream_errors,
+            commands::settings_issue,
         ])
-        .run(tauri::generate_context!())
-        .expect("启动方寸失败");
+        .build(tauri::generate_context!());
+    match built {
+        Ok(app) => app.run(|_app, _event| {
+            // 点 Dock 图标恢复隐藏的窗口。
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                window::show_main_window(_app);
+            }
+        }),
+        Err(error) => {
+            // 连窗口都建不起来，只能写到标准错误。
+            eprintln!("启动方寸失败：{error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn start(app: &tauri::App, kernel: Kernel) {
+    app.manage(AppState::new(kernel));
+    if let Err(error) = tray::init(app) {
+        eprintln!("菜单栏图标没有挂上：{error}");
+    }
+    AppState::warmup_scan(app.handle());
+    AppState::watch(app.handle());
+    AppState::check_upstream_in_background(app.handle());
 }
 
 const SETTINGS_MENU: &str = "settings";
 const PALETTE_MENU: &str = "palette";
 const SIDEBAR_MENU: &str = "toggle-sidebar";
-const INSPECTOR_MENU: &str = "toggle-inspector";
 
 #[cfg(target_os = "macos")]
 const SIDEBAR_ACCEL: &str = "Ctrl+Cmd+S";
@@ -114,7 +155,7 @@ const DISPLAY_NAME: &str = "方寸";
 
 /// 应用菜单。照 Tauri 的默认菜单（`Menu::default`）搭，但条目用中文、名字用显示名「方寸」，
 /// 「关于」下面加「设置…」，快捷键 ⌘,（macOS 标准位置，6.1）。
-fn add_settings_menu(app: &tauri::App) -> tauri::Result<()> {
+fn add_app_menu(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{
         AboutMetadata, HELP_SUBMENU_ID, Menu, MenuItem, PredefinedMenuItem, Submenu,
         WINDOW_SUBMENU_ID,
@@ -172,13 +213,6 @@ fn add_settings_menu(app: &tauri::App) -> tauri::Result<()> {
             &MenuItem::with_id(h, PALETTE_MENU, "命令面板…", true, Some("CmdOrCtrl+K"))?,
             &sep()?,
             &MenuItem::with_id(h, SIDEBAR_MENU, "显示或隐藏侧栏", true, Some(SIDEBAR_ACCEL))?,
-            &MenuItem::with_id(
-                h,
-                INSPECTOR_MENU,
-                "显示或隐藏检查器",
-                true,
-                Some("Alt+CmdOrCtrl+0"),
-            )?,
             &sep()?,
             &PredefinedMenuItem::fullscreen(h, Some("进入全屏幕"))?,
         ],

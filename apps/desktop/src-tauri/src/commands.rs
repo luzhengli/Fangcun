@@ -19,7 +19,7 @@ use fangcun_core::kernel::{
 };
 use fangcun_core::materializer::drift::DriftChoice;
 use fangcun_core::materializer::{Applied, ChangePlan};
-use fangcun_core::model::{AssetKind, SnapshotId, SyncMode, ToolId};
+use fangcun_core::model::{AssetKind, SnapshotId, SyncMode, Timestamp, ToolId};
 use fangcun_core::resolver::{EffectiveContext, Explanation, ModeSuggestion};
 use fangcun_core::scanner::CheckupReport;
 use fangcun_core::settings::SettingsForm;
@@ -57,13 +57,8 @@ pub async fn checkup(state: State<'_, AppState>) -> CommandResult<CheckupReport>
 
 /// 「重新体检」：重新扫描全盘，返回新的体检报告。
 #[tauri::command]
-pub async fn rescan(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> CommandResult<CheckupReport> {
-    let report = state.run(|kernel| kernel.rescan()).await?;
-    tray::refresh(&app);
-    Ok(report)
+pub async fn rescan(app: tauri::AppHandle) -> CommandResult<CheckupReport> {
+    AppState::rescan(&app).await
 }
 
 /// 项目页的生效上下文（6.3）。
@@ -150,16 +145,18 @@ pub async fn plan_init(
         .await
 }
 
-/// 收编一项资产进资产库（F1、M1-26 体检的「重复」）。`global_only` 为真时只备份并替换全局层单份。
+/// 收编一项资产进资产库（F1、M1-26 体检的「重复」）。`global_only` 为真时只备份并替换全局层单份；
+/// `project` 给定时只收那个项目里的那一份。两个不能同时给。
 #[tauri::command]
 pub async fn plan_adopt(
     state: State<'_, AppState>,
     asset: String,
     global_only: Option<bool>,
+    project: Option<PathBuf>,
 ) -> CommandResult<ChangePlan> {
     let global_only = global_only.unwrap_or(false);
     state
-        .run(move |kernel| kernel.plan_adopt_with_scope(&asset, global_only))
+        .run(move |kernel| kernel.plan_adopt_in(&asset, project.as_deref(), global_only))
         .await
 }
 
@@ -255,7 +252,8 @@ pub async fn save_settings(
 ) -> CommandResult<SettingsForm> {
     let before = state.run(|kernel| kernel.settings()).await?;
     let saved = state.run(move |kernel| kernel.save_settings(&form)).await?;
-    if saved.read_only != before.read_only {
+    // 设置文件启动时是坏的、后来手改好了：内核还停在只读，保存时一起重开。
+    if saved.read_only != before.read_only || state.current().settings_issue().is_some() {
         state.reopen()?;
     }
     Ok(saved)
@@ -489,5 +487,36 @@ pub async fn plan_add(
 ) -> CommandResult<ChangePlan> {
     state
         .run(move |kernel| kernel.plan_add(&project_root, &asset))
+        .await
+}
+
+/// 这些下沉目标里还没接入方寸的（按传入顺序，重复的只列一次）。
+#[tauri::command]
+pub async fn unregistered_targets(
+    state: State<'_, AppState>,
+    targets: Vec<PathBuf>,
+) -> CommandResult<Vec<PathBuf>> {
+    state
+        .run(move |kernel| kernel.unregistered_targets(&targets))
+        .await
+}
+
+/// 上次检查更新的时间。从没查过时为空。
+#[tauri::command]
+pub async fn last_upstream_check(state: State<'_, AppState>) -> CommandResult<Option<Timestamp>> {
+    state.run(|kernel| kernel.last_upstream_check()).await
+}
+
+/// 上次检查更新时没查到的来源和原因。
+#[tauri::command]
+pub async fn upstream_errors(state: State<'_, AppState>) -> CommandResult<Vec<String>> {
+    state.run(|kernel| kernel.upstream_errors()).await
+}
+
+/// 设置文件读不出来时的说明（路径和行号，不含内容）；正常时为空。有值时应用是只读的。
+#[tauri::command]
+pub async fn settings_issue(state: State<'_, AppState>) -> CommandResult<Option<String>> {
+    state
+        .run(|kernel| Ok(kernel.settings_issue().map(ToString::to_string)))
         .await
 }

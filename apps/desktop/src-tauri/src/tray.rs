@@ -2,12 +2,16 @@
 //!
 //! - 图标遵循 D-29 规范：36×36（18pt@2x）单色模板图「方中之方」（圆角外框 + 实心内方），
 //!   `icon_as_template(true)` 自动适配 macOS 浅色/深色菜单栏；有待处理项时右上角加小圆点，不放数字。
-//! - 点击菜单里的待处理项时唤起主窗口并派发 `"navigate"` 事件（payload 为前端路由字符串，如
-//!   `"/activity?record=<id>"`），直达对应决定卡片。
+//! - 总数读 `overview().pending`，条目是体检里待处理的发现，和收件箱同一个来源。
+//! - 点击菜单里的待处理项时唤起主窗口并派发 `"navigate"` 事件（payload 为前端路由字符串，
+//!   `"/inbox?finding=<id>"` 或 `"/inbox"`）。
 //! - 漂移系统通知默认关闭（`settings.notify_drift == false`），仅在用户手动开启时于本机触发。
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use fangcun_core::Kernel;
-use fangcun_core::journal::{Record, RecordFilter, RecordStatus};
+use fangcun_core::scanner::FindingStatus;
+use fangcun_core::settings::SettingsForm;
 use fangcun_core::watcher::KernelEvent;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -15,6 +19,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::state::AppState;
+use crate::window::show_main_window;
 
 const TRAY_ID: &str = "fangcun-tray";
 const MENU_HEADER: &str = "tray-header";
@@ -34,10 +39,42 @@ const ICON_SIZE: u32 = 36;
 /// 派发给前端路由的导航事件名（payload 为路由路径字符串）。
 pub const NAVIGATE_EVENT: &str = "navigate";
 
-/// 在 `.setup()` 中挂载菜单栏图标。初始状态零磁盘 IO，后续由后台扫描/监听异步刷新。
+/// 收件箱路由。
+const INBOX_ROUTE: &str = "/inbox";
+
+/// 菜单栏要显示的内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TrayState {
+    /// 启动时的扫描或「重新体检」还没完成。
+    Scanning,
+    /// 内核读不出待处理项。不能说「一切正常」。
+    Unavailable,
+    Ready {
+        pending: u32,
+        items: Vec<PendingItem>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingItem {
+    finding_id: String,
+    title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Entry {
+    Item {
+        id: String,
+        label: String,
+        enabled: bool,
+    },
+    Separator,
+}
+
+/// 在 `.setup()` 中挂载菜单栏图标。初始状态零磁盘 IO，写「正在扫描」，扫完由后台刷新。
 pub fn init(app: &tauri::App) -> tauri::Result<()> {
     let h = app.handle();
-    let menu = build_menu(h, &[])?;
+    let menu = build_menu(h, &TrayState::Scanning)?;
     let icon = tray_image(false);
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
@@ -52,34 +89,78 @@ pub fn init(app: &tauri::App) -> tauri::Result<()> {
 
 /// 在后台读取当前待处理列表，并切回主线程原子刷新托盘图标与菜单。
 pub fn refresh(app: &AppHandle) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    static APPLIED: AtomicU64 = AtomicU64::new(0);
+    let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let kernel = handle.state::<AppState>().current();
-        let pending: Vec<Record> = kernel
-            .log(&RecordFilter::default())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| r.status == RecordStatus::Pending)
-            .collect();
+        let state = read_state(&handle);
         let ui_handle = handle.clone();
         let _ = handle.run_on_main_thread(move || {
-            let Some(tray) = ui_handle.tray_by_id(TRAY_ID) else {
-                return;
-            };
-            let has_pending = !pending.is_empty();
-            if let Ok(menu) = build_menu(&ui_handle, &pending) {
-                let _ = tray.set_menu(Some(menu));
+            if is_latest(&APPLIED, ticket) {
+                apply_state(&ui_handle, &state);
             }
-            let _ = tray.set_icon(Some(tray_image(has_pending)));
-            let _ = tray.set_icon_as_template(true);
-            let tooltip = if has_pending {
-                format!("方寸 · 待处理 {} 项", pending.len())
-            } else {
-                "方寸".to_owned()
-            };
-            let _ = tray.set_tooltip(Some(&tooltip));
         });
     });
+}
+
+/// 后发起的刷新先画完时，先发起的那份结果作废。
+fn is_latest(applied: &AtomicU64, ticket: u64) -> bool {
+    applied.fetch_max(ticket, Ordering::AcqRel) <= ticket
+}
+
+fn read_state(app: &AppHandle) -> TrayState {
+    let app_state = app.state::<AppState>();
+    if app_state.scanning() {
+        return TrayState::Scanning;
+    }
+    let kernel = app_state.current();
+    match (kernel.doctor(), kernel.overview()) {
+        (Ok(report), Ok(overview)) => ready_state(
+            overview.pending,
+            report
+                .findings
+                .iter()
+                .map(|f| (f.id.as_str(), f.title.as_str(), f.status)),
+        ),
+        _ => TrayState::Unavailable,
+    }
+}
+
+fn ready_state<'a>(
+    pending: u32,
+    findings: impl Iterator<Item = (&'a str, &'a str, FindingStatus)>,
+) -> TrayState {
+    let items = findings
+        .filter(|&(_, _, status)| status == FindingStatus::Pending)
+        .take(if pending == 0 { 0 } else { MAX_PENDING_ITEMS })
+        .map(|(id, title, _)| PendingItem {
+            finding_id: id.to_owned(),
+            title: title.to_owned(),
+        })
+        .collect();
+    TrayState::Ready { pending, items }
+}
+
+fn apply_state(app: &AppHandle, state: &TrayState) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    if let Ok(menu) = build_menu(app, state) {
+        let _ = tray.set_menu(Some(menu));
+    }
+    // 扫描中和读不出时保持原来的图标。
+    let TrayState::Ready { pending, .. } = state else {
+        return;
+    };
+    let _ = tray.set_icon(Some(tray_image(*pending > 0)));
+    let _ = tray.set_icon_as_template(true);
+    let tooltip = if *pending > 0 {
+        format!("方寸 · 待处理 {pending} 项")
+    } else {
+        "方寸".to_owned()
+    };
+    let _ = tray.set_tooltip(Some(&tooltip));
 }
 
 /// 仅当用户在设置中主动开启 `notify_drift` 时，对文件监听新发现的漂移发送一条本机通知（零联网）。
@@ -96,7 +177,7 @@ pub fn maybe_notify_drift(kernel: &Kernel, events: &[KernelEvent]) {
     if drifts.is_empty() {
         return;
     }
-    if !kernel.settings().ok().is_some_and(|s| s.notify_drift) {
+    if !notify_enabled(kernel.settings()) {
         return;
     }
     let body = if drifts.len() == 1 {
@@ -109,6 +190,11 @@ pub fn maybe_notify_drift(kernel: &Kernel, events: &[KernelEvent]) {
         format!("检测到 {} 处本地改动，请打开方寸审阅处理", drifts.len())
     };
     send_local_notification("检测到本地改动", &body);
+}
+
+/// 开关默认关；设置读不出来时也按关。
+fn notify_enabled(settings: fangcun_core::Result<SettingsForm>) -> bool {
+    settings.is_ok_and(|s| s.notify_drift)
 }
 
 #[cfg(target_os = "macos")]
@@ -133,102 +219,84 @@ end run"#;
 fn send_local_notification(_subtitle: &str, _body: &str) {}
 
 fn handle_menu_event(app: &AppHandle, id: &str) {
-    if let Some(record_id) = id.strip_prefix(MENU_PENDING_PREFIX) {
+    if let Some(route) = route_for(id) {
         show_main_window(app);
-        let route = pending_record_route(record_id);
         let _ = app.emit(NAVIGATE_EVENT, route);
+        if id == MENU_CHECKUP {
+            AppState::rescan_from_tray(app);
+        }
         return;
     }
     match id {
-        MENU_ALL_PENDING => {
-            show_main_window(app);
-            let _ = app.emit(NAVIGATE_EVENT, "/activity");
-        }
-        MENU_OPEN => {
-            show_main_window(app);
-        }
-        MENU_CHECKUP => {
-            show_main_window(app);
-            let _ = app.emit(NAVIGATE_EVENT, "/checkup");
-        }
-        MENU_UPSTREAM => {
-            AppState::check_upstream_now(app);
-        }
-        MENU_QUIT => {
-            app.exit(0);
-        }
+        MENU_OPEN => show_main_window(app),
+        MENU_UPSTREAM => AppState::check_upstream_now(app),
+        MENU_QUIT => app.exit(0),
         _ => {}
     }
 }
 
-fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+/// 点了哪个菜单项要跳到哪里。
+fn route_for(menu_id: &str) -> Option<String> {
+    if let Some(finding_id) = menu_id.strip_prefix(MENU_PENDING_PREFIX) {
+        return Some(finding_route(finding_id));
     }
+    matches!(menu_id, MENU_ALL_PENDING | MENU_CHECKUP).then(|| INBOX_ROUTE.to_owned())
 }
 
-fn build_menu(app: &AppHandle, pending: &[Record]) -> tauri::Result<Menu<tauri::Wry>> {
-    let menu = Menu::new(app)?;
-    let header_text = if pending.is_empty() {
-        "一切正常".to_owned()
-    } else {
-        format!("待处理 · {} 项", pending.len())
+fn menu_entries(state: &TrayState) -> Vec<Entry> {
+    let item = |id: &str, label: &str| Entry::Item {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        enabled: true,
     };
-    let header = MenuItem::with_id(app, MENU_HEADER, &header_text, false, None::<&str>)?;
-    menu.append(&header)?;
-
-    for record in pending.iter().take(MAX_PENDING_ITEMS) {
-        let label = format_pending_label(record);
-        let id = format!("{MENU_PENDING_PREFIX}{}", record.id);
-        let item = MenuItem::with_id(app, &id, &label, true, None::<&str>)?;
-        menu.append(&item)?;
+    let header = match state {
+        TrayState::Scanning => "正在扫描…".to_owned(),
+        TrayState::Unavailable => "读不到待处理项".to_owned(),
+        TrayState::Ready { pending: 0, .. } => "一切正常".to_owned(),
+        TrayState::Ready { pending, .. } => format!("待处理 · {pending} 项"),
+    };
+    let mut entries = vec![Entry::Item {
+        id: MENU_HEADER.to_owned(),
+        label: header,
+        enabled: false,
+    }];
+    if let TrayState::Ready { pending, items } = state {
+        for pending_item in items {
+            entries.push(item(
+                &format!("{MENU_PENDING_PREFIX}{}", pending_item.finding_id),
+                &format_pending_label(&pending_item.title),
+            ));
+        }
+        if *pending as usize > items.len() {
+            entries.push(item(MENU_ALL_PENDING, "查看全部待处理…"));
+        }
     }
-    if pending.len() > MAX_PENDING_ITEMS {
-        let all = MenuItem::with_id(app, MENU_ALL_PENDING, "查看全部待处理…", true, None::<&str>)?;
-        menu.append(&all)?;
-    }
+    entries.extend([
+        Entry::Separator,
+        item(MENU_OPEN, "打开方寸"),
+        item(MENU_CHECKUP, "重新体检"),
+        item(MENU_UPSTREAM, "检查更新"),
+        Entry::Separator,
+        item(MENU_QUIT, "退出方寸"),
+    ]);
+    entries
+}
 
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&MenuItem::with_id(
-        app,
-        MENU_OPEN,
-        "打开方寸",
-        true,
-        None::<&str>,
-    )?)?;
-    menu.append(&MenuItem::with_id(
-        app,
-        MENU_CHECKUP,
-        "重新体检",
-        true,
-        None::<&str>,
-    )?)?;
-    menu.append(&MenuItem::with_id(
-        app,
-        MENU_UPSTREAM,
-        "检查更新",
-        true,
-        None::<&str>,
-    )?)?;
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&MenuItem::with_id(
-        app,
-        MENU_QUIT,
-        "退出方寸",
-        true,
-        None::<&str>,
-    )?)?;
+fn build_menu(app: &AppHandle, state: &TrayState) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::new(app)?;
+    for entry in menu_entries(state) {
+        match entry {
+            Entry::Item { id, label, enabled } => {
+                menu.append(&MenuItem::with_id(app, id, label, enabled, None::<&str>)?)?;
+            }
+            Entry::Separator => menu.append(&PredefinedMenuItem::separator(app)?)?,
+        }
+    }
     Ok(menu)
 }
 
-fn format_pending_label(record: &Record) -> String {
-    let raw = if record.project_label.is_empty() {
-        format!("● {}", record.title)
-    } else {
-        format!("● {} · {}", record.project_label, record.title)
-    };
+fn format_pending_label(title: &str) -> String {
+    let raw = format!("● {title}");
     let mut chars = raw.chars();
     let head: String = chars.by_ref().take(42).collect();
     if chars.next().is_some() {
@@ -238,10 +306,10 @@ fn format_pending_label(record: &Record) -> String {
     }
 }
 
-/// 构造待处理项深链路由：`/activity?record=<percent-encoded-id>`。
-pub fn pending_record_route(record_id: &str) -> String {
-    let mut encoded = String::with_capacity(record_id.len());
-    for byte in record_id.bytes() {
+/// 构造待处理项深链路由：`/inbox?finding=<percent-encoded-id>`。
+fn finding_route(finding_id: &str) -> String {
+    let mut encoded = String::with_capacity(finding_id.len());
+    for byte in finding_id.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 encoded.push(char::from(byte));
@@ -252,7 +320,7 @@ pub fn pending_record_route(record_id: &str) -> String {
             }
         }
     }
-    format!("/activity?record={encoded}")
+    format!("{INBOX_ROUTE}?finding={encoded}")
 }
 
 fn tray_image(has_pending: bool) -> Image<'static> {
@@ -354,11 +422,81 @@ mod tests {
         assert_eq!(pending[dot_idx + 3], 255);
     }
 
+    fn entry_labels(state: &TrayState) -> Vec<String> {
+        menu_entries(state)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Item { label, .. } => Some(label),
+                Entry::Separator => None,
+            })
+            .collect()
+    }
+
+    fn state_with(pending: u32, statuses: &[FindingStatus]) -> TrayState {
+        let ids: Vec<String> = (0..statuses.len()).map(|i| format!("f{i}")).collect();
+        ready_state(
+            pending,
+            ids.iter()
+                .zip(statuses)
+                .map(|(id, status)| (id.as_str(), id.as_str(), *status)),
+        )
+    }
+
     #[test]
-    fn pending_route_percent_encodes_special_chars() {
+    fn menu_says_scanning_before_the_first_result() {
+        let labels = entry_labels(&TrayState::Scanning);
+        assert_eq!(labels[0], "正在扫描…");
+        assert!(!labels.iter().any(|l| l == "一切正常"));
+        assert_eq!(entry_labels(&TrayState::Unavailable)[0], "读不到待处理项");
+    }
+
+    #[test]
+    fn menu_lists_pending_findings_and_takes_the_total_from_overview() {
+        use FindingStatus::{NotScanned, Pending, Resolved};
+        let state = state_with(2, &[Resolved, Pending, NotScanned, Pending]);
         assert_eq!(
-            pending_record_route("drift-2026-12-13T08:00:00Z-1-tdd"),
-            "/activity?record=drift-2026-12-13T08%3A00%3A00Z-1-tdd"
+            entry_labels(&state)[..4],
+            ["待处理 · 2 项", "● f1", "● f3", "打开方寸"]
         );
+        let many = state_with(9, &[Pending; 9]);
+        let labels = entry_labels(&many);
+        assert_eq!(labels[0], "待处理 · 9 项");
+        assert_eq!(labels[6], "● f5");
+        assert_eq!(labels[7], "查看全部待处理…");
+        assert_eq!(entry_labels(&state_with(0, &[]))[0], "一切正常");
+    }
+
+    #[test]
+    fn menu_items_route_to_the_inbox() {
+        assert_eq!(
+            route_for("tray-pending:detached:/a b/skills-lock.json").as_deref(),
+            Some("/inbox?finding=detached%3A%2Fa%20b%2Fskills-lock.json")
+        );
+        assert_eq!(route_for(MENU_ALL_PENDING).as_deref(), Some("/inbox"));
+        assert_eq!(route_for(MENU_CHECKUP).as_deref(), Some("/inbox"));
+        for id in [MENU_OPEN, MENU_UPSTREAM, MENU_QUIT, MENU_HEADER] {
+            assert_eq!(route_for(id), None);
+        }
+    }
+
+    #[test]
+    fn notifications_stay_off_unless_the_setting_can_be_read_as_on() {
+        let form = |notify_drift| SettingsForm {
+            read_only: false,
+            snapshot_days: 30,
+            snapshot_keep: 20,
+            notify_drift,
+        };
+        assert!(notify_enabled(Ok(form(true))));
+        assert!(!notify_enabled(Ok(form(false))));
+        assert!(!notify_enabled(Err(fangcun_core::Error::NoHomeDir)));
+    }
+
+    #[test]
+    fn an_older_refresh_never_overwrites_a_newer_one() {
+        let applied = AtomicU64::new(0);
+        assert!(is_latest(&applied, 1));
+        assert!(is_latest(&applied, 3));
+        assert!(!is_latest(&applied, 2));
     }
 }
