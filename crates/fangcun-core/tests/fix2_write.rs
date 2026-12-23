@@ -8,8 +8,14 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use fangcun_core::Error;
+use fangcun_core::global::GlobalItemRef;
+use fangcun_core::kernel::GlobalRemoveScope;
+use fangcun_core::library::{Library, Origin};
+use fangcun_core::materializer::ChangePlan;
 use fangcun_core::materializer::drift::DriftChoice;
+use fangcun_core::model::{AssetKind, SyncMode};
 use w1b_common as b;
+use w1c_common as c;
 
 fn mode_of(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -276,4 +282,163 @@ fn sync_restores_the_executable_bit_when_the_bytes_already_match() {
         )
         .unwrap();
     });
+}
+
+// ───────────── 4：索引在文件和提交写成之后才记 ─────────────
+
+fn library_names(home: &fangcun_core::paths::FangcunHome) -> Vec<String> {
+    Library::open(home)
+        .unwrap()
+        .entries()
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect()
+}
+
+/// 改一下权限做完再改回来。
+fn with_mode<T>(path: &Path, mode: u32, run: impl FnOnce() -> T) -> T {
+    let before = fs::metadata(path).unwrap().permissions();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let out = run();
+    fs::set_permissions(path, before).unwrap();
+    out
+}
+
+fn removal(f: &c::Fixture, names: &[&str]) -> (fangcun_core::Kernel, ChangePlan) {
+    let kernel = f.kernel(&[]);
+    let items: Vec<GlobalItemRef> = names
+        .iter()
+        .map(|n| GlobalItemRef {
+            kind: None,
+            name: (*n).to_owned(),
+        })
+        .collect();
+    let plan = kernel
+        .plan_adopt_and_remove_global(GlobalRemoveScope::AllFullTools, &items)
+        .unwrap();
+    assert!(!plan.blocked, "{:?}", plan.notes);
+    (kernel, plan)
+}
+
+#[test]
+fn a_failed_apply_leaves_no_mcp_in_the_library_index() {
+    let f = c::Fixture::new("f2-4-mcp");
+    let config = f.home.join(".claude.json");
+    c::write(
+        &config,
+        r#"{ "mcpServers": { "tool": { "command": "npx" } } }"#,
+    );
+    let (kernel, plan) = removal(&f, &["tool"]);
+    let before = c::read(&config);
+    with_mode(&f.home, 0o555, || kernel.apply(&plan).unwrap_err());
+    assert_eq!(c::read(&config), before);
+    assert!(library_names(&f.fangcun()).is_empty());
+}
+
+#[test]
+fn a_failed_apply_leaves_no_skill_in_the_library_index() {
+    let f = c::Fixture::new("f2-4-skill");
+    let skills = f.home.join(".claude/skills");
+    c::skill(&skills.join("foo"), "foo", "body");
+    let (kernel, plan) = removal(&f, &["foo"]);
+    with_mode(&skills, 0o555, || kernel.apply(&plan).unwrap_err());
+    assert!(skills.join("foo/SKILL.md").is_file());
+    assert!(library_names(&f.fangcun()).is_empty());
+}
+
+#[test]
+fn a_failed_apply_leaves_no_locked_skill_in_the_library_index() {
+    let f = b::fixture("f2-4-files");
+    let k = b::kernel(&f);
+    b::write(
+        &f.proj.join("fangcun.toml"),
+        &b::manifest("vendor", b::HARNESS),
+    );
+    let plan = k.plan_lock(&f.proj).unwrap();
+    with_mode(&f.proj, 0o555, || k.apply(&plan).unwrap_err());
+    assert!(library_names(&f.home).is_empty());
+}
+
+#[test]
+fn one_asset_that_cannot_be_indexed_does_not_skip_the_others() {
+    let f = c::Fixture::new("f2-4-rest");
+    let skills = f.home.join(".claude/skills");
+    for name in ["aaa", "bbb", "ccc"] {
+        c::skill(&skills.join(name), name, name);
+    }
+    let seed = f.base.join("seed");
+    c::skill(&seed, "seed", "seed");
+    Library::open(&f.fangcun())
+        .unwrap()
+        .ingest("seed", AssetKind::Skill, &seed, &Origin::default())
+        .unwrap();
+    rusqlite::Connection::open(f.fangcun().index_db())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON assets WHEN NEW.name = 'aaa'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    let (kernel, plan) = removal(&f, &["aaa", "bbb", "ccc"]);
+    let applied = kernel.apply(&plan).unwrap();
+    assert_eq!(library_names(&f.fangcun()), ["bbb", "ccc", "seed"]);
+    let record = kernel
+        .log(&Default::default())
+        .unwrap()
+        .into_iter()
+        .find(|r| r.id == applied.record)
+        .unwrap();
+    assert!(record.summary.contains("索引没记上"), "{}", record.summary);
+}
+
+#[test]
+fn a_read_only_library_index_stops_the_apply_before_any_write() {
+    let f = c::Fixture::new("f2-4-readonly");
+    let skills = f.home.join(".claude/skills");
+    c::skill(&skills.join("foo"), "foo", "body");
+    let seed = f.base.join("seed");
+    c::skill(&seed, "seed", "seed");
+    Library::open(&f.fangcun())
+        .unwrap()
+        .ingest("seed", AssetKind::Skill, &seed, &Origin::default())
+        .unwrap();
+    let (kernel, plan) = removal(&f, &["foo"]);
+    with_mode(&f.fangcun().index_db(), 0o444, || {
+        kernel.apply(&plan).unwrap_err()
+    });
+    assert!(skills.join("foo/SKILL.md").is_file());
+}
+
+// ───────────── 5：解析失败的临时绑定不影响后面的同名目录 ─────────────
+
+#[test]
+fn a_failed_local_source_does_not_hide_a_later_one_of_the_same_name() {
+    let f = c::Fixture::new("f2-5-bound");
+    let root = f.project_dir("demo");
+    fs::create_dir_all(root.join(".agents/skills")).unwrap();
+    // 两个仓库目录都叫 `skills`；先解析到的那个解析不了：仓库里有两份同名的，链着的那份
+    // 目录名又不能写进 `path`。
+    let one = f.home.join("code/one/skills");
+    c::skill(&one.join("-a/aaa"), "aaa", "linked");
+    c::skill(&one.join("b/aaa"), "aaa", "other");
+    let two = f.home.join("code/two/skills");
+    c::skill(&two.join("bbb"), "bbb", "body");
+    for (repo, at, name) in [(&one, "-a/aaa", "aaa"), (&two, "bbb", "bbb")] {
+        c::git(repo, &["init", "-q"]);
+        symlink(repo.join(at), root.join(".agents/skills").join(name)).unwrap();
+    }
+    let kernel = f.kernel(&[]);
+    let plan = kernel.plan_init(&root, true, Some(SyncMode::Link)).unwrap();
+    assert!(
+        plan.notes.iter().any(|n| n.text.starts_with("aaa：")),
+        "{:?}",
+        plan.notes
+    );
+    kernel.apply(&plan).unwrap();
+    let manifest = c::read(&root.join("fangcun.toml"));
+    assert!(manifest.contains("bbb"), "{:?}", plan.notes);
+    let sources = c::read(&f.fangcun().sources_file());
+    assert!(sources.contains("code/two/skills"), "{sources}");
+    assert!(!sources.contains("code/one/skills"), "{sources}");
 }

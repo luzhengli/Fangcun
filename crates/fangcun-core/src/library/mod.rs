@@ -87,10 +87,11 @@ pub(crate) enum PendingIngest {
     },
 }
 
-/// 正本已经存好、还没记进索引的一版（回流：分支挪成功后才记）。
+/// 正本已经存好、还没记进索引的一版：应用计划时等文件和提交都写成了才记。
 #[derive(Debug, Clone)]
 pub(crate) struct Unrecorded {
     name: String,
+    kind: AssetKind,
     origin: Origin,
     has_scripts: bool,
     version: Version,
@@ -199,21 +200,26 @@ impl Library {
         index::record(
             &self.index,
             &pending.name,
-            AssetKind::Skill,
+            pending.kind,
             pending.origin.source.as_ref(),
             pending.has_scripts,
             &pending.version,
         )
     }
 
-    /// 在 `Kernel::apply` 阶段把干跑期间暂存的入库项落盘并写索引（QA-02）。内容和预览时的哈希
-    /// 对不上的一个字节都不入库。回流的那一版只存正本，返回它，由调用方在分支挪成功后
+    /// 现在记不进索引（只读、损坏）时报错。只读检查，索引还没有时算可以。
+    pub(crate) fn ensure_index_writable(&self) -> Result<()> {
+        index::ensure_writable(&self.index)
+    }
+
+    /// 在 `Kernel::apply` 阶段把干跑期间暂存的入库项落盘（QA-02）。内容和预览时的哈希对不上的
+    /// 一个字节都不入库。这里只存正本、不记索引：返回的那一版由调用方在其余写入都成功后
     /// [`Library::record`]。
     pub(crate) fn commit_ingest(
         &self,
         pending: &PendingIngest,
         override_commit: Option<&str>,
-    ) -> Result<Option<Unrecorded>> {
+    ) -> Result<Unrecorded> {
         match pending {
             PendingIngest::SkillDir {
                 name,
@@ -233,8 +239,9 @@ impl Library {
                 if hash != *expected_hash {
                     return Err(Error::StalePlan(dir.clone()));
                 }
-                let unrecorded = Unrecorded {
+                Ok(Unrecorded {
                     name: name.clone(),
+                    kind: AssetKind::Skill,
                     version: Version {
                         hash,
                         commit: origin.commit.clone(),
@@ -242,12 +249,7 @@ impl Library {
                     },
                     origin,
                     has_scripts,
-                };
-                if *from_promotion {
-                    return Ok(Some(unrecorded));
-                }
-                self.record(&unrecorded)?;
-                Ok(None)
+                })
             }
             PendingIngest::SkillFiles {
                 name,
@@ -281,20 +283,17 @@ impl Library {
                     }
                     result?;
                 }
-                let version = Version {
-                    hash: expected_hash.clone(),
-                    commit: origin.commit.clone(),
-                    tag: origin.tag.clone(),
-                };
-                index::record(
-                    &self.index,
-                    name,
-                    AssetKind::Skill,
-                    origin.source.as_ref(),
-                    *has_scripts,
-                    &version,
-                )?;
-                Ok(None)
+                Ok(Unrecorded {
+                    name: name.clone(),
+                    kind: AssetKind::Skill,
+                    version: Version {
+                        hash: expected_hash.clone(),
+                        commit: origin.commit.clone(),
+                        tag: origin.tag.clone(),
+                    },
+                    origin: origin.clone(),
+                    has_scripts: *has_scripts,
+                })
             }
             PendingIngest::McpSpec {
                 name,
@@ -308,8 +307,7 @@ impl Library {
                         message: "MCP 正本哈希不一致".to_owned(),
                     });
                 }
-                self.ingest_mcp(name, spec, origin)?;
-                Ok(None)
+                self.store_mcp(name, spec, origin)
             }
         }
     }
@@ -359,6 +357,13 @@ impl Library {
     /// [`mcp::McpSpec::from_config`] 换成 `secret:` 引用，明文在应用时存进钥匙串。
     /// 存的是 [`mcp::McpSpec::to_bytes`] 的字节；带启动命令，算「含脚本」（6.4、6.6 标红）。
     pub fn ingest_mcp(&self, name: &str, spec: &mcp::McpSpec, origin: &Origin) -> Result<Version> {
+        let stored = self.store_mcp(name, spec, origin)?;
+        self.record(&stored)?;
+        Ok(stored.version)
+    }
+
+    /// 只存 MCP 的正本，不记索引。
+    fn store_mcp(&self, name: &str, spec: &mcp::McpSpec, origin: &Origin) -> Result<Unrecorded> {
         let plain = spec.plaintext_vars();
         if !plain.is_empty() {
             return Err(Error::Secret(format!(
@@ -367,20 +372,17 @@ impl Library {
             )));
         }
         let hash = self.store_bytes(&spec.to_bytes()?)?;
-        let version = Version {
-            hash,
-            commit: origin.commit.clone(),
-            tag: origin.tag.clone(),
-        };
-        index::record(
-            &self.index,
-            name,
-            AssetKind::Mcp,
-            origin.source.as_ref(),
-            true,
-            &version,
-        )?;
-        Ok(version)
+        Ok(Unrecorded {
+            name: name.to_owned(),
+            kind: AssetKind::Mcp,
+            version: Version {
+                hash,
+                commit: origin.commit.clone(),
+                tag: origin.tag.clone(),
+            },
+            origin: origin.clone(),
+            has_scripts: true,
+        })
     }
 
     /// 资产库里一个 MCP 版本的启动配置。没有这一版时为空。

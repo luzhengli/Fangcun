@@ -118,6 +118,29 @@ pub(super) fn read_added(file: &Path) -> Result<Vec<(String, Timestamp)>> {
     Ok(rows)
 }
 
+/// 索引现在记得进去吗：打得开可写（不改内容和时间），读得出表结构。还没有索引时算可以。
+pub(super) fn ensure_writable(file: &Path) -> Result<()> {
+    if !file.exists() {
+        return Ok(());
+    }
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(file)
+        .map_err(|source| Error::Io {
+            path: file.to_path_buf(),
+            source,
+        })?;
+    let conn =
+        Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(db(file))?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(db(file))?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .map_err(db(file))?;
+    Ok(())
+}
+
 /// 记一个版本：资产没有就建，版本已有就不重复记。
 pub(super) fn record(
     file: &Path,

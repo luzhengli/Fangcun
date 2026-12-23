@@ -1055,6 +1055,12 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
 
     // 记不进活动记录的写入撤不回来：记录读不了时一个文件都不写。
     ctx.journal.ensure_readable().map_err(unchanged)?;
+    // 索引最后才记（见 3.6），坏了的要在写之前发现。
+    if !body.ingests.is_empty() {
+        crate::library::Library::open(ctx.home)
+            .and_then(|library| library.ensure_index_writable())
+            .map_err(unchanged)?;
+    }
 
     // 1. 范围：计划登记的项目也算；全局操作强制走 `check_global`（B04）；`implied` 路径同样记入快照（B15）。
     let mut scope = ctx.scope.clone();
@@ -1193,16 +1199,15 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
     let promoted_commit = all_promotions.first().map(|p| p.commit.as_str());
 
     // 3.6 干跑延迟入库（QA-02）：在写软链与项目文件之前先把正本落盘到资产库。
-    // 回流出来的那一版先只存正本，分支挪成功后才记进索引，免得索引里留下没挂到分支的提交。
+    // 索引等文件和提交都写成了才记：中途回退时索引里不留下没落地的版本和没挂到分支的提交。
     let library = crate::library::Library::open(ctx.home).map_err(unchanged)?;
     let mut unrecorded = Vec::new();
     for ingest in &body.ingests {
-        if let Some(pending) = library
-            .commit_ingest(ingest, promoted_commit)
-            .map_err(unchanged)?
-        {
-            unrecorded.push(pending);
-        }
+        unrecorded.push(
+            library
+                .commit_ingest(ingest, promoted_commit)
+                .map_err(unchanged)?,
+        );
     }
 
     // 若有延迟回流，把动作里 `fangcun.lock` / `fangcun.toml` 的 commit 占位符替换成真实 SHA。
@@ -1305,12 +1310,21 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
     for entry in secret_records {
         let _ = ctx.journal.record(entry);
     }
-    // 文件和提交都写好了，索引记不上不再回退，写进活动记录。
-    let unindexed = unrecorded
+    // 文件和提交都写好了，索引记不上不再回退，写进活动记录；一项记不上不耽误其余。
+    let failed: Vec<Error> = unrecorded
         .iter()
         .filter_map(|pending| library.record(pending).err())
-        .map(|e| format!("资产库索引没记上新版本：{e}"))
-        .next();
+        .collect();
+    // 这份计划只做了入库时，没有别的写入可记：直接报错。
+    let only_ingests =
+        body.actions.is_empty() && body.secrets.is_empty() && all_promotions.is_empty();
+    let unindexed = (!failed.is_empty()).then(|| {
+        let why: Vec<String> = failed.iter().map(ToString::to_string).collect();
+        format!("资产库索引没记上新版本：{}", why.join("；"))
+    });
+    if only_ingests && let Some(error) = failed.into_iter().next() {
+        return Err(error);
+    }
 
     // 6. 把写入后的样子补进快照：回滚时据此判断后来有没有别的变更动过（6.7、N13）。
     let mut record_after_err: Option<String> = None;

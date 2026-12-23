@@ -347,6 +347,7 @@ impl Sources {
         Self {
             deferred: Some(Arc::default()),
             notes: Arc::default(),
+            used: Arc::default(),
             ..self.clone()
         }
     }
@@ -357,11 +358,15 @@ impl Sources {
             if self.deferred.is_some() {
                 self.push_deferred(ingest);
             } else {
-                library.commit_ingest(&ingest, None)?;
+                library.record(&library.commit_ingest(&ingest, None)?)?;
             }
         }
         for note in probe.take_notes() {
             self.note(note);
+        }
+        let resolved = probe.used.lock().map(|u| u.clone()).unwrap_or_default();
+        if let Ok(mut used) = self.used.lock() {
+            used.extend(resolved);
         }
         Ok(())
     }
@@ -613,6 +618,15 @@ impl Sources {
         let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
         fs::write(&tmp, text).map_err(io(&tmp))?;
         fs::rename(&tmp, &path).map_err(io(&path))
+    }
+
+    /// 撤掉干跑时刚记的绑定：按它什么都没解析出来，不能让后面同名的另一个目录撞上它。
+    /// 已经解析出过东西的不撤。
+    pub(crate) fn forget_unused(&self, name: &str) {
+        let used = self.used.lock().is_ok_and(|u| u.contains(name));
+        if !used && let Ok(mut bound) = self.bound.lock() {
+            bound.remove(name);
+        }
     }
 
     /// 干跑时认出的本机来源：（名字，写进 `sources.toml` 的全文）。没有新认出的时为空。

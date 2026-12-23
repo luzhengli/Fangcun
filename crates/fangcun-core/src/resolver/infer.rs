@@ -412,6 +412,7 @@ fn resolve_clue(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .ok_or_else(|| Error::Source(format!("{} 不能当来源目录", root.display())))?;
+            let mut fresh = false;
             match sources.local_dir(&local) {
                 Ok(known) if known != root => {
                     return Err(Error::Source(format!(
@@ -421,7 +422,10 @@ fn resolve_clue(
                     )));
                 }
                 Ok(_) => {}
-                Err(_) => sources.remember_local(&local, &root)?,
+                Err(_) => {
+                    sources.remember_local(&local, &root)?;
+                    fresh = true;
+                }
             }
             let source = format!("local:{local}");
             let rel = copy
@@ -435,7 +439,12 @@ fn resolve_clue(
                 name,
                 &SourceRef(source.clone()),
                 rel.as_deref(),
-            )?;
+            )
+            .inspect_err(|_| {
+                if fresh {
+                    sources.forget_unused(&local);
+                }
+            })?;
             let (decl, locked) = declare(name, source, None, None, resolved);
             Ok((decl, locked, None))
         }
