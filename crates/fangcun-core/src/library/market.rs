@@ -25,16 +25,50 @@ pub struct MarketHit {
     pub installs: u64,
 }
 
+/// 像本机路径的输入：绝对路径、`~`、`.` 开头、反斜杠开头或 `file:`。
+pub(crate) fn looks_like_path(input: &str) -> bool {
+    let input = input.trim();
+    input.starts_with(['/', '~', '.', '\\'])
+        || input
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("file:"))
+}
+
+/// skill 名字的写法：字母、数字、`-`、`_`、`.`，不以 `.`、`-` 开头。
+pub(crate) fn looks_like_name(input: &str) -> bool {
+    !input.is_empty()
+        && !input.starts_with(['.', '-'])
+        && input
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// 搜索请求的 `curl` 参数。搜索词是请求里唯一来自本机的内容，像路径的在这里拒绝。
+fn request_args(query: &str) -> Result<Vec<String>> {
+    if looks_like_path(query) {
+        return Err(Error::Source("本机路径不会发给 skills.sh".to_owned()));
+    }
+    Ok([
+        "-fsS",
+        "--max-time",
+        "15",
+        "-G",
+        "--data-urlencode",
+        &format!("q={query}"),
+        "--",
+        SEARCH_URL,
+    ]
+    .map(str::to_owned)
+    .to_vec())
+}
+
 pub fn search(query: &str) -> Result<Vec<MarketHit>> {
     let query = query.trim();
     if query.is_empty() {
         return Ok(Vec::new());
     }
     let output = Command::new("curl")
-        .args(["-fsS", "--max-time", "15", "-G", "--data-urlencode"])
-        .arg(format!("q={query}"))
-        .arg("--")
-        .arg(SEARCH_URL)
+        .args(request_args(query)?)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| Error::Source(format!("运行 curl 失败：{e}")))?;
@@ -92,6 +126,22 @@ pub(crate) fn parse(body: &[u8]) -> Result<Vec<MarketHit>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_never_reach_the_request() {
+        for input in [
+            "/Users/a/tdd",
+            "~/tdd",
+            "./tdd",
+            "../tdd",
+            "file:///a",
+            "FILE:a",
+        ] {
+            assert!(request_args(input).is_err(), "{input}");
+        }
+        let args = request_args("test driven").unwrap();
+        assert!(args.contains(&"q=test driven".to_owned()), "{args:?}");
+    }
 
     #[test]
     fn keeps_github_hits_and_maps_them_to_sources() {

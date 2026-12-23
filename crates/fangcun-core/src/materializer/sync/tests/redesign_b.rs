@@ -835,14 +835,20 @@ fn rule9_zero_plaintext_across_ipc_secret_migrate_observed_and_custom_mcp() {
     );
     k_unreg.apply(&migrate_plan).unwrap();
 
-    // 验证钥匙串已存入、原 `.mcp.json` 不再含任何明文、且 Claude 个人层 `~/.claude.json` 已补齐使 MCP 不断连！
+    // 验证钥匙串已存入、原 `.mcp.json` 的 env 与请求头改成了引用（K-22：oauth.clientSecret 没有引用写法，原样留着）、
+    // 且 Claude 个人层 `~/.claude.json` 已补齐使 MCP 不断连！
     assert_eq!(
         store.get("gh-token-unreg").unwrap().unwrap().expose(),
         sec_env
     );
     let cleaned_mcp = fs::read_to_string(unreg.join(".mcp.json")).unwrap();
-    assert_zero_plaintext("cleaned .mcp.json", &cleaned_mcp);
-    assert!(cleaned_mcp.contains("${GITHUB_TOKEN}"), "{cleaned_mcp}");
+    assert!(!cleaned_mcp.contains(sec_env) && !cleaned_mcp.contains(sec_hdr));
+    assert!(
+        cleaned_mcp.contains(sec_oauth),
+        "oauth.clientSecret 不删不改"
+    );
+    assert!(cleaned_mcp.contains("${GITHUB_TOKEN}"));
+    assert!(cleaned_mcp.contains("\"Authorization\""), "请求头还在");
     let personal_claude = fs::read_to_string(f.user_home.join(".claude.json")).unwrap();
     assert!(
         personal_claude.contains(&unreg.display().to_string()),

@@ -348,6 +348,10 @@ pub struct McpFields {
     pub disabled: Option<String>,
     /// 提交进仓库的配置怎么在 `env` 里引用环境变量（M1-17），例如 Claude Code 的 `${NAME}`。
     pub env_reference: Option<EnvReference>,
+    /// 哪些字段里能写 `env-reference` 的引用：`env`、`headers`、`http_headers`、`oauth.clientSecret`。
+    /// 没列出的一律当作不支持，方寸不改（K-22）。
+    #[serde(default)]
+    pub reference_containers: Vec<String>,
     /// 没有 `env-reference` 的工具：按名字从启动它的环境里转发变量的列表字段，例如 Codex 的 `env_vars`。
     pub env_forward: Option<String>,
     /// 工具是否默认懒加载 MCP 工具定义（Antigravity 默认只注入名称清单，仅 eager 工具注入完整 schema）。

@@ -104,6 +104,8 @@ url = "url"
 # mcp 文档（2026-11-21 核实）：command、args、env、url、headers 里可以写 ${VAR} 或 ${VAR:-default}，
 # 变量没设又没有默认值时照原样传。用了 secret: 的服务，.mcp.json 的 env 写成 ${变量名}（M1-17）。
 env-reference = { prefix = "${", suffix = "}" }
+# 上面列的字段里，可能放密钥的是这两个。oauth.clientSecret 不在其中，没有依据说它能引用环境变量。
+reference-containers = ["env", "headers"]
 
 [precedence]
 # skills 文档：「Enterprise over personal, and personal over project」。全局盖过项目。

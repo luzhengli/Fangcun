@@ -906,6 +906,16 @@ fn skills(
                         trigger_sentence_with_tools(triggers, &tu, tool)
                     ),
                 )
+            } else if source.is_none() && is_adopted(copy) {
+                (
+                    Some(AssetState::UnknownSource),
+                    "来源未知".to_owned(),
+                    format!(
+                        "{tool_name} 在{}层读到它，已收录进资产库，但来源未知。{}",
+                        scope_name(copy.scope),
+                        trigger_sentence_with_tools(triggers, &tu, tool)
+                    ),
+                )
             } else if source.is_none() {
                 (
                     Some(AssetState::UnknownSource),
@@ -1033,6 +1043,18 @@ fn trigger_sentence(triggers: u32) -> String {
     }
 }
 
+/// 这一份是指向资产库正本的受管软链（已收录）。只看路径形状 `library/objects/<哈希>`：
+/// 解析器拿不到方寸的数据目录。拷入仓库项目里保留的实体文件这样认不出来。
+fn is_adopted(copy: &SkillCopy) -> bool {
+    let mut parts = copy.real_dir.iter().rev();
+    let hash = parts.next().and_then(|p| p.to_str()).unwrap_or_default();
+    copy.link_target.is_some()
+        && hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && parts.next().is_some_and(|p| p == "objects")
+        && parts.next().is_some_and(|p| p == "library")
+}
+
 fn single_global(
     copy: &SkillCopy,
     triggers: u32,
@@ -1048,6 +1070,15 @@ fn single_global(
             format!(
                 "SKILL.md 声明了 disable-model-invocation: true，仅支持手动 /{} 触发，不注入每轮上下文索引，常驻为 0。{}",
                 copy.name,
+                trigger_sentence_with_tools(triggers, &tool_usage, tool)
+            ),
+        )
+    } else if copy.source.is_none() && is_adopted(copy) {
+        (
+            Some(AssetState::UnknownSource),
+            "来源未知".to_owned(),
+            format!(
+                "{tool_name} 在全局层读到它，已收录进资产库，但来源未知。{}",
                 trigger_sentence_with_tools(triggers, &tool_usage, tool)
             ),
         )

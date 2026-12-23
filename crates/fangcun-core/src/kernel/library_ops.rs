@@ -14,11 +14,14 @@ use crate::library::Library;
 use crate::library::mcp::McpSpec;
 use crate::library::source::Source;
 use crate::manifest::{McpDecl, SkillDecl};
+use crate::materializer::ledger::{Adopted, Ledger};
 use crate::materializer::secret_migrate::{SecretFindingItem, SecretRefOverride};
 use crate::materializer::{ChangePlan, PlanBuilder, SnapshotScope};
 use crate::model::{AssetKind, ContentHash, PlanNote, Scope, SourceRef, ToolId};
-use crate::scanner::fsutil::display_path;
-use crate::scanner::{CheckupReport, McpEntry, SkillCopy};
+use crate::scanner::fsutil::{canonical, display_path};
+use crate::scanner::{
+    CheckupReport, Finding, FindingCategory, FindingStatus, McpEntry, Scan, SkillCopy,
+};
 use crate::{Error, Result};
 
 /// 搜索结果从哪来。
@@ -98,17 +101,50 @@ impl Kernel {
 
     /// 收编进资产库。`global_only = true` 时只备份并替换全局层单份副本，绝不动其他项目（R2-1）。
     pub fn plan_adopt_with_scope(&self, asset: &str, global_only: bool) -> Result<ChangePlan> {
-        let builder = self.adopt_builder(asset, global_only)?;
+        self.plan_adopt_in(asset, None, global_only)
+    }
+
+    /// 收录，可以只收一个项目里的那一份：`project` 给定时只处理那个项目里叫这个名字的副本，
+    /// 全局层和别的项目不动；`global_only` 只处理全局层。两个不能同时给。
+    pub fn plan_adopt_in(
+        &self,
+        asset: &str,
+        project: Option<&Path>,
+        global_only: bool,
+    ) -> Result<ChangePlan> {
+        let builder = self.adopt_builder(asset, project, global_only)?;
         Ok(self.issue(builder))
     }
 
-    fn adopt_builder(&self, asset: &str, global_only: bool) -> Result<PlanBuilder> {
+    fn adopt_builder(
+        &self,
+        asset: &str,
+        project: Option<&Path>,
+        global_only: bool,
+    ) -> Result<PlanBuilder> {
         self.require_write("adopt")?;
+        if project.is_some() && global_only {
+            return Err(Error::Blocked(
+                "只收全局层和只收某个项目不能同时指定".to_owned(),
+            ));
+        }
         let scan = self.scan();
-        let (copies, entries) = named_copies(&scan, asset, global_only);
+        let (mut copies, mut entries) = named_copies(&scan, asset, global_only);
+        let mut repo_copies = repo_copies(&scan, asset);
+        if let Some(root) = project {
+            let wanted = canonical(root);
+            let inside =
+                |owner: Option<&Path>| owner.is_some_and(|owner| canonical(owner) == wanted);
+            copies.retain(|c| c.scope != Scope::Global && inside(c.project.as_deref()));
+            entries.retain(|e| e.scope != Scope::Global && inside(e.project.as_deref()));
+            repo_copies.retain(|c| inside(c.project.as_deref()));
+        }
         let library = Library::open(&self.home)?;
-        let mut builder = PlanBuilder::new(String::new(), RecordKind::Adopt, SnapshotScope::Global)
-            .command(format!("fangcun adopt {asset}"));
+        let mut builder = PlanBuilder::new(String::new(), RecordKind::Adopt, SnapshotScope::Global);
+        // 命令行还不能只收一个项目里的那份，这时不给「命令行同款」。
+        if project.is_none() {
+            builder = builder.command(format!("fangcun adopt {asset}"));
+        }
         if copies.is_empty() && !entries.is_empty() {
             crate::materializer::adopt::plan_mcp(
                 &crate::materializer::adopt::McpAdoptInput {
@@ -118,6 +154,7 @@ impl Kernel {
                     library: &library,
                     secrets: self.secrets.as_ref(),
                     global_only,
+                    keeps_config: true,
                 },
                 &mut builder,
             )?;
@@ -133,6 +170,7 @@ impl Kernel {
                 scope: &scope,
                 library: &library,
                 global_only,
+                repo_copies,
             },
             &mut builder,
         )?;
@@ -148,15 +186,15 @@ impl Kernel {
 
     /// 「重复」体检项只在至少有一份能收录时才亮一键按钮：全是指向本地目录的软链、
     /// 或都在未登记项目里的，收录必然失败，改为说明原因并导到资产库查看。
-    pub(super) fn settle_duplicates(
-        &self,
-        scan: &crate::scanner::Scan,
-        report: &mut CheckupReport,
-    ) {
+    /// 副本全部已收录的不给任何动作，[`Kernel::with_progress`] 不再把它列为待处理。
+    pub(super) fn settle_duplicates(&self, scan: &Scan, report: &mut CheckupReport) {
         let Ok(scope) = self.write_scope() else {
             return;
         };
         let Ok(library) = Library::open(&self.home) else {
+            return;
+        };
+        let Ok(ledger) = Adopted::load(&self.home) else {
             return;
         };
         let objects = library.objects_dir();
@@ -168,22 +206,46 @@ impl Kernel {
                 continue;
             }
             let (copies, _) = named_copies(scan, asset, false);
-            let Ok(triage) = crate::materializer::adopt::triage(
-                &copies,
-                &objects,
-                &scope,
-                &self.user_home,
-                false,
-            ) else {
+            let repo_copies = repo_copies(scan, asset);
+            let Ok(triage) =
+                crate::materializer::adopt::triage(&crate::materializer::adopt::TriageInput {
+                    copies: &copies,
+                    repo_copies: &repo_copies,
+                    objects: &objects,
+                    ledger: &ledger,
+                    scope: &scope,
+                    user_home: &self.user_home,
+                    global_only: false,
+                })
+            else {
                 continue;
             };
             if !triage.places.is_empty() {
+                let keeps = triage
+                    .places
+                    .values()
+                    .any(|c| crate::materializer::adopt::keeps_files(c).unwrap_or(false));
+                if keeps {
+                    finding.intro = finding.intro.replace(
+                        "原位置自动换为软链",
+                        "拷入仓库的项目保留实体文件，其余位置换为软链",
+                    );
+                    finding.foot =
+                        "拷入仓库的项目保留实体文件，其余位置换为受管软链，事前自动备份。"
+                            .to_owned();
+                }
                 continue;
             }
             finding.ready = false;
-            finding.intro = triage.why_nothing_brief();
-            finding.action = "去资产库查看 →".to_owned();
-            finding.foot = "不写文件。".to_owned();
+            if triage.all_managed() {
+                finding.intro = "扫到的副本都已收录。".to_owned();
+                finding.action = String::new();
+                finding.foot = String::new();
+            } else {
+                finding.intro = triage.why_nothing_brief();
+                finding.action = "去资产库查看 →".to_owned();
+                finding.foot = "不写文件。".to_owned();
+            }
         }
     }
 
@@ -194,7 +256,9 @@ impl Kernel {
             return Err(Error::NotImplemented("kernel::plan_finding"));
         }
         let mut builder = match finding_id.split_once(':') {
-            Some(("duplicate", asset)) if asset != "repos" => self.adopt_builder(asset, false)?,
+            Some(("duplicate", asset)) if asset != "repos" => {
+                self.adopt_builder(asset, None, false)?
+            }
             Some(("secret", _)) => self.secret_migrate_builder(finding_id, &[])?,
             _ => return Err(Error::NotImplemented("kernel::plan_finding")),
         };
@@ -260,6 +324,11 @@ impl Kernel {
         if let Ok(snapshot) = self.journal.read_snapshot() {
             crate::scanner::mark_handled(&mut report, &snapshot.records);
         }
+        // 副本都已收录的「重复」不再算待处理；这次扫描里刚处理过的照旧留着，带撤销入口。
+        let before = report.findings.len();
+        report.findings.retain(|f| !is_settled_duplicate(f));
+        let dropped = u32::try_from(before - report.findings.len()).unwrap_or(u32::MAX);
+        report.progress.total = report.progress.total.saturating_sub(dropped);
         report
     }
 
@@ -462,31 +531,13 @@ impl Kernel {
                 }
             }
             for (name, entries) in mcp_entries {
-                if entries.iter().all(|e| e.command.is_none()) {
-                    return Err(Error::Blocked(format!(
-                        "{name} 是远程地址型 MCP，暂不支持备份进本机技能库，请直接管理其全局配置"
-                    )));
-                }
-                let needs_backup = entries.iter().any(|e| !mcp_in_library(&library, e));
-                if needs_backup {
-                    for entry in &entries {
-                        if let Some(cmd) = &entry.command {
-                            let (spec, _) =
-                                McpSpec::from_config(&name, cmd, &entry.args, &entry.env);
-                            pending_adopted.insert(spec.hash()?);
-                        }
-                    }
-                    crate::materializer::adopt::plan_mcp(
-                        &crate::materializer::adopt::McpAdoptInput {
-                            name: &name,
-                            entries,
-                            user_home: &self.user_home,
-                            library: &library,
-                            secrets: self.secrets.as_ref(),
-                            global_only: true,
-                        },
-                        &mut builder,
-                    )?;
+                if self.backup_global_mcp(
+                    &name,
+                    entries,
+                    &library,
+                    &mut pending_adopted,
+                    &mut builder,
+                )? {
                     backed_up_names.insert(name);
                 }
             }
@@ -543,27 +594,23 @@ impl Kernel {
         }
 
         // 前置校验所有目标项目均已登记且具备清单与锁（结构化报错，明确列出未接入项目）。
-        let registered = crate::registry::load(&self.home)?;
-        let mut seen_targets = BTreeSet::new();
-        let mut target_roots = Vec::new();
-        let mut unregistered = Vec::new();
-        for root in targets {
-            let canon = crate::scanner::fsutil::canonical(root);
-            if !seen_targets.insert(canon) {
-                continue;
-            }
-            if !crate::registry::contains(&registered, root) {
-                unregistered.push(display_path(root, &self.user_home));
-            } else {
-                target_roots.push(root.clone());
-            }
-        }
+        let unregistered: Vec<String> = self
+            .unregistered_targets(targets)?
+            .iter()
+            .map(|root| display_path(root, &self.user_home))
+            .collect();
         if !unregistered.is_empty() {
             return Err(Error::Blocked(format!(
                 "目标项目尚未接入管理，请先接入后再下沉：{}",
                 unregistered.join("、")
             )));
         }
+        let mut seen_targets = BTreeSet::new();
+        let target_roots: Vec<PathBuf> = targets
+            .iter()
+            .filter(|root| seen_targets.insert(canonical(root)))
+            .cloned()
+            .collect();
         let mut loaded_targets = Vec::with_capacity(target_roots.len());
         for root in &target_roots {
             loaded_targets.push(self.manifest_and_lock(root)?);
@@ -648,8 +695,43 @@ impl Kernel {
             builder.subject(one.clone(), None);
         }
 
-        // 1. 先规划全局移除：校验全部资产已收录（NotAdopted）、处理 MCP 明文密钥脱敏，并写入全局变更。
-        let empty_pending = BTreeSet::new();
+        // 1. 还没收录的先在同一份计划里收录（K-04），再规划全局移除。
+        let mut pending_adopted: BTreeSet<ContentHash> = BTreeSet::new();
+        let mut pending_specs: BTreeMap<String, McpSpec> = BTreeMap::new();
+        for (name, kind, _) in &expanded {
+            let global = tools.iter().filter_map(|a| scan.global.get(&a.tool.id));
+            if *kind == Some(AssetKind::Mcp) {
+                let entries: Vec<&McpEntry> = global
+                    .flat_map(|g| g.mcp.iter())
+                    .filter(|m| m.scope == Scope::Global && m.name == *name)
+                    .collect();
+                if let Some((entry, cmd)) = entries
+                    .iter()
+                    .find_map(|e| e.command.as_ref().map(|c| (e, c)))
+                {
+                    let (spec, _) = McpSpec::from_config(name, cmd, &entry.args, &entry.env);
+                    pending_specs.insert(name.clone(), spec);
+                }
+                self.backup_global_mcp(
+                    name,
+                    entries,
+                    &library,
+                    &mut pending_adopted,
+                    &mut builder,
+                )?;
+            } else {
+                let copies: Vec<&SkillCopy> = global
+                    .flat_map(|g| g.skills.iter())
+                    .filter(|s| s.scope == Scope::Global && s.name == *name)
+                    .collect();
+                pending_adopted.extend(crate::materializer::adopt::defer_global_skill_backup(
+                    name,
+                    &copies,
+                    &library,
+                    &mut builder,
+                )?);
+            }
+        }
         crate::materializer::global_remove::plan(
             &crate::materializer::global_remove::RemoveInput {
                 tools,
@@ -662,7 +744,7 @@ impl Kernel {
                 library: &library,
                 secrets: self.secrets.as_ref(),
                 moved_to: &target_roots,
-                pending_adopted: &empty_pending,
+                pending_adopted: &pending_adopted,
             },
             &mut builder,
         )?;
@@ -671,7 +753,13 @@ impl Kernel {
         let mut additions = Vec::with_capacity(expanded.len());
         let mut unknown_sources = Vec::new();
         for (name, kind, fallback) in &expanded {
-            match self.resolve_demote_addition(&library, name, *kind, fallback.as_ref()) {
+            match self.resolve_demote_addition(
+                &library,
+                name,
+                *kind,
+                fallback.as_ref(),
+                pending_specs.get(name),
+            ) {
                 Ok(add) => additions.push(add),
                 Err(Error::Source(_)) => unknown_sources.push(name.clone()),
                 Err(other) => return Err(other),
@@ -679,7 +767,7 @@ impl Kernel {
         }
         if !unknown_sources.is_empty() {
             return Err(Error::Source(format!(
-                "以下资产在技能库中尚未绑定来源，请先绑定来源后再下沉到项目：{}",
+                "以下资产尚未绑定来源，写不进项目清单：{}。没收录的先收录，再在资产库绑定来源后下沉",
                 unknown_sources.join("、")
             )));
         }
@@ -723,6 +811,227 @@ impl Kernel {
             target_names.join("、")
         )));
         Ok(self.issue(builder))
+    }
+
+    /// 这些下沉目标里还没接入方寸的。界面据此给「先接入」入口。
+    pub fn unregistered_targets(&self, targets: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        let registered = crate::registry::load(&self.home)?;
+        let mut seen = BTreeSet::new();
+        Ok(targets
+            .iter()
+            .filter(|root| seen.insert(canonical(root)))
+            .filter(|root| !crate::registry::contains(&registered, root))
+            .cloned()
+            .collect())
+    }
+
+    /// 全局层的一个 MCP 服务还没收录时，在这份计划里先备份进资产库。返回是否排了备份。
+    fn backup_global_mcp(
+        &self,
+        name: &str,
+        entries: Vec<&McpEntry>,
+        library: &Library,
+        pending_adopted: &mut BTreeSet<ContentHash>,
+        builder: &mut PlanBuilder,
+    ) -> Result<bool> {
+        if entries.iter().all(|e| e.command.is_none()) {
+            return Err(Error::Blocked(format!(
+                "{name} 是远程地址型 MCP，暂不支持备份进本机技能库，请直接管理其全局配置"
+            )));
+        }
+        if entries.iter().all(|e| mcp_in_library(library, e)) {
+            return Ok(false);
+        }
+        for entry in &entries {
+            if let Some(cmd) = &entry.command {
+                let (spec, _) = McpSpec::from_config(name, cmd, &entry.args, &entry.env);
+                pending_adopted.insert(spec.hash()?);
+            }
+        }
+        crate::materializer::adopt::plan_mcp(
+            &crate::materializer::adopt::McpAdoptInput {
+                name,
+                entries,
+                user_home: &self.user_home,
+                library,
+                secrets: self.secrets.as_ref(),
+                global_only: true,
+                keeps_config: false,
+            },
+            builder,
+        )?;
+        Ok(true)
+    }
+
+    // ───────────── 释放受管软链 ─────────────
+
+    /// 把全局层和已登记项目里指向资产库的软链换回实体文件，卸载方寸后这些位置照常可读。
+    /// `asset` 给定时只处理这一项。每个范围（全局层、每个项目）一份计划，各自留快照、可回滚；
+    /// 没有要换的时返回空。
+    pub fn plan_release(&self, asset: Option<&str>) -> Result<Vec<ChangePlan>> {
+        self.require_write("release")?;
+        let scan = self.scan();
+        let registered = crate::registry::load(&self.home)?;
+        let library_dir = canonical(&self.home.library_dir());
+        let mut adopted = Adopted::load(&self.home)?;
+
+        // 可能是受管软链的位置 → 资产名。
+        let mut candidates: BTreeMap<PathBuf, String> = BTreeMap::new();
+        let scanned = scan
+            .global
+            .values()
+            .chain(scan.project_items.values().flat_map(|p| p.values()))
+            .flat_map(|c| c.skills.iter())
+            .filter(|s| s.link_target.is_some());
+        for copy in scanned {
+            candidates.insert(copy.dir.clone(), copy.name.clone());
+        }
+        for link in adopted.links.iter().filter(|l| !l.kept) {
+            candidates.insert(link.path.clone(), link.asset.clone());
+        }
+        let mut ledgers: BTreeMap<PathBuf, Ledger> = BTreeMap::new();
+        for project in &registered {
+            let ledger = Ledger::load(&self.home, &project.path)?;
+            for owned in &ledger.paths {
+                let path = project.path.join(&owned.path);
+                if let Some(name) = path.file_name() {
+                    candidates
+                        .entry(path.clone())
+                        .or_insert_with(|| name.to_string_lossy().into_owned());
+                }
+            }
+            ledgers.insert(project.path.clone(), ledger);
+        }
+
+        // 按范围分组：`None` 是全局层。
+        let scope = self.write_scope()?;
+        let mut groups: BTreeMap<Option<PathBuf>, Vec<(PathBuf, PathBuf)>> = BTreeMap::new();
+        let mut skipped = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (path, name) in candidates {
+            if asset.is_some_and(|wanted| wanted != name) {
+                continue;
+            }
+            let Some(object) = library_target(&path, &library_dir) else {
+                continue;
+            };
+            let real = match (path.parent(), path.file_name()) {
+                (Some(parent), Some(file)) => canonical(parent).join(file),
+                _ => continue,
+            };
+            if !seen.insert(real.clone()) {
+                continue;
+            }
+            let project = registered
+                .iter()
+                .filter(|p| real.starts_with(canonical(&p.path)))
+                .max_by_key(|p| canonical(&p.path).components().count())
+                .map(|p| p.path.clone());
+            let writable = if project.is_some() {
+                scope.check(&path).is_ok()
+            } else {
+                scope.check_global(&path).is_ok()
+            };
+            if !writable {
+                skipped.push(format!(
+                    "{}（不在写入范围里）",
+                    display_path(&path, &self.user_home)
+                ));
+            } else if !object.is_dir() {
+                skipped.push(format!(
+                    "{}（资产库里的正本不在了）",
+                    display_path(&path, &self.user_home)
+                ));
+            } else {
+                groups.entry(project).or_default().push((path, object));
+            }
+        }
+        if groups.is_empty() {
+            if skipped.is_empty() {
+                return Ok(Vec::new());
+            }
+            return Err(Error::Blocked(format!(
+                "没有能换回的软链：{}",
+                skipped.join("、")
+            )));
+        }
+
+        // 收录台账只在第一份计划里改一次：几份计划改同一个文件会互相作废。
+        let released: BTreeSet<&PathBuf> = groups.values().flatten().map(|(p, _)| p).collect();
+        let before = adopted.links.len();
+        adopted
+            .links
+            .retain(|l| l.kept || !released.contains(&l.path));
+        let mut adopted_text = (adopted.links.len() != before)
+            .then(|| adopted.to_toml())
+            .transpose()?;
+
+        let mut plans = Vec::with_capacity(groups.len());
+        for (project, links) in groups {
+            let (label, snapshot) = match &project {
+                Some(root) => (
+                    crate::scanner::project_name(root),
+                    SnapshotScope::Project(root.clone()),
+                ),
+                None => ("全局层".to_owned(), SnapshotScope::Global),
+            };
+            let mut builder = PlanBuilder::new(
+                format!("换回实体文件：{label} {} 处", links.len()),
+                RecordKind::Sync,
+                snapshot,
+            );
+            for (path, object) in &links {
+                let files = crate::library::content::hashed_files(object);
+                builder.set_require_global(project.is_none());
+                let dir = builder.dir(
+                    path,
+                    format!(
+                        "删掉指向资产库的软链，换回实体目录（{} 个文件）",
+                        files.len()
+                    ),
+                );
+                builder.set_require_global(false);
+                dir?;
+                for file in files {
+                    builder.write_file_mode(
+                        &path.join(&file.rel),
+                        file.bytes,
+                        released_mode(&file.source),
+                        "从资产库拷出",
+                    )?;
+                }
+            }
+            if let Some(root) = &project
+                && let Some(ledger) = ledgers.get_mut(root)
+            {
+                let before = ledger.paths.len();
+                ledger
+                    .paths
+                    .retain(|owned| !links.iter().any(|(p, _)| *p == root.join(&owned.path)));
+                if ledger.paths.len() != before {
+                    builder.write_file(
+                        &Ledger::file(&self.home, root),
+                        ledger.to_toml()?.into_bytes(),
+                        "同步台账：去掉换回实体文件的位置",
+                    )?;
+                }
+            }
+            if let Some(text) = adopted_text.take() {
+                builder.write_file(
+                    &Adopted::file(&self.home),
+                    text.into_bytes(),
+                    "收录台账：去掉换回实体文件的位置",
+                )?;
+            }
+            if !skipped.is_empty() && plans.is_empty() {
+                builder.note(PlanNote::warning(format!(
+                    "以下软链没有换回：{}",
+                    skipped.join("、")
+                )));
+            }
+            plans.push(self.issue(builder));
+        }
+        Ok(plans)
     }
 
     // ───────────── 本地来源与绑定来源（§6.1 #11） ─────────────
@@ -803,7 +1112,8 @@ impl Kernel {
                 }
             })
             .collect();
-        if market && !query.is_empty() {
+        // 像本机路径的搜索词不联网。
+        if market && !query.is_empty() && !crate::library::market::looks_like_path(query) {
             // B17：只读模式禁止发起联网市场搜索。
             self.require_write("search_assets(market)")?;
             for hit in crate::library::market::search(query)? {
@@ -1080,6 +1390,7 @@ impl Kernel {
         asset: &str,
         kind: Option<AssetKind>,
         fallback_source: Option<&SourceRef>,
+        pending_spec: Option<&McpSpec>,
     ) -> Result<Addition> {
         let entries: Vec<_> = library
             .entries()?
@@ -1115,15 +1426,35 @@ impl Kernel {
                 },
             ));
         }
+        // 这份计划里才收录的：资产库还没有，按全局配置现算。
+        if kind == Some(AssetKind::Mcp)
+            && let Some(spec) = pending_spec
+        {
+            return Ok(Addition::Mcp(
+                asset.to_owned(),
+                McpDecl {
+                    command: spec.command.clone(),
+                    args: spec.args.clone(),
+                    env: spec.env.clone(),
+                },
+            ));
+        }
         if let Some(source) = fallback_source {
             return Ok(Addition::Skill(asset.to_owned(), skill_decl(source)));
         }
-        Err(Error::NotAdopted(asset.to_owned()))
+        Err(Error::Source(format!("{asset} 来源未知")))
     }
 
     fn resolve_addition(&self, library: &Library, asset: &str) -> Result<Addition> {
         if asset.is_empty() {
             return Err(Error::NotFound("要加的资产".to_owned()));
+        }
+        // C-15：像路径的输入不当名字处理，更不发给 skills.sh。
+        if crate::library::market::looks_like_path(asset) {
+            return Err(Error::Source(format!(
+                "{} 是本机路径，不会拿去搜索。{ADD_FORMS}",
+                echo(asset)
+            )));
         }
         if let Some((source, name)) = asset.rsplit_once('@') {
             let source = if source.contains(':') {
@@ -1164,6 +1495,13 @@ impl Kernel {
                     env: spec.env,
                 },
             ));
+        }
+        // 只有 skill 名字写法的输入才发给 skills.sh；本机真有这个路径的也不发。
+        if !crate::library::market::looks_like_name(asset) || Path::new(asset).exists() {
+            return Err(Error::Source(format!(
+                "资产库里没有 {}，它也不是能去 skills.sh 搜的 skill 名称。{ADD_FORMS}",
+                echo(asset)
+            )));
         }
         let hits = crate::library::market::search(asset)?;
         let exact: Vec<_> = hits.iter().filter(|h| h.name == asset).collect();
@@ -1221,6 +1559,59 @@ fn mcp_in_library(library: &Library, entry: &McpEntry) -> bool {
 }
 
 /// 扫描里叫这个名字的 skill 副本与 MCP 条目。`global_only` 时只取全局层。
+/// `fangcun add` 认的几种写法，写在错误里。
+const ADD_FORMS: &str = "可以写 skill 名称（如 tdd）、<owner>/<repo>@<名称> 或 local:<来源名>@<名称>；本机目录先在「+ 添加」里绑定成本地来源";
+
+/// 报错里回显用户输入：像密钥的不回显。
+fn echo(input: &str) -> &str {
+    if crate::secrets::looks_like_secret("name", input)
+        || crate::secrets::looks_like_arg_secret(input)
+    {
+        "这个输入"
+    } else {
+        input
+    }
+}
+
+/// 本地仓库 `skills/` 下叫这个名字的源目录。
+fn repo_copies<'a>(scan: &'a Scan, asset: &str) -> Vec<&'a SkillCopy> {
+    scan.repo_skills
+        .iter()
+        .filter(|s| s.name == asset)
+        .collect()
+}
+
+/// [`Kernel::settle_duplicates`] 判为「都已收录」、且这次扫描里没有处理记录的发现。
+fn is_settled_duplicate(finding: &Finding) -> bool {
+    finding.category == FindingCategory::Duplicate
+        && finding.status == FindingStatus::Pending
+        && !finding.ready
+        && finding.action.is_empty()
+}
+
+/// `path` 是软链且直接指向资产库里时，返回指向的位置。经别的软链间接指过去的不算。
+fn library_target(path: &Path, library_dir: &Path) -> Option<PathBuf> {
+    let link = std::fs::read_link(path).ok()?;
+    let joined = path.parent()?.join(link);
+    let parent = canonical(joined.parent()?);
+    let target = parent.join(joined.file_name()?);
+    target.starts_with(library_dir).then_some(target)
+}
+
+/// 换回的文件保留可执行位，并保证属主可写。
+fn released_mode(source: &Path) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(source).map_or(0o644, |m| (m.permissions().mode() & 0o777) | 0o200)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = source;
+        0o644
+    }
+}
+
 fn named_copies<'a>(
     scan: &'a crate::scanner::Scan,
     asset: &str,

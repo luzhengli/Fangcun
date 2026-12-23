@@ -1298,7 +1298,7 @@ fn demote_global_moves_skill_and_mcp_to_multiple_projects_and_rolls_back_atomica
     let sync2 = k.plan_sync(&proj2).unwrap();
     k.apply(&sync2).unwrap();
 
-    // 2. 全局未收录 skill 必须报 NotAdopted。
+    // 2. 全局未收录、又查不到来源的 skill 下沉不了：清单里写不出来源（收录会在同一份计划里做，K-04）。
     let global_skill = f.user_home.join(".claude/skills/tdd");
     write(
         &global_skill.join("SKILL.md"),
@@ -1307,7 +1307,7 @@ fn demote_global_moves_skill_and_mcp_to_multiple_projects_and_rolls_back_atomica
     let k = kernel(&f);
     assert!(matches!(
         k.plan_demote_global(&["tdd".to_owned()], &[f.proj.clone(), proj2.clone()]),
-        Err(crate::Error::NotAdopted(_))
+        Err(crate::Error::Source(_))
     ));
 
     // 3. 全局放入带明文密钥的 MCP（~/.claude.json）先收编进资产库，再原子下沉到两个项目。

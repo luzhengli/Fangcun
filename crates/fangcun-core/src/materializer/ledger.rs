@@ -191,7 +191,9 @@ pub fn redactions(
 }
 
 /// 配置文件里 `path` 那个服务的敏感字段（支持 `env.<var>`、`headers.<key>`、`oauth.clientSecret` 以及 JSONC）。
+/// `var` 是变量名、请求头名，或写成 `headers.<key>`。
 fn env_value(file: &Path, path: &[String], var: &str) -> Option<String> {
+    let var = var.strip_prefix("headers.").unwrap_or(var);
     let text = fs::read_to_string(file).ok()?;
     if file.extension().is_some_and(|e| e == "toml") {
         let root: toml::Value = toml::from_str(&text).ok()?;
@@ -243,7 +245,8 @@ fn env_value(file: &Path, path: &[String], var: &str) -> Option<String> {
     None
 }
 
-/// 收编换过的位置（M1-12）：原来是一份副本，现在是指向资产库的软链。
+/// 收编过的位置（M1-12）：原来是一份副本，现在是指向资产库的软链；
+/// 拷入仓库的项目里实体文件保留原样，只记在这里（`kept`）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Adopted {
     #[serde(default, rename = "link", skip_serializing_if = "Vec::is_empty")]
@@ -257,6 +260,9 @@ pub struct AdoptedLink {
     pub path: PathBuf,
     pub asset: String,
     pub hash: String,
+    /// 实体文件留在原位没有换成软链（拷入仓库的项目）。旧台账没有这个键。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 impl Adopted {
