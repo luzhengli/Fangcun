@@ -440,7 +440,7 @@ impl Kernel {
                 changes.check()?;
                 if !changes.ignored.is_empty() {
                     builder.note(PlanNote::warning(format!(
-                        "{} 被源仓库的忽略规则挡住，不写回源仓库，本项目里保留",
+                        "{} 被源仓库的忽略规则挡住，不写回源仓库，本项目里保留。换台机器还原时没有这些文件，会报内容对不上",
                         changes.ignored.join("、")
                     )));
                 }
