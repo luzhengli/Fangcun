@@ -9,25 +9,39 @@ import { kernel } from "@/ipc/commands";
 import { useProjects } from "@/ipc/queries";
 import type { ProjectSummary } from "@/ipc/types";
 import { useModals } from "@/state/modals";
+import { useUi } from "@/state/ui";
+import {
+  USAGE_UNREAD_REASON,
+  UsageUnreadNotice,
+  usageBasis,
+  useCrossToolUsage,
+} from "../workflow/crossToolUsage";
 import { showWritten } from "../workflow/success";
 import { PlanDialog } from "./planFlow";
 
 export function DemoteModal({
   assets,
   title,
-  usedByProjects,
   onClose,
 }: {
   assets: string[];
   title: string;
-  /** 近 30 天用过它的项目。按路径认，名称会重。 */
-  usedByProjects: { name: string; path: string }[];
   onClose: () => void;
 }) {
   const openModal = useModals((s) => s.openModal);
-  const [picked, setPicked] = useState<string[] | null>(null);
+  const tool = useUi((s) => s.globalTool);
+  // 人点过的勾选框单独记：没点过的跟着合并后的名单走。
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
 
-  const used = (p: ProjectSummary) => usedByProjects.some((u) => u.path === p.path);
+  // 下沉按名字从各工具的全局层移除技能和 MCP 服务，两类的使用记录都算。
+  const usage = useCrossToolUsage(
+    tool,
+    (r) =>
+      r.kind !== "instruction" &&
+      (assets.includes(r.name) || r.members.some((m) => assets.includes(m))),
+  );
+  // 按路径认，名称会重。
+  const used = (p: ProjectSummary) => usage.used.some((u) => u.path === p.path);
   const projectsQuery = useProjects();
   const candidates = projectsQuery.data?.filter((p) => p.registered || used(p));
   const ids = candidates?.map((p) => p.id);
@@ -43,26 +57,27 @@ export function DemoteModal({
   const loaded = candidates !== undefined && unregisteredQuery.data !== undefined;
   const connected = loaded ? candidates.filter((p) => !unregistered.has(p.id)) : [];
   const selectable = connected.filter((p) => !p.missing);
-  const targets = selectable.filter((p) => (picked ? picked.includes(p.id) : used(p)));
+  const targets = selectable.filter((p) => picked[p.id] ?? used(p));
   const targetRoots = targets.map((p) => p.id);
   const needsConnect = loaded ? candidates.filter((p) => unregistered.has(p.id) && used(p)) : [];
   const gone = connected.filter((p) => p.missing && used(p));
   const unknown = loaded
-    ? usedByProjects.filter((u) => !projectsQuery.data?.some((p) => p.path === u.path))
+    ? usage.used.filter((u) => !projectsQuery.data?.some((p) => p.path === u.path))
     : [];
 
-  const notReady = !loaded
-    ? "项目列表还没读到"
-    : selectable.length === 0
-      ? "没有可以写入的项目"
-      : targetRoots.length === 0
-        ? "至少勾选一个项目"
-        : null;
+  const notReady = usage.blocked
+    ? USAGE_UNREAD_REASON
+    : !loaded
+      ? "项目列表还没读到"
+      : !usage.complete
+        ? "使用记录还没读到"
+        : selectable.length === 0
+          ? "没有可以写入的项目"
+          : targetRoots.length === 0
+            ? "至少勾选一个项目"
+            : null;
 
-  const toggle = (id: string) =>
-    setPicked(
-      targetRoots.includes(id) ? targetRoots.filter((t) => t !== id) : [...targetRoots, id],
-    );
+  const toggle = (id: string) => setPicked({ ...picked, [id]: !targetRoots.includes(id) });
 
   return (
     <PlanDialog
@@ -85,6 +100,8 @@ export function DemoteModal({
       <p className="m-0 text-[12.5px] text-tx-1">
         把 {assets.length} 项写进所选项目的清单，并从全局层移除；未收录的先收录。
       </p>
+      <p className="m-0 text-[11.5px] text-tx-3">{usageBasis(usage)}</p>
+      <UsageUnreadNotice usage={usage} />
       <QueryState
         query={combineQueries(projectsQuery, unregisteredQuery)}
         loadingText="正在读取项目…"

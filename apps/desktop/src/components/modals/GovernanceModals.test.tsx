@@ -4,7 +4,8 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IpcError } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
-import type { Change, ChangePlan, ProjectSummary, SettingsForm } from "@/ipc/types";
+import type { Change, ChangePlan, ProjectSummary, SettingsForm, ToolId } from "@/ipc/types";
+import { globalOverview, globalRow } from "@/pages/shared/testData";
 import { useDrafts } from "@/state/drafts";
 import { type ActiveModalState, useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
@@ -50,6 +51,17 @@ function plan(changes: Change[], extra: Partial<ChangePlan> = {}): ChangePlan {
 
 const change = (op: Change["op"], path: string, detail = ""): Change => ({ op, path, detail });
 
+/** 某个工具的全局层：`tdd` 被这些项目用过。 */
+function usedIn(tool: ToolId, users: string[]) {
+  const usage = users.map((name) => ({
+    name,
+    path: `~/w/${name}`,
+    mark: "used" as const,
+    triggers: 1,
+  }));
+  return globalOverview(tool, [globalRow("tdd", { status: "suggest-bundle", usage })]);
+}
+
 function open(modal: Exclude<ActiveModalState, null>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -72,6 +84,7 @@ beforeEach(() => {
   useDrafts.setState({ byProject: {} });
   vi.spyOn(kernel, "settings").mockResolvedValue(SETTINGS);
   vi.spyOn(kernel, "tools").mockResolvedValue([]);
+  vi.spyOn(kernel, "globalOverview").mockImplementation(async (tool) => usedIn(tool, []));
   vi.spyOn(kernel, "projects").mockResolvedValue([]);
   vi.spyOn(kernel, "unregisteredTargets").mockResolvedValue([]);
   vi.spyOn(kernel, "localSources").mockResolvedValue([]);
@@ -83,17 +96,12 @@ afterEach(() => {
 });
 
 describe("下沉到在用项目（D-43、J-03）", () => {
-  const demote = {
-    kind: "demote" as const,
-    assets: ["tdd"],
-    title: "tdd",
-    usedByProjects: [
-      { name: "alpha", path: "~/w/alpha" },
-      { name: "beta", path: "~/w/beta" },
-    ],
-  };
+  const demote = { kind: "demote" as const, assets: ["tdd"], title: "tdd" };
 
   function three() {
+    vi.spyOn(kernel, "globalOverview").mockImplementation(async (tool) =>
+      usedIn(tool, ["alpha", "beta"]),
+    );
     vi.spyOn(kernel, "projects").mockResolvedValue([
       project("alpha"),
       project("beta", { registered: false }),
@@ -187,6 +195,106 @@ describe("下沉到在用项目（D-43、J-03）", () => {
     const dialog = await open(demote);
     await within(dialog).findByText("~/.agents/skills/tdd");
     expect(within(dialog).getAllByText(/共享目录/)).toHaveLength(1);
+  });
+
+  describe("移出全局影响所有工具：合并每个检测到的工具的使用记录", () => {
+    function two(codex: () => Promise<ReturnType<typeof usedIn>>, claude: string[] = ["alpha"]) {
+      vi.spyOn(kernel, "tools").mockResolvedValue([
+        { id: "claude-code", name: "Claude Code", support: "full", detected: true },
+        { id: "codex", name: "Codex", support: "full", detected: true },
+        { id: "antigravity", name: "Antigravity", support: "full", detected: false },
+      ]);
+      vi.spyOn(kernel, "projects").mockResolvedValue([
+        project("alpha"),
+        project("beta"),
+        project("gamma"),
+      ]);
+      const overview = vi
+        .spyOn(kernel, "globalOverview")
+        .mockImplementation(async (tool) => (tool === "codex" ? codex() : usedIn(tool, claude)));
+      const planDemote = vi
+        .spyOn(kernel, "planDemoteGlobal")
+        .mockImplementation(async (_a, roots) =>
+          plan(roots.map((r) => change("modify", `${r}/fangcun.toml`, "加入 tdd"))),
+        );
+      return { overview, planDemote };
+    }
+    const checkbox = (dialog: HTMLElement, name: string) =>
+      within(dialog).getByRole("checkbox", { name: new RegExp(name) });
+
+    it("默认勾选合并后的名单，没检测到的工具不读", async () => {
+      const { overview, planDemote } = two(async () => usedIn("codex", ["alpha", "beta"]));
+      const dialog = await open(demote);
+      await within(dialog).findByText("/w/beta/fangcun.toml");
+      expect(planDemote.mock.calls).toEqual([[["tdd"], ["/w/alpha", "/w/beta"]]]);
+      expect(dialog).toHaveTextContent("按 Claude Code、Codex 的记录合起来判断");
+      expect(checkbox(dialog, "gamma")).not.toBeChecked();
+      expect(overview).not.toHaveBeenCalledWith("antigravity");
+    });
+
+    it("有工具的记录读不到：写明并禁止下沉，重试读到后放开", async () => {
+      let fail = true;
+      const { planDemote } = two(async () => {
+        if (fail) throw new IpcError({ code: "io", message: "扫描失败" });
+        return usedIn("codex", ["beta"]);
+      });
+      const dialog = await open(demote);
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert).toHaveTextContent("读不到 Codex 的使用记录（扫描失败）");
+      expect(primary(dialog)).toBeDisabled();
+      expect(within(dialog).getByText("有工具的使用记录读不到，不能移出全局")).toBeInTheDocument();
+      expect(planDemote).not.toHaveBeenCalled();
+
+      fail = false;
+      fireEvent.click(within(alert).getByRole("button", { name: "重试" }));
+      await within(dialog).findByText("/w/beta/fangcun.toml");
+      expect(planDemote.mock.calls).toEqual([[["tdd"], ["/w/alpha", "/w/beta"]]]);
+      await waitFor(() => expect(primary(dialog)).toBeEnabled());
+    });
+
+    it("某个工具没有使用记录时写明名单不含它", async () => {
+      two(async () => ({ ...usedIn("codex", []), hasUsage: false }));
+      const dialog = await open(demote);
+      expect(await within(dialog).findByText(/Codex 没有近 30 天的使用记录/)).toBeInTheDocument();
+    });
+
+    it("人改过的勾选不被后到的记录冲掉，没改过的跟着名单走", async () => {
+      let arrive: () => void = () => {};
+      const { planDemote } = two(
+        () =>
+          new Promise((resolve) => {
+            arrive = () => resolve(usedIn("codex", ["alpha", "beta"]));
+          }),
+      );
+      const dialog = await open(demote);
+      await waitFor(() => expect(checkbox(dialog, "alpha")).toBeChecked());
+      fireEvent.click(checkbox(dialog, "alpha"));
+      fireEvent.click(checkbox(dialog, "gamma"));
+      expect(within(dialog).getByText("使用记录还没读到")).toBeInTheDocument();
+      expect(planDemote).not.toHaveBeenCalled();
+
+      await act(async () => arrive());
+      await within(dialog).findByText("/w/beta/fangcun.toml");
+      expect(checkbox(dialog, "alpha")).not.toBeChecked();
+      expect(checkbox(dialog, "beta")).toBeChecked();
+      expect(checkbox(dialog, "gamma")).toBeChecked();
+      expect(planDemote.mock.calls).toEqual([[["tdd"], ["/w/beta", "/w/gamma"]]]);
+    });
+
+    it("下沉 MCP 服务时按 MCP 行的记录勾选", async () => {
+      vi.spyOn(kernel, "projects").mockResolvedValue([project("alpha"), project("beta")]);
+      vi.spyOn(kernel, "globalOverview").mockImplementation(async (tool) =>
+        globalOverview(tool, [
+          globalRow("github", {
+            kind: "mcp",
+            usage: [{ name: "beta", path: "~/w/beta", mark: "used", triggers: 1 }],
+          }),
+        ]),
+      );
+      const planDemote = vi.spyOn(kernel, "planDemoteGlobal").mockResolvedValue(plan([]));
+      await open({ kind: "demote", assets: ["github"], title: "github" });
+      await waitFor(() => expect(planDemote).toHaveBeenCalledWith(["github"], ["/w/beta"]));
+    });
   });
 });
 

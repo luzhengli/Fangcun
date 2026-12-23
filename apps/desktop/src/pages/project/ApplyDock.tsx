@@ -8,7 +8,13 @@ import { cn } from "@/components/ui/cn";
 import { InfoPopover, PopMuted, PopRow } from "@/components/ui/InfoPopover";
 import { IpcError } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite, useReadOnly, useReadOnlyReason, useSyncPlan } from "@/ipc/queries";
+import {
+  invalidateAfterWrite,
+  keys,
+  useReadOnly,
+  useReadOnlyReason,
+  useSyncPlan,
+} from "@/ipc/queries";
 import type { ChangeExt, EffectiveContextExt, ToolId } from "@/ipc/types";
 import { agentDisplayName, describeWriteFailure, fmtK } from "@/lib/format";
 import {
@@ -219,14 +225,22 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
       try {
         applied = await kernel.applyPlan(freshPlan);
       } catch (err) {
+        // 计划只能应用一次：这个项目缓存着的计划一律作废，放弃改动后再改也不会拿到它。
+        const replanned = client.invalidateQueries({ queryKey: keys.syncPlan(projectRoot) });
         if (
           err instanceof IpcError &&
           (err.code === "stale-plan" || err.code === "plan-not-found")
         ) {
           markStale(projectRoot, true);
+          if (!mounted.current) {
+            const why = err.code === "stale-plan" ? "文件在预览之后变了" : "这份预览已经过期";
+            showError(
+              `写入 ${context.projectName} 的改动失败：${why}，没有写入。回到 ${context.projectName} 的项目页，按最新配置重算后写入`,
+            );
+          }
           return;
         }
-        // 计划用过即作废：换一份新的并展开清单，核对后由人再点「写入」。
+        // 换一份新的并展开清单，核对后由人再点「写入」。
         const message = describeWriteFailure(`写入 ${context.projectName} 的改动失败`, err);
         markFailed(projectRoot, message);
         setCollapsedFor(null);
@@ -234,7 +248,7 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
         if (!mounted.current) {
           showError(`${message}。回到 ${context.projectName} 的项目页，核对变更计划后写入`);
         }
-        await syncPlanQuery.refetch();
+        await replanned;
         return;
       }
       clearAppliedEdits(projectRoot, appliedSnapshot);
@@ -260,7 +274,6 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
     projectRoot,
     readOnly,
     showError,
-    syncPlanQuery.refetch,
     warnings,
   ]);
 

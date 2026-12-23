@@ -10,7 +10,15 @@ import { IpcError } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
 import { keys } from "@/ipc/queries";
 import type { Applied, ChangePlan, LocalSourceInfo, ProjectSummary } from "@/ipc/types";
-import { libraryOverview, libraryRow, plan, project, SETTINGS } from "@/pages/shared/testData";
+import {
+  globalOverview,
+  globalRow,
+  libraryOverview,
+  libraryRow,
+  plan,
+  project,
+  SETTINGS,
+} from "@/pages/shared/testData";
 import { useDrafts } from "@/state/drafts";
 import { type ActiveModalState, useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
@@ -65,6 +73,14 @@ async function startWrite(dialog: HTMLElement) {
   return { write, apply };
 }
 
+/** 全局层的 `tdd` 被这些项目用过。 */
+function usedBy(users: { name: string; path: string }[]) {
+  const usage = users.map((u) => ({ ...u, mark: "used" as const, triggers: 1 }));
+  vi.spyOn(kernel, "globalOverview").mockImplementation(async (tool) =>
+    globalOverview(tool, [globalRow("tdd", { status: "suggest-bundle", usage })]),
+  );
+}
+
 /** 写的过程中弹窗被换成另一个。 */
 function replaceModal() {
   act(() => useModals.getState().openModal({ kind: "local-source" }));
@@ -78,23 +94,20 @@ beforeEach(() => {
   useDrafts.setState({ byProject: {} });
   vi.spyOn(kernel, "settings").mockResolvedValue(SETTINGS);
   vi.spyOn(kernel, "localSources").mockResolvedValue([]);
+  vi.spyOn(kernel, "tools").mockResolvedValue([]);
 });
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe("写入进行中（d1-1）", () => {
-  const demote = {
-    kind: "demote" as const,
-    assets: ["tdd"],
-    title: "tdd",
-    usedByProjects: [
-      { name: "alpha", path: "~/w/alpha" },
-      { name: "beta", path: "~/w/beta" },
-    ],
-  };
+  const demote = { kind: "demote" as const, assets: ["tdd"], title: "tdd" };
 
   function demoteProjects() {
+    usedBy([
+      { name: "alpha", path: "~/w/alpha" },
+      { name: "beta", path: "~/w/beta" },
+    ]);
     const list = [
       at("alpha", "~/w/alpha"),
       at("beta", "~/w/beta", { registered: false }),
@@ -335,13 +348,9 @@ describe("下沉按路径认在用项目（d1-8）", () => {
       at("app", "~/personal/app"),
     ]);
     vi.spyOn(kernel, "unregisteredTargets").mockResolvedValue([]);
+    usedBy([{ name: "app", path: "~/work/app" }]);
     const planDemote = vi.spyOn(kernel, "planDemoteGlobal").mockImplementation(onePlan);
-    const { dialog } = await open({
-      kind: "demote",
-      assets: ["tdd"],
-      title: "tdd",
-      usedByProjects: [{ name: "app", path: "~/work/app" }],
-    });
+    const { dialog } = await open({ kind: "demote", assets: ["tdd"], title: "tdd" });
     await waitFor(() => expect(planDemote).toHaveBeenCalled());
     expect(planDemote.mock.calls).toEqual([[["tdd"], ["~/work/app"]]]);
     expect(within(dialog).getByRole("checkbox", { name: /~\/work\/app/ })).toBeChecked();

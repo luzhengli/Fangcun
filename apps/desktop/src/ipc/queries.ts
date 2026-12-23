@@ -10,6 +10,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { errorText } from "@/lib/format";
 import { IpcError } from "./client";
 import { kernel } from "./commands";
 import type {
@@ -438,20 +439,29 @@ export function useSettingsIssue() {
 export const SETTINGS_ISSUE_REASON =
   "启动时没读出设置文件，现在仍是只读模式：改好文件后退出方寸（⌘Q）再打开，或在设置里改任一项重新保存设置";
 
-export function useReadOnly(): boolean {
+/**
+ * 不能写入的原因，能写时为 `null`。按钮和写入弹窗都从这里拿，判定顺序只有这一份。
+ * 设置里开了只读时写 `readOnlyText`。
+ */
+export function useBlockReason(readOnlyText: string): string | null {
   const settings = useSettings();
   const issue = useSettingsIssue();
-  if (settings.isLoading || settings.isError || !settings.data) return true;
+  if (settings.data?.readOnly) return readOnlyText;
+  if (settings.isError) return `读取设置失败：${errorText(settings.error)}`;
+  if (!settings.data) return "正在读取设置";
+  if (issue.data) return SETTINGS_ISSUE_REASON;
+  if (issue.data === null) return null;
   // 启动时读没读出来还不知道，也按不能写。
-  if (issue.data !== null) return true;
-  return settings.data.readOnly;
+  return issue.isError ? `读取设置状态失败：${errorText(issue.error)}` : "正在读取设置";
 }
 
-/** 按钮上写的不能写原因：卡在启动时的设置问题上写它，其余用调用处自己的那句。 */
+export function useReadOnly(): boolean {
+  return useBlockReason("") !== null;
+}
+
+/** 按钮上写的不能写原因：设置里开了只读时写调用处自己的那句，其余写实际原因。 */
 export function useReadOnlyReason(fallback: string): string {
-  const readOnlyInFile = useSettings().data?.readOnly === true;
-  const issue = useSettingsIssue().data;
-  return issue && !readOnlyInFile ? SETTINGS_ISSUE_REASON : fallback;
+  return useBlockReason(fallback) ?? fallback;
 }
 
 export function useSaveSettings() {

@@ -253,10 +253,15 @@ describe("全局默认：动作", () => {
   });
 
   it("来源未知、没有使用记录的行只建议收录，不写 0 个项目", async () => {
-    setup([
+    const rows = [
       globalRow("orphan", { status: "unknown-source", source: null, usedBy: 0 }),
-      globalRow("off", { status: "disabled", usedBy: 0 }),
-    ]);
+      globalRow("off", { status: "disabled", usedBy: null }),
+    ];
+    const spies = setup(rows);
+    spies.global.mockImplementation(async (tool) => ({
+      ...globalOverview(tool, rows),
+      hasUsage: false,
+    }));
     open();
     for (const name of ["orphan", "off"]) {
       const row = await globalItem(name);
@@ -264,6 +269,20 @@ describe("全局默认：动作", () => {
       expect(within(row).queryByRole("button", { name: /移出/ })).not.toBeInTheDocument();
       expect(row).not.toHaveTextContent("0 个项目");
     }
+  });
+
+  it("能不能写使用项目数看 hasUsage，不看行状态", async () => {
+    setup([
+      globalRow("shadowed", { status: "overridden" }),
+      globalRow("orphan", { status: "unknown-source", source: null }),
+      globalRow("off", { status: "disabled", usedBy: null }),
+    ]);
+    open();
+    for (const name of ["shadowed", "orphan"]) {
+      expect(await globalItem(name)).toHaveTextContent("近 30 天使用：0 个项目");
+    }
+    // 停用的项不统计使用项目数。
+    expect(await globalItem("off")).not.toHaveTextContent("0 个项目");
   });
 
   it("从未使用的行照常写 0 个项目并给移出", async () => {
@@ -427,7 +446,9 @@ describe("只读与读取失败", () => {
     open();
     await globalItem("pdf");
     const add = screen.getByRole("button", { name: "添加" });
-    await waitFor(() => expect(add.getAttribute("title")).toMatch(/退出方寸（⌘Q）再打开.*在设置里/));
+    await waitFor(() =>
+      expect(add.getAttribute("title")).toMatch(/退出方寸（⌘Q）再打开.*在设置里/),
+    );
     expect(add).toBeDisabled();
   });
 

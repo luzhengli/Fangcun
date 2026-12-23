@@ -21,7 +21,6 @@ import {
   useReadOnly,
   useReadOnlyReason,
   useSecrets,
-  useSettings,
 } from "@/ipc/queries";
 import type { AssetHit, AssetKind, ChangePlan, CustomMcpInput, LibraryRow } from "@/ipc/types";
 import { copyAndReport } from "@/lib/copy";
@@ -95,10 +94,7 @@ export function AddAssetModal({
   const showError = useToast((s) => s.showError);
   const openModal = useModals((s) => s.openModal);
 
-  const settingsQuery = useSettings();
   const canWrite = !useReadOnly();
-  // 设置还没读到时先不说是只读。
-  const readOnly = settingsQuery.data !== undefined && !canWrite;
   const readOnlyReason = useReadOnlyReason("只读模式下不联网搜索。");
 
   const projectsQuery = useProjects();
@@ -504,8 +500,10 @@ export function AddAssetModal({
               </Button>
             </div>
 
-            {readOnly ? (
-              <div className="text-[12px] text-tx-2">{readOnlyReason}</div>
+            {!canWrite ? (
+              <div data-testid="search-blocked" className="text-[12px] text-tx-2">
+                {readOnlyReason}
+              </div>
             ) : source.type === "path" ? (
               <div className="text-[12px] text-tx-2">
                 本机路径不会发给 skills.sh。本机目录要先添加为本地来源。

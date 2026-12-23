@@ -106,14 +106,7 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
         />
       );
     case "demote":
-      return (
-        <DemoteModal
-          assets={modal.assets}
-          title={modal.title}
-          usedByProjects={modal.usedByProjects}
-          onClose={closeModal}
-        />
-      );
+      return <DemoteModal assets={modal.assets} title={modal.title} onClose={closeModal} />;
     case "global-remove":
       return <GlobalRemoveModal tool={modal.tool} items={modal.items} onClose={closeModal} />;
     case "backup-keep":
