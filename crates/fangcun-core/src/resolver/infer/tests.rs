@@ -238,7 +238,7 @@ fn init_from_existing_writes_manifest_lock_and_registry() {
 
     // 再登记一次没有变更；锁也已是最新。
     let again = kernel.plan_init(&f.proj, true, None).unwrap();
-    assert_eq!(again.title, "proj 已经登记过");
+    assert_eq!(again.title, "proj 已经接入");
     assert!(again.changes.is_empty());
     assert!(kernel.plan_lock(&f.proj).unwrap().changes.is_empty());
     assert!(
