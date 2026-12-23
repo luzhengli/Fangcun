@@ -7,7 +7,8 @@ import { cn } from "@/components/ui/cn";
 import { QueryState } from "@/components/ui/QueryState";
 import { Sheet } from "@/components/ui/Sheet";
 import { useEffectiveContext, useObservedInspection, useReadOnly } from "@/ipc/queries";
-import { copyText, errorText, fmtK } from "@/lib/format";
+import { copyAndReport } from "@/lib/copy";
+import { errorText, fmtK } from "@/lib/format";
 import { ItemActionButtons } from "@/pages/project/ItemActions";
 import {
   describeItemState,
@@ -20,7 +21,6 @@ import {
 import { VersionPolicyDialog } from "@/pages/project/VersionPolicyDialog";
 import { useProjectDraft } from "@/state/drafts";
 import { useModals } from "@/state/modals";
-import { useToast } from "@/state/toast";
 
 function kindLabel(kind: string): string {
   if (kind === "mcp") return "MCP";
@@ -34,7 +34,6 @@ export function DetailDrawer() {
   const closeDrawer = useModals((s) => s.closeDrawer);
   const openDrawer = useModals((s) => s.openDrawer);
   const readOnly = useReadOnly();
-  const showToast = useToast((s) => s.show);
   const draft = useProjectDraft(drawer?.projectRoot);
 
   /** 正在改哪一项的版本策略；换一项看时弹窗跟着关。 */
@@ -294,13 +293,7 @@ export function DetailDrawer() {
 
         <div className="flex items-center justify-between px-0.5 py-1">
           <span className="text-[12px] text-tx-3">命令行查看</span>
-          <Button
-            size="sm"
-            onClick={async () => {
-              await copyText(cliCmd);
-              showToast(`✓ 已复制：${cliCmd}`);
-            }}
-          >
+          <Button size="sm" onClick={() => void copyAndReport(cliCmd, `✓ 已复制：${cliCmd}`)}>
             <CopyIcon />
             <span>复制命令</span>
           </Button>
@@ -311,7 +304,6 @@ export function DetailDrawer() {
         <VersionPolicyDialog
           projectRoot={projectRoot}
           item={item}
-          readOnly={readOnly}
           onClose={() => setPolicyItemId(null)}
         />
       ) : null}

@@ -479,7 +479,7 @@ describe("DriftModal", () => {
     open();
 
     fireEvent.click(await screen.findByRole("radio", { name: /还原锁定版/ }));
-    expect(await screen.findByText("当前是只读模式，不能写入")).toBeInTheDocument();
+    expect(await screen.findByText("只读模式，不写入任何文件")).toBeInTheDocument();
     expect(primary()).toBeDisabled();
     expect(spy).not.toHaveBeenCalled();
   });
@@ -1060,6 +1060,21 @@ describe("改动类弹窗的边界", () => {
     expect(useToast.getState().errors[0]?.message).toBe(
       "处理 tdd 的本地改动失败：写入失败。磁盘是否已改动未知，请到时光机核对",
     );
+  });
+
+  it("写入中点右上角关闭不关弹窗", async () => {
+    tdd();
+    vi.spyOn(kernel, "planDrift").mockResolvedValue(plan(1));
+    const slow = deferred<Applied>();
+    vi.spyOn(kernel, "applyPlan").mockReturnValue(slow.promise);
+    const onClose = vi.fn();
+    renderModal(<DriftModal projectRoot="/p/demo" asset="tdd" itemName="tdd" onClose={onClose} />);
+    fireEvent.click(await screen.findByRole("radio", { name: /还原锁定版/ }));
+    await ready();
+    fireEvent.click(primary());
+    fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("没有可处理的内容时，原因不写成还没做选择", async () => {

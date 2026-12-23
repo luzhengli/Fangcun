@@ -1,17 +1,14 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { PlanSection, usePlanWrite } from "@/components/modals/workflow/planWrite";
+import { showWritten } from "@/components/modals/workflow/success";
 import { NoticeRow } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ChoiceCard } from "@/components/ui/Card";
-import { ChangeSummary } from "@/components/ui/ChangeSummary";
 import { ModalDialog } from "@/components/ui/Dialog";
-import { IpcError } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite, useManifestView } from "@/ipc/queries";
+import { useManifestView } from "@/ipc/queries";
 import type { EffectiveItemExt, ManifestView } from "@/ipc/types";
-import { describeWriteFailure, errorText } from "@/lib/format";
-import { useModals } from "@/state/modals";
-import { useToast } from "@/state/toast";
+import { errorText } from "@/lib/format";
 
 /**
  * 清单视图里这一项现在的版本策略。固定要用锁里记的提交号：行上显示的版本是内容哈希，
@@ -43,20 +40,13 @@ export function readVersionInfo(
 export function VersionPolicyDialog({
   projectRoot,
   item,
-  readOnly,
   onClose,
 }: {
   projectRoot: string;
   item: EffectiveItemExt;
-  readOnly: boolean;
   onClose: () => void;
 }) {
-  const client = useQueryClient();
-  const openModal = useModals((s) => s.openModal);
-  const showToast = useToast((s) => s.show);
   const [picked, setPicked] = useState<"pin" | "track" | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
 
   const manifest = useManifestView(projectRoot, true);
   const loaded = manifest.data !== undefined;
@@ -70,92 +60,41 @@ export function VersionPolicyDialog({
         ? ({ policy: "pin", value: info.commit } as const)
         : null;
 
-  const planQuery = useQuery({
-    queryKey: ["version-policy-plan", projectRoot, item.name, policy],
-    queryFn: () =>
+  const flow = usePlanWrite({
+    inputs: loaded && policy ? [projectRoot, item.name, policy] : null,
+    load: () =>
       kernel.planSync(
         projectRoot,
         policy ? [{ op: "setVersion", kind: item.kind, name: item.name, policy }] : [],
       ),
-    enabled: loaded && policy !== null && !readOnly,
-    retry: false,
-    staleTime: Number.POSITIVE_INFINITY,
-    gcTime: 0,
+    emptyReason: () => "清单已经是这个策略，没有要写的",
+    choiceKey: pick,
+    subject: `保存 ${item.name} 版本策略失败`,
+    scope: { project: projectRoot, kind: "sync" },
+    onClose,
+    onApplied: (applied, plan) => showWritten(`已保存 ${item.name} 版本策略`, applied, plan),
   });
-  const plan = planQuery.isFetching || planQuery.isError ? undefined : planQuery.data;
-
-  const disabledReason = readOnly
-    ? "只读模式下不能写入"
-    : !plan
-      ? planQuery.isError || manifest.isError
-        ? "没有可应用的计划"
-        : "正在计算会改哪些文件"
-      : plan.blocked
-        ? "这份计划不能应用，原因见上"
-        : plan.changes.length === 0
-          ? "清单已经是这个策略，没有要写的"
-          : undefined;
-
-  const choose = (next: "pin" | "track") => {
-    setFailure(null);
-    setPicked(next);
-  };
-
-  const save = async () => {
-    if (!plan || disabledReason) return;
-    setSaving(true);
-    setFailure(null);
-    try {
-      const applied = await kernel.applyPlan(plan);
-      await invalidateAfterWrite(client, { project: projectRoot, kind: "sync" });
-      onClose();
-      const snapshot = applied.snapshots[0];
-      showToast(
-        `✓ 已保存 ${item.name} 版本策略${snapshot === undefined ? "" : ` · 快照 #${snapshot}`}`,
-        plan.irrevocable
-          ? undefined
-          : {
-              actionLabel: "预览撤销",
-              onAction: () =>
-                openModal({
-                  kind: "rollback-preview",
-                  recordId: applied.record,
-                  title: plan.title,
-                }),
-            },
-      );
-    } catch (err) {
-      if (err instanceof IpcError && err.code === "stale-plan") {
-        setFailure("文件在预览之后变了。下面是重新算出的清单，再看一遍后保存。");
-        void planQuery.refetch();
-      } else {
-        setFailure(describeWriteFailure(`保存 ${item.name} 版本策略失败`, err));
-      }
-    } finally {
-      setSaving(false);
-    }
-  };
 
   return (
     <ModalDialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open && !flow.submitting) onClose();
       }}
       compact
       title={`版本策略 · ${item.name}`}
       subtitle={info.policy ? `现在：${info.policy}` : undefined}
-      footerLeft={plan?.irrevocable ? "这次写入不能撤销" : "写前自动保留快照"}
-      footerRight={<Button onClick={onClose}>取消</Button>}
-      primaryAction={{
-        label: "保存策略",
-        busyLabel: "写入中…",
-        busy: saving,
-        disabled: Boolean(disabledReason),
-        disabledReason,
-        onAction: () => void save(),
-      }}
-      error={failure ? { message: failure } : null}
+      footerLeft={flow.consequence() ?? "写前自动保留快照"}
+      footerRight={
+        <Button disabled={flow.submitting} onClick={onClose}>
+          取消
+        </Button>
+      }
+      primaryAction={flow.primaryAction(
+        "保存策略",
+        manifest.isError ? "没有读到项目清单" : loaded ? null : "正在读取版本锁",
+      )}
+      error={flow.error}
     >
       {manifest.isError ? (
         <NoticeRow
@@ -172,12 +111,13 @@ export function VersionPolicyDialog({
         </NoticeRow>
       ) : null}
 
-      <div className="flex flex-col gap-[7px]">
+      <fieldset disabled={flow.submitting} className="m-0 flex flex-col gap-[7px] border-0 p-0">
+        <legend className="sr-only">版本策略</legend>
         <ChoiceCard
           radioName="policy-pick"
           selected={loaded && pick === "pin"}
           disabled={!info.commit}
-          onClick={() => choose("pin")}
+          onClick={() => setPicked("pin")}
         >
           <div>
             <div className="text-[13px] font-semibold text-tx-1">
@@ -198,39 +138,16 @@ export function VersionPolicyDialog({
         <ChoiceCard
           radioName="policy-pick"
           selected={loaded && pick === "track"}
-          onClick={() => choose("track")}
+          onClick={() => setPicked("track")}
         >
           <div>
             <div className="text-[13px] font-semibold text-tx-1">跟随 {branch} 分支</div>
             <div className="mt-0.5 text-[12px] text-tx-2">分支有新提交时提醒，确认后才升级。</div>
           </div>
         </ChoiceCard>
-      </div>
+      </fieldset>
 
-      {!manifest.isError && !readOnly && policy ? (
-        <ChangeSummary
-          changes={plan?.changes}
-          loading={!loaded || planQuery.isFetching}
-          error={planQuery.error}
-          onRetry={() => void planQuery.refetch()}
-        />
-      ) : null}
-
-      {(plan?.notes ?? []).map((note) =>
-        note.tone === "info" ? (
-          <div key={note.text} className="text-[12px] text-tx-2">
-            {note.text}
-          </div>
-        ) : (
-          <NoticeRow
-            key={note.text}
-            tone={note.tone === "danger" ? "danger" : "warn"}
-            density="compact"
-          >
-            {note.text}
-          </NoticeRow>
-        ),
-      )}
+      <PlanSection flow={flow} emptyText="清单已经是这个策略，没有要写的" />
     </ModalDialog>
   );
 }

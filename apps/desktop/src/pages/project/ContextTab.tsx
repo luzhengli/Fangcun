@@ -4,10 +4,9 @@ import { NoticeRow } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { SegmentedFilter } from "@/components/ui/Tabs";
 import type { EffectiveContextExt, ToolId } from "@/ipc/types";
-import { copyText } from "@/lib/format";
+import { copyAndReport } from "@/lib/copy";
 import type { ProjectDraft } from "@/state/drafts";
 import { useModals } from "@/state/modals";
-import { useToast } from "@/state/toast";
 import { BudgetStrip } from "./BudgetStrip";
 import { ContextList, type FilterKind } from "./ContextList";
 import { isItemPendingIssue, mergeConflictItems } from "./itemModel";
@@ -43,7 +42,6 @@ export function ContextTab({
 }: ContextTabProps) {
   const openDrawer = useModals((s) => s.openDrawer);
   const openModal = useModals((s) => s.openModal);
-  const showToast = useToast((s) => s.show);
 
   const items = useMemo(() => mergeConflictItems(context.items, tool), [context.items, tool]);
   const issueCount = items.filter((it) => isItemPendingIssue(it, tool)).length;
@@ -117,10 +115,12 @@ export function ContextTab({
           action={
             <Button
               size="sm"
-              onClick={async () => {
-                await copyText(`[projects."${projectRoot}"]\ntrust_level = "trusted"`);
-                showToast("✓ 已复制受信任工作区配置片段");
-              }}
+              onClick={() =>
+                void copyAndReport(
+                  `[projects."${projectRoot}"]\ntrust_level = "trusted"`,
+                  "✓ 已复制受信任工作区配置片段",
+                )
+              }
             >
               <CopyIcon />
               <span>复制信任配置</span>

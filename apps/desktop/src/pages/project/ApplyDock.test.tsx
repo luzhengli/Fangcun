@@ -125,6 +125,21 @@ describe("待写入条（7.6、7.8）", () => {
     expect(apply.mock.calls[1]?.[0]).not.toBe(apply.mock.calls[0]?.[0]);
   });
 
+  it("写入后的撤销先开回滚预览，不直接写盘", async () => {
+    const rollback = vi.spyOn(kernel, "planRollbackRecord");
+    const apply = vi.spyOn(kernel, "applyPlan");
+    const dock = await openDock();
+    await waitFor(() => expect(applyBtn(dock)).toBeEnabled());
+    fireEvent.click(applyBtn(dock));
+    const toast = await screen.findByTestId("toast-host");
+    fireEvent.click(within(toast).getByRole("button", { name: "预览撤销" }));
+    expect(useModals.getState().modal).toMatchObject({ kind: "rollback-preview" });
+    await act(async () => {});
+    expect(apply).toHaveBeenCalledTimes(1);
+    // 出回滚计划是弹窗的事，弹窗之外不再调一遍。
+    expect(rollback.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
   it("草稿过期时只留一个主按钮", async () => {
     const dock = await openDock();
     const projectRoot = Object.keys(useDrafts.getState().byProject)[0] as string;

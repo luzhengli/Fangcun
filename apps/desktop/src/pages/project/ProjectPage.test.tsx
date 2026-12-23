@@ -129,7 +129,7 @@ describe("项目上下文工作台（方案 B Round 2 + Antigravity 原生支持
     expect(useModals.getState().drawer).toMatchObject({ kind: "item" });
   });
 
-  it("停用全局技能 → 实时更新预算预览 → 落盘后立即移出预算条并支持 1 步真撤销", async () => {
+  it("停用全局技能 → 实时更新预算预览 → 落盘后立即移出预算条并撤销先看回滚清单", async () => {
     renderProject();
     const budgetNum = await screen.findByTestId("live-budget-num");
     expect(budgetNum.textContent).toBe("10.7k");
@@ -143,18 +143,23 @@ describe("项目上下文工作台（方案 B Round 2 + Antigravity 原生支持
     const applyBtn = within(dock).getByTestId("dock-apply-btn");
     expect(applyBtn).toHaveTextContent("写入");
 
-    // 落盘写入后：等待最新 plan 就绪再点击写入，底条收起，预算条固定为 9.5k，Toast 出现「一键撤销」
+    // 落盘写入后：等待最新 plan 就绪再点击写入，底条收起，预算条固定为 9.5k，Toast 出现「预览撤销」
     await waitFor(() => expect(applyBtn).toBeEnabled());
     fireEvent.click(applyBtn);
     const toast = await screen.findByTestId("toast-host");
-    expect(within(toast).getByRole("button", { name: "一键撤销" })).toBeInTheDocument();
+    expect(within(toast).getByRole("button", { name: "预览撤销" })).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByTestId("apply-dock")).not.toBeInTheDocument();
       expect(screen.getByTestId("live-budget-num").textContent).toBe("9.5k");
     });
 
-    // 点 Toast「一键撤销」-> 磁盘与预算真实还原为 10.7k
-    fireEvent.click(within(toast).getByRole("button", { name: "一键撤销" }));
+    // 点 Toast「预览撤销」-> 回滚清单确认后，磁盘与预算真实还原为 10.7k
+    fireEvent.click(within(toast).getByRole("button", { name: "预览撤销" }));
+    const preview = await screen.findByRole("dialog");
+    const confirm = within(preview).getByRole("button", { name: "确认回滚" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(screen.getByTestId("live-budget-num").textContent).toBe("9.5k");
+    fireEvent.click(confirm);
     await waitFor(() => {
       expect(screen.getByTestId("live-budget-num").textContent).toBe("10.7k");
     });

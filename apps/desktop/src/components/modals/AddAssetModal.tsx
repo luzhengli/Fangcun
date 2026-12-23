@@ -1,37 +1,24 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import { CopyIcon } from "@/components/Icons";
+import { PlanSection, usePlanWrite } from "@/components/modals/workflow/planWrite";
+import { showWritten } from "@/components/modals/workflow/success";
 import { NoticeRow, Pill, StatusDot } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { CardBox, ChoiceCard } from "@/components/ui/Card";
-import { ChangeSummary } from "@/components/ui/ChangeSummary";
 import { ModalDialog } from "@/components/ui/Dialog";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { InfoPopover, PopCode } from "@/components/ui/InfoPopover";
 import { QueryState } from "@/components/ui/QueryState";
 import { SearchInput } from "@/components/ui/SearchInput";
 import { Tabs, UnderlineTabsList, UnderlineTabTrigger } from "@/components/ui/Tabs";
-import { IpcError } from "@/ipc/client";
+import { keepToastOnNavigate } from "@/components/ui/Toast";
 import { kernel } from "@/ipc/commands";
+import { useLibraryOverview, useProjects, useSecrets, useSettings } from "@/ipc/queries";
+import type { AssetHit, AssetKind, ChangePlan, CustomMcpInput, LibraryRow } from "@/ipc/types";
+import { copyAndReport } from "@/lib/copy";
 import {
-  invalidateAfterWrite,
-  useLibraryOverview,
-  useProjects,
-  useSecrets,
-  useSettings,
-} from "@/ipc/queries";
-import type {
-  Applied,
-  AssetHit,
-  AssetKind,
-  ChangePlan,
-  CustomMcpInput,
-  LibraryRow,
-} from "@/ipc/types";
-import {
-  copyText,
-  describeWriteFailure,
   errorText,
   fmtK,
   isValidMcpServiceName,
@@ -60,13 +47,6 @@ export interface AddAssetModalProps {
 }
 
 type AddTab = "local" | "market" | "custom-mcp";
-
-/** 写完后要发的成功提示。 */
-interface Done {
-  fromKey: string;
-  message: string;
-  action?: { actionLabel: string; onAction: () => void };
-}
 
 /** 现在选中的那一项。按钮上的名字、出计划的参数、应用的计划都从它来。 */
 interface Selection {
@@ -98,11 +78,6 @@ function hitBlockReason(hit: AssetHit, skillNames: ReadonlySet<string>): string 
   return hit.origin === "library" && isShadowedMcp(hit, skillNames) ? SHADOWED_BY_SKILL : null;
 }
 
-/** `ModalDialog` 的主按钮不收属性，从标签里给它挂上测试锚点。 */
-function tagPrimaryButton(label: HTMLSpanElement | null) {
-  label?.closest("button")?.setAttribute("data-testid", "add-asset-submit");
-}
-
 /**
  * 720px 三合一 `+ 添加` 向导：本机已有、搜索 / 粘贴来源、自定义 MCP。
  * 先用内核出计划、列出全部路径，主按钮应用同一份计划。只写已接入项目。
@@ -114,9 +89,6 @@ export function AddAssetModal({
   onClose,
 }: AddAssetModalProps) {
   const navigate = useNavigate();
-  const locationKey = useLocation().key;
-  const client = useQueryClient();
-  const showToast = useToast((s) => s.show);
   const showError = useToast((s) => s.showError);
   const openModal = useModals((s) => s.openModal);
 
@@ -279,115 +251,68 @@ export function AddAssetModal({
   const selectionKey = selection ? JSON.stringify(selection.queryKey) : null;
   // 在线来源出计划要拉仓库，点了「预览」才做。
   const needsPreview = tab === "market" && selection !== null && previewKey !== selectionKey;
-  const planEnabled = selection !== null && canWrite && !needsPreview;
-  const planQuery = useQuery({
-    queryKey: selection?.queryKey ?? ["add-plan"],
-    queryFn: () => (selection as Selection).plan(),
-    enabled: planEnabled,
-    retry: false,
-    // 计划编号只用一次：不缓存，重新打开就重新算。
-    staleTime: 0,
-    gcTime: 0,
-  });
-  const planning = planEnabled && planQuery.isFetching;
-  const plan = planEnabled && !planning && !planQuery.isError ? planQuery.data : undefined;
-
-  const [submitting, setSubmitting] = useState(false);
-  const [failure, setFailure] = useState<{ key: string | null; message: string } | null>(null);
-  // 装完先跳到项目页，页换好了再发提示：提示条换页时会清掉成功提示。
-  const [done, setDone] = useState<Done | null>(null);
-  useEffect(() => {
-    if (!done || done.fromKey === locationKey) return;
-    // 排到这一轮副作用之后，提示条的换页清理先跑完。
-    window.setTimeout(() => showToast(done.message, done.action), 0);
-    onClose();
-  }, [done, locationKey, onClose, showToast]);
-
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const disabledReason = (() => {
-    if (!projectsQuery.data) {
-      return projectsQuery.isError ? "没有读到项目列表" : "正在读取项目列表";
-    }
-    if (!target) return "先接入一个本地项目";
-    if (!settingsQuery.data) return settingsQuery.isError ? "没有读到设置" : "正在读取设置";
-    if (readOnly) return "只读模式：不能写入项目清单";
-    if (!selection) {
-      if (tab === "custom-mcp") return mcpReason ?? undefined;
-      return tab === "local" ? "先选一项" : "先选一条搜索结果，或输入 owner/repo@名称";
-    }
-    if (needsPreview) return undefined;
-    if (planQuery.isError && !planning) return "没有算出清单，原因见上面";
-    if (!plan) return "正在计算会改哪些文件";
-    if (plan.blocked) return "这份计划被拦下，原因见上面的提示";
-    if (plan.changes.length === 0) return plan.title;
-    return undefined;
-  })();
-
-  const apply = async (chosen: Selection, applying: ChangePlan) => {
-    if (!target) return;
-    const { id: projectId, name: projectName } = target;
-    const key = JSON.stringify(chosen.queryKey);
-    setSubmitting(true);
-    setFailure(null);
-    let applied: Applied;
-    try {
-      applied = await kernel.applyPlan(applying);
-    } catch (error) {
-      const message =
-        error instanceof IpcError && error.code === "stale-plan"
-          ? "文件在预览之后变了，清单已重新计算。看过之后再安装。"
-          : describeWriteFailure(`安装 ${chosen.name} 失败`, error);
-      if (!mounted.current) {
-        showError(message);
-        return;
-      }
-      setFailure({ key, message });
-      setSubmitting(false);
-      void planQuery.refetch();
-      return;
-    }
-    await invalidateAfterWrite(client, { project: projectId, kind: "add" });
-    const snapshot = applied.snapshots[0];
-    const message = `已安装 ${chosen.name} 到 ${projectName}${snapshot === undefined ? "" : ` · 快照 #${snapshot}`}`;
-    const action = applying.irrevocable
-      ? undefined
-      : {
-          actionLabel: "预览撤销",
-          onAction: () =>
-            openModal({
-              kind: "rollback-preview",
-              recordId: applied.record,
-              title: applying.title,
-            }),
-        };
-    // 写的过程中弹窗被别的弹窗换掉了：不跳转，只报结果。
-    if (!mounted.current) {
-      showToast(message, action);
-      return;
-    }
-    setDone({ fromKey: locationKey, message, action });
-    navigate(projectPath(projectId));
-  };
-
-  const submit = () => {
-    if (!selection || disabledReason !== undefined || submitting) return;
-    if (needsPreview) {
-      setPreviewKey(selectionKey);
-      return;
-    }
-    if (plan) void apply(selection, plan);
-  };
-
   const primaryLabel = selection
     ? `${needsPreview ? "预览安装" : "安装"} ${selection.name}`
     : "安装";
+
+  const flow = usePlanWrite({
+    inputs: selection && !needsPreview ? selection.queryKey : null,
+    load: () => (selection as Selection).plan(),
+    emptyReason: (empty) => empty.title,
+    choiceKey: selectionKey ?? "",
+    subject: `安装 ${selection?.name ?? ""} 失败`,
+    scope: { project: target?.id ?? "", kind: "add" },
+    onClose,
+    onApplied: (applied, plan, open) => {
+      if (!target || !selection) return;
+      const message = `已安装 ${selection.name} 到 ${target.name}`;
+      // 写的过程中弹窗被别的弹窗换掉了：不跳转，只报结果。
+      if (!open) {
+        showWritten(message, applied, plan);
+        return;
+      }
+      const to = projectPath(target.id);
+      navigate(to);
+      showWritten(message, applied, plan);
+      keepToastOnNavigate(to);
+    },
+  });
+
+  /** 出计划之前缺什么。 */
+  const waiting = !projectsQuery.data
+    ? projectsQuery.isError
+      ? "没有读到项目列表"
+      : "正在读取项目列表"
+    : !target
+      ? "先接入一个本地项目"
+      : selection
+        ? null
+        : tab === "custom-mcp"
+          ? mcpReason
+          : tab === "local"
+            ? "先选一项"
+            : "先选一条搜索结果，或输入 owner/repo@名称";
+
+  const planned = flow.primaryAction(primaryLabel, waiting);
+  const previewBlock = flow.writeBlock ?? waiting;
+  const action = needsPreview
+    ? {
+        ...planned,
+        disabled: previewBlock !== null,
+        disabledReason: previewBlock ?? undefined,
+        onAction: () => {
+          if (previewBlock === null) setPreviewKey(selectionKey);
+        },
+      }
+    : {
+        ...planned,
+        busy: flow.submitting || (tab === "market" && flow.computing),
+        busyLabel: flow.submitting ? "写入中…" : "正在生成预览…",
+      };
+
+  const submit = () => {
+    if (!action.disabled && !action.busy) action.onAction();
+  };
 
   const handleOnboardFirst = async () => {
     try {
@@ -408,27 +333,18 @@ export function AddAssetModal({
     <ModalDialog
       open
       onOpenChange={(open) => {
-        if (!open && !submitting) onClose();
+        if (!open && !flow.submitting) onClose();
       }}
       title="添加技能或 MCP"
       subtitle="写入所选项目清单并锁定版本，不会自动塞入全局层。"
-      footerLeft={
-        plan?.irrevocable ? "这次写入不能用快照撤销" : "操作前自动备份，撤销前会先让你确认"
-      }
+      footerLeft={flow.consequence() ?? "操作前自动备份，撤销前会先让你确认"}
       footerRight={
-        <Button onClick={onClose} disabled={submitting}>
+        <Button onClick={onClose} disabled={flow.submitting}>
           取消
         </Button>
       }
-      primaryAction={{
-        label: <span ref={tagPrimaryButton}>{primaryLabel}</span>,
-        busy: submitting || (tab === "market" && planning),
-        busyLabel: submitting ? "写入中…" : "正在生成预览…",
-        disabled: disabledReason !== undefined,
-        disabledReason,
-        onAction: submit,
-      }}
-      error={failure && failure.key === selectionKey ? { message: failure.message } : null}
+      primaryAction={{ ...action, testId: "add-asset-submit" }}
+      error={flow.error}
     >
       {projectsQuery.isError && !projectsQuery.data ? (
         <NoticeRow
@@ -469,7 +385,7 @@ export function AddAssetModal({
           <select
             aria-label="选择安装目标"
             value={target.id}
-            disabled={submitting}
+            disabled={flow.submitting}
             onChange={(e) => setChosenTarget(e.target.value)}
             className="h-[28px] rounded-sm border border-line-2 bg-raised px-[9px] py-0 text-[12px] font-medium text-tx-1 shadow-1 transition-colors duration-fast ease-out-quart hover:bg-fill-1"
           >
@@ -522,7 +438,7 @@ export function AddAssetModal({
                       <div key={row.id} ref={selected ? pickedRef : undefined}>
                         <ChoiceCard
                           radioName="local-lib-pick"
-                          disabled={reason !== null || submitting}
+                          disabled={reason !== null || flow.submitting}
                           selected={selected}
                           onClick={() => setPicked(row.id)}
                         >
@@ -624,7 +540,7 @@ export function AddAssetModal({
                         <ChoiceCard
                           key={hitKey(h)}
                           radioName="market-hit-pick"
-                          disabled={reason !== null || submitting}
+                          disabled={reason !== null || flow.submitting}
                           selected={hit !== undefined && hitKey(h) === pickedHit}
                           onClick={() => setPickedHit(hitKey(h))}
                         >
@@ -756,10 +672,7 @@ export function AddAssetModal({
               <div className="flex items-center gap-1.5">
                 <Button
                   size="sm"
-                  onClick={async () => {
-                    if (await copyText(secretCliCommand)) showToast("已复制录入命令");
-                    else showError(`复制失败，请手动输入：${secretCliCommand}`);
-                  }}
+                  onClick={() => void copyAndReport(secretCliCommand, "已复制录入命令")}
                 >
                   <CopyIcon />
                   <span>复制安全录入命令</span>
@@ -773,31 +686,7 @@ export function AddAssetModal({
         </CardBox>
       ) : null}
 
-      {planEnabled ? (
-        <>
-          {(plan?.notes ?? []).map((n) => (
-            <NoticeRow
-              key={`${n.tone}:${n.text}`}
-              tone={n.tone === "danger" ? "danger" : n.tone === "warning" ? "warn" : "info"}
-            >
-              {n.text}
-            </NoticeRow>
-          ))}
-          <CardBox>
-            <strong className="text-[12.5px] text-tx-1">变更预览</strong>
-            {plan && plan.changes.length === 0 ? (
-              <div className="text-[12px] text-tx-3">{plan.title}</div>
-            ) : (
-              <ChangeSummary
-                changes={plan?.changes}
-                loading={planning}
-                error={planQuery.error}
-                onRetry={() => void planQuery.refetch()}
-              />
-            )}
-          </CardBox>
-        </>
-      ) : null}
+      <PlanSection flow={flow} emptyText={flow.plan?.title} />
     </ModalDialog>
   );
 }

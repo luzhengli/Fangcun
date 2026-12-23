@@ -1,10 +1,9 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { useId } from "react";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite } from "@/ipc/queries";
 import type { ChangePlan, ManifestEdit } from "@/ipc/types";
 import { type AppliedDraftSnapshot, useDrafts } from "@/state/drafts";
-import { PlanDialog, useAnnounceWrite } from "./planFlow";
+import { showWritten } from "../workflow/success";
+import { PlanDialog } from "./planFlow";
 
 export function ConfirmDraftModal({
   projectRoot,
@@ -23,8 +22,6 @@ export function ConfirmDraftModal({
   appliedSnapshot?: AppliedDraftSnapshot;
   onClose: () => void;
 }) {
-  const client = useQueryClient();
-  const announce = useAnnounceWrite();
   const clearAppliedEdits = useDrafts((s) => s.clearAppliedEdits);
   const markStale = useDrafts((s) => s.markStale);
   const instance = useId();
@@ -46,11 +43,10 @@ export function ConfirmDraftModal({
       onReplanned={() => {
         if (appliedSnapshot) markStale(projectRoot, false);
       }}
+      scope={{ project: projectRoot, kind: "sync" }}
       onApplied={(applied, written) => {
         if (appliedSnapshot) clearAppliedEdits(projectRoot, appliedSnapshot);
-        onClose();
-        void invalidateAfterWrite(client, { project: projectRoot, kind: "sync" });
-        announce(`已写入 ${written.changes.length} 处文件变更`, applied, written);
+        showWritten(`已写入 ${written.changes.length} 处文件变更`, applied, written);
       }}
       onClose={onClose}
     />

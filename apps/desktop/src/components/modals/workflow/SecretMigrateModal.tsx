@@ -112,7 +112,7 @@ export function SecretMigrateModal({ findingId, title, onClose }: SecretMigrateM
     <ModalDialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open && !flow.submitting) onClose();
       }}
       title={heading}
       subtitle={`${title} · 密钥的值不显示，由内核从文件读出后写入钥匙串`}

@@ -80,7 +80,7 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
     <ModalDialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open && !flow.submitting) onClose();
       }}
       title={`审阅上游更新 · ${itemName}${update ? `（${update.from} → ${update.to}）` : ""}`}
       subtitle={item?.source ? `来源：${item.source}` : undefined}
@@ -90,15 +90,10 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
           取消
         </Button>
       }
-      primaryAction={flow.primaryAction(
-        // 页面测试按这个标记找主按钮；`DialogPrimaryAction` 还传不了属性。
-        <span
-          ref={(el) => el?.closest("button")?.setAttribute("data-testid", "upgrade-submit-btn")}
-        >
-          升级已选 {count} 个项目
-        </span>,
-        waiting,
-      )}
+      primaryAction={{
+        ...flow.primaryAction(`升级已选 ${count} 个项目`, waiting),
+        testId: "upgrade-submit-btn",
+      }}
       error={flow.error}
     >
       <QueryState

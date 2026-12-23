@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { showWritten } from "@/components/modals/workflow/success";
 import { NoticeRow, Pill } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ChangeSummary } from "@/components/ui/ChangeSummary";
@@ -82,7 +83,7 @@ function useDockHeight() {
  * - 遇任何警告/危险提示、项目外路径（如 `~/.claude.json`）或意外额外文件增删时，
  *   自动禁止折叠直写并升格为「核对并写入」弹层确认
  * - 外部编辑器改动配置文件触发冲突时，暂停写入并提供「按最新配置重算」保留全部开关意图
- * - 单项目纯文件轻写入成功后，提供 8 秒 Toast 真「一键撤销」
+ * - 写入成功后的提示带「预览撤销」，看过回滚清单才写盘
  * - 文件清单只来自内核计划，默认展开，写入前就能看到全部路径；收起后路径一变即重新展开
  * - 最高 `calc(100vh - 68px)`，警告和清单在内部滚动，按钮始终可见
  */
@@ -177,31 +178,6 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
     return { warnings: warnList, needsConfirmModal: escalate };
   }, [draft, plan, context.targets]);
 
-  const executeOneStepUndo = useCallback(
-    async (recordId: string) => {
-      try {
-        const rbPlan = await kernel.planRollbackRecord(recordId);
-        if (rbPlan.blocked || rbPlan.writesKeychain) {
-          openModal({
-            kind: "rollback-preview",
-            recordId,
-            title: rbPlan.title,
-            hasKeychain: Boolean(rbPlan.writesKeychain),
-          });
-          return;
-        }
-        await kernel.applyPlan(rbPlan);
-        await invalidateAfterWrite(client, { project: projectRoot, kind: "rollback" });
-        showToast("✓ 已撤销刚才的改动，磁盘文件已恢复原状");
-      } catch (err) {
-        showError(describeWriteFailure("撤销失败", err), {
-          onRetry: () => void executeOneStepUndo(recordId),
-        });
-      }
-    },
-    [client, openModal, projectRoot, showError, showToast],
-  );
-
   const handleApply = useCallback(async () => {
     if (!draft || count === 0 || draft.stale || readOnly || applying || !planReady || !plan) return;
     const appliedSnapshot = snapshotDraftEdits(draft);
@@ -254,12 +230,7 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
       }
       clearAppliedEdits(projectRoot, appliedSnapshot);
       await invalidateAfterWrite(client, { project: projectRoot, kind: "sync" });
-      showToast(`✓ 已写入 ${count} 项改动 · 快照 #${applied.snapshots[0] ?? applied.record}`, {
-        actionLabel: "一键撤销",
-        onAction: () => {
-          void executeOneStepUndo(applied.record);
-        },
-      });
+      showWritten(`已写入 ${count} 项改动`, applied, freshPlan);
     } finally {
       setApplying(false);
     }
@@ -271,7 +242,6 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
     count,
     draft,
     edits,
-    executeOneStepUndo,
     markStale,
     needsConfirmModal,
     openModal,
@@ -280,7 +250,6 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
     projectRoot,
     readOnly,
     showError,
-    showToast,
     syncPlanQuery.refetch,
     warnings,
   ]);

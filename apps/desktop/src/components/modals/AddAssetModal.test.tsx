@@ -343,11 +343,10 @@ describe("添加资产：读取状态、计划与写入", () => {
     vi.spyOn(kernel, "projects").mockReturnValue(new Promise(() => {}));
     vi.spyOn(kernel, "libraryOverview").mockReturnValue(new Promise(() => {}));
     open();
-    await act(async () => {});
+    expect(await screen.findByText("正在读取项目列表")).toBeInTheDocument();
     const dialog = screen.getByRole("dialog");
     expect(dialog).not.toHaveTextContent("请先接入");
     expect(dialog).not.toHaveTextContent("没有资产");
-    expect(screen.getByText("正在读取项目列表")).toBeInTheDocument();
     expect(primary()).toBeDisabled();
   });
 
@@ -369,7 +368,7 @@ describe("添加资产：读取状态、计划与写入", () => {
     const spies = setup();
     vi.spyOn(kernel, "settings").mockResolvedValue({ ...SETTINGS, readOnly: true } as SettingsForm);
     open({ asset: "tdd" });
-    expect(await screen.findByText("只读模式：不能写入项目清单")).toBeInTheDocument();
+    expect(await screen.findByText("只读模式，不写入任何文件")).toBeInTheDocument();
     expect(primary()).toBeDisabled();
     expect(spies.planAdd).not.toHaveBeenCalled();
   });
@@ -392,7 +391,7 @@ describe("添加资产：读取状态、计划与写入", () => {
     expect(screen.getByText("~/work/demo/fangcun.toml")).toBeInTheDocument();
     expect(screen.getByText("~/work/demo/.agents/skills/tdd")).toBeInTheDocument();
     expect(primary()).toBeDisabled();
-    expect(screen.getByText("这份计划被拦下，原因见上面的提示")).toBeInTheDocument();
+    expect(screen.getByText("这份计划不能应用，原因见清单上方的提示")).toBeInTheDocument();
   });
 
   it("已在清单里：没有变更，禁用并写明", async () => {
@@ -424,7 +423,7 @@ describe("添加资产：读取状态、计划与写入", () => {
     const { onClose } = open({ asset: "tdd" });
     await ready("安装 tdd");
     fireEvent.click(primary());
-    expect(await screen.findByText(/文件在预览之后变了/)).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("文件在预览之后变了，没有写入");
     await waitFor(() => expect(spies.planAdd).toHaveBeenCalledTimes(2));
     await ready("安装 tdd");
     expect(spies.apply).toHaveBeenCalledTimes(1);
@@ -440,7 +439,7 @@ describe("添加资产：读取状态、计划与写入", () => {
     await ready("安装 tdd");
     fireEvent.click(primary());
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(await screen.findByText("已安装 tdd 到 demo · 快照 #7")).toBeInTheDocument();
+    expect(await screen.findByText("✓ 已安装 tdd 到 demo · 快照 #7")).toBeInTheDocument();
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
