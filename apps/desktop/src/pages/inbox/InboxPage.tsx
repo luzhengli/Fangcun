@@ -1,192 +1,153 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { useNavigate } from "react-router";
-import { RefreshIcon } from "@/components/Icons";
-import { Pill, type SemanticTone, StatusDot } from "@/components/ui/Badge";
+import { useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { useWriteBlock } from "@/components/modals/governance/planFlow";
+import { NoticeRow, Pill } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
-import { CardBox } from "@/components/ui/Card";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { QueryState } from "@/components/ui/QueryState";
 import { SearchInput } from "@/components/ui/SearchInput";
 import { kernel } from "@/ipc/commands";
-import { useCheckup, useProjects, useReadOnly } from "@/ipc/queries";
-import type { FindingExt } from "@/ipc/types";
-import { projectPath, SHARED_PATH } from "@/shell/nav";
+import { useCheckup, useProjects, useUpstreamStatus } from "@/ipc/queries";
+import type { CheckupReport, Finding } from "@/ipc/types";
+import { errorText, fmtTime } from "@/lib/format";
+import { useListKeys } from "@/lib/useListKeys";
+import { PROJECTS_PATH } from "@/shell/nav";
 import { PageHeader } from "@/shell/PageHeader";
 import { useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
-import { useUi } from "@/state/ui";
+import { FindingRow, type Handled } from "./FindingRow";
+import { CATEGORIES, categoryRank, type Entry, entryFor, matches, projectIdsOf } from "./model";
+import { useOpenFinding } from "./useOpenFinding";
+import { useResults } from "./useResults";
 
-function toneForFinding(f: FindingExt): SemanticTone {
-  if (f.category === "secret") return "danger";
-  if (f.id.startsWith("trunc:")) return "danger";
-  if (f.id.startsWith("update:")) return "info";
-  if (f.category === "duplicate" || f.category === "invalid-rule" || f.category === "detached") {
-    return "warn";
-  }
-  if (f.category === "inconsistent") return "info";
-  return "warn";
+interface Row {
+  finding: Finding;
+  handled: Handled | null;
 }
 
-/** 收件箱：全站唯一口径待办队列（改动 / 更新 / 冲突 / 规则配置有误 / 截断 / 明文密钥）。 */
+/** 收件箱：全站唯一的待办来源（6.2）。处理过的行留在原处。 */
 export function InboxPage() {
-  const navigate = useNavigate();
-  const client = useQueryClient();
   const checkupQuery = useCheckup();
   const projectsQuery = useProjects();
-  const readOnly = useReadOnly();
-  const setTool = useUi((s) => s.setTool);
-  const setSharedTab = useUi((s) => s.setSharedTab);
-  const openModal = useModals((s) => s.openModal);
-  const showToast = useToast((s) => s.show);
+  const writeBlock = useWriteBlock();
   const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const { results, watch, forget } = useResults();
+  const report = checkupQuery.data;
+  const rows = useRows(report, results, forget);
 
-  const checkUpstreamMutation = useMutation({
-    mutationFn: kernel.checkUpstream,
-    onSuccess: (report) => {
-      void client.invalidateQueries({ queryKey: ["checkup"] });
-      void client.invalidateQueries({ queryKey: ["projects"] });
-      void client.invalidateQueries({ queryKey: ["effective-context"] });
-      void client.invalidateQueries({ queryKey: ["library-overview"] });
-      if (report.errors.length > 0) {
-        showToast(`检查更新部分失败：${report.errors.join("；")}`);
-      } else if (report.items.length > 0) {
-        showToast(`✓ 发现 ${report.items.length} 项上游新版本`);
-      } else {
-        showToast("✓ 已检查全部上游来源，当前暂无新的未发现更新");
-      }
-    },
-    onError: (err) => {
-      showToast(`检查更新失败：${err instanceof Error ? err.message : String(err)}`);
-    },
-  });
+  const projects = projectsQuery.data;
+  const projectName = (id: string) => projects?.find((p) => p.id === id)?.name ?? id;
+  // 项目页遇到不认识的项目会显示别的项目，这种不给跳转。列表没读到时无从判断，照常跳。
+  const reachable = (id: string) => !projects || projects.some((p) => p.id === id);
 
-  const findings = ((checkupQuery.data?.findings ?? []) as FindingExt[]).filter(
-    (f) => f.status === "pending",
+  const pending = rows.filter((r) => !r.handled);
+  const handledCount = rows.length - pending.length;
+  const visible = rows.filter((r) =>
+    matches(r.finding, query, projectIdsOf(r.finding).map(projectName)),
   );
-  const q = query.trim().toLowerCase();
-  const visibleFindings = q
-    ? findings.filter((f) => {
-        const locs = f.locations.map((l) => l.path).join(" ");
-        return `${f.title} ${f.intro} ${f.brief} ${locs}`.toLowerCase().includes(q);
-      })
-    : findings;
-  const projects = projectsQuery.data ?? [];
 
-  const handleAction = (f: FindingExt) => {
-    const locName = f.locations[0]?.path ?? "";
-    const locPrefix = locName.split("/")[0] ?? "";
-    const matchedProj =
-      projects.find((p) => p.id === f.projectRoot) ??
-      projects.find((p) => p.name === locName || p.name === locPrefix || locName.includes(p.name));
+  const list = useListKeys();
+  const rowElements = useRef(new Map<string, HTMLDivElement>());
+  const [focus, setFocus] = useState<{ id: string; part: "row" | "picker" } | null>(null);
+  useEffect(() => {
+    if (!focus) return;
+    const row = rowElements.current.get(focus.id);
+    if (!row) return;
+    const target =
+      focus.part === "picker"
+        ? row.parentElement?.querySelector<HTMLElement>("[data-picker] button:not(:disabled)")
+        : row;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: focus.part === "row" ? "center" : "nearest" });
+    setFocus(null);
+  }, [focus]);
 
-    if (f.category === "secret" || f.id.startsWith("secret:")) {
-      openModal({
-        kind: "secret-migrate",
-        findingId: f.id,
-        title: f.title,
-        projectRoot: matchedProj?.id,
-      });
-      return;
-    }
-
-    if (f.category === "invalid-rule" || f.id.startsWith("invalid-rule:")) {
-      setTool("antigravity");
-      if (matchedProj) navigate(projectPath(matchedProj.id));
-      return;
-    }
-
-    if (f.id.startsWith("trunc:")) {
-      setTool("antigravity");
-      if (matchedProj) navigate(projectPath(matchedProj.id));
-      return;
-    }
-
-    if (f.id.startsWith("drift:")) {
-      const assetName = f.id.split(":")[2] ?? f.title.split(" ")[0] ?? "";
-      if (matchedProj && assetName) {
-        openModal({
-          kind: "drift",
-          projectRoot: matchedProj.id,
-          asset: assetName,
-          itemName: assetName,
-        });
-        return;
+  // 处理完按钮没了，焦点会掉到页面上，接回这一行。
+  const settled = useRef(new Set<string>());
+  useEffect(() => {
+    for (const { finding, handled } of rows) {
+      if (!handled) settled.current.delete(finding.id);
+      else if (!settled.current.has(finding.id)) {
+        settled.current.add(finding.id);
+        if (results.has(finding.id) && document.activeElement === document.body) {
+          rowElements.current.get(finding.id)?.focus({ preventScroll: true });
+        }
       }
     }
+  }, [rows, results]);
 
-    if (f.id.startsWith("update:")) {
-      const assetName = f.id.split(":")[2] ?? f.title.split(" ")[0] ?? "";
-      if (matchedProj && assetName) {
-        openModal({
-          kind: "upgrade",
-          projectRoot: matchedProj.id,
-          asset: assetName,
-          itemName: assetName,
-        });
-        return;
-      }
-    }
+  // 菜单栏等处带着 `?finding=<id>` 进来：展开并滚到那一条。
+  const [params] = useSearchParams();
+  const wanted = params.get("finding");
+  const locationKey = useLocation().key;
+  const shown = useRef<string | null>(null);
+  const found = wanted !== null && rows.some((r) => r.finding.id === wanted);
+  useEffect(() => {
+    const visit = `${locationKey}\n${wanted}`;
+    if (wanted === null || !found || shown.current === visit) return;
+    shown.current = visit;
+    setQuery("");
+    setExpanded((old) => new Set(old).add(wanted));
+    setFocus({ id: wanted, part: "row" });
+  }, [wanted, found, locationKey]);
+  const missing = wanted !== null && !found && report !== undefined && !checkupQuery.isFetching;
 
-    if (f.id.startsWith("conflict:")) {
-      const assetName = f.id.split(":")[2] ?? f.title.split(" ")[0] ?? "";
-      if (matchedProj && assetName) {
-        openModal({
-          kind: "conflict",
-          projectRoot: matchedProj.id,
-          asset: assetName,
-          itemName: assetName,
-        });
-        return;
-      }
-    }
+  const toggle = (id: string) =>
+    setExpanded((old) => {
+      const next = new Set(old);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
 
-    if (f.id.startsWith("duplicate:") && f.id !== "duplicate:repos" && f.ready) {
-      const assetName = f.id.slice("duplicate:".length);
-      if (assetName) {
-        openModal({
-          kind: "backup-keep",
-          asset: assetName,
-          location: locName,
-          findingId: f.id,
-        });
-        return;
-      }
-    }
-
-    // 多仓库重复，以及内核判定没有可收录副本的重复（指向本地目录的软链、未登记项目）：只导到资产库看。
-    if (f.id.startsWith("duplicate:")) {
-      setSharedTab("library");
-      navigate(SHARED_PATH);
-      return;
-    }
-
-    if (f.category === "global-tax" || f.category === "inconsistent" || f.category === "detached") {
-      setSharedTab("global");
-      navigate(SHARED_PATH);
-      return;
-    }
-
-    if (matchedProj) {
-      navigate(projectPath(matchedProj.id));
+  const open = useOpenFinding();
+  const openProject = (f: Finding, entry: Entry, project: string) => {
+    if (entry.type === "modal") {
+      void open.openProjectModal(f, entry.modal, entry.asset, project, () => watch(f.id));
+    } else if (entry.type === "project" || entry.type === "global") {
+      open.toProject(project, entry.tool);
     }
   };
+  const pickOrGo = (f: Finding, entry: Entry, only: string | undefined) => {
+    if (only !== undefined) openProject(f, entry, only);
+    else {
+      setExpanded((old) => new Set(old).add(f.id));
+      setFocus({ id: f.id, part: "picker" });
+    }
+  };
+  const act = (f: Finding, entry: Entry) => {
+    switch (entry.type) {
+      case "adopt":
+      case "secret":
+        watch(f.id);
+        open.openWrite(f, entry);
+        return;
+      case "library":
+        open.toLibrary();
+        return;
+      case "global":
+        if (entry.projects.length === 0) open.toGlobal(entry.tool);
+        else pickOrGo(f, entry, undefined);
+        return;
+      case "modal":
+        pickOrGo(f, entry, entry.projects.length === 1 ? entry.projects[0] : undefined);
+        return;
+      case "project": {
+        const known = entry.projects.filter(reachable);
+        pickOrGo(f, entry, !entry.alsoGlobal && known.length === 1 ? known[0] : undefined);
+        return;
+      }
+    }
+  };
+
+  const count = report ? pending.length : null;
+  const first = pending[0]?.finding;
 
   return (
     <div className="fc-scroll-pane relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
       <PageHeader
-        right={
-          <Button
-            variant="quiet"
-            size="icon"
-            aria-label="检查更新"
-            title={readOnly ? "只读保护中，已暂停检查更新" : "检查上游新版本"}
-            disabled={readOnly || checkUpstreamMutation.isPending}
-            onClick={() => checkUpstreamMutation.mutate()}
-          >
-            <RefreshIcon
-              className={checkUpstreamMutation.isPending ? "animate-fc-spin" : undefined}
-            />
-          </Button>
-        }
+        right={<CheckUpdates writeBlock={writeBlock} />}
         searchSlot={
           <SearchInput
             value={query}
@@ -202,73 +163,265 @@ export function InboxPage() {
             className="m-0 flex items-center gap-2 whitespace-nowrap text-[15px] font-semibold tracking-[-0.015em] text-tx-1"
           >
             <span>收件箱</span>
-            <Pill variant={findings.length > 0 ? "warn" : "ok"}>{findings.length}</Pill>
+            {count !== null ? (
+              <Pill variant={count > 0 ? "warn" : "ok"}>{count}</Pill>
+            ) : checkupQuery.isError ? (
+              <Pill title={errorText(checkupQuery.error)}>—</Pill>
+            ) : null}
           </h1>
         </div>
       </PageHeader>
 
-      <div className="px-6 pt-3.5 pb-28 max-[960px]:px-3.5">
-        <div className="mb-2.5 flex items-center justify-between gap-2">
-          <span className="text-[12px] text-tx-3">
-            共 {findings.length} 项待决定
-            {q ? ` · 匹配 ${visibleFindings.length} 项` : ""}
-          </span>
-        </div>
+      <div className="flex flex-col gap-2.5 px-6 pt-3.5 pb-28 max-[960px]:px-3.5">
+        <UpstreamLine />
+        {projectsQuery.isError ? (
+          <NoticeRow
+            tone="warn"
+            action={
+              <Button size="sm" onClick={() => void projectsQuery.refetch()}>
+                重试
+              </Button>
+            }
+          >
+            <strong>读取项目列表失败</strong>：{errorText(projectsQuery.error)}
+          </NoticeRow>
+        ) : null}
+        {missing ? (
+          <NoticeRow tone="info" role="status">
+            这件已经不在列表里。
+          </NoticeRow>
+        ) : null}
 
-        {checkupQuery.isLoading ? (
-          <div className="py-10 text-center text-[13px] text-tx-3">正在汇总待办事项…</div>
-        ) : findings.length === 0 ? (
-          <CardBox className="mx-auto my-12 max-w-[480px] items-center p-7 text-center">
-            <h2 className="mt-0 mb-1.5 text-[16px] font-semibold text-tx-1">全部处理完了</h2>
-            <p className="m-0 text-[13px] text-tx-2">
-              所有项目的改动、更新、冲突与密钥都已整理妥当。
-            </p>
-          </CardBox>
-        ) : visibleFindings.length === 0 ? (
-          <div className="py-10 text-center text-[12.5px] text-tx-3">
-            没有匹配「{query}」的待办事项
-          </div>
-        ) : (
-          <div className="flex flex-col gap-[7px]">
-            {visibleFindings.map((f) => {
-              const tone = toneForFinding(f);
-              const readOnlyAction =
-                f.category === "invalid-rule" ||
-                f.category === "global-tax" ||
-                f.category === "inconsistent" ||
-                f.category === "detached" ||
-                (f.id.startsWith("duplicate:") && !f.ready) ||
-                f.id.startsWith("invalid-rule:") ||
-                f.id.startsWith("trunc:");
-              const projectTag = f.locations[0]?.path;
-              return (
-                <div
-                  key={f.id}
-                  data-inbox-card={f.id}
-                  className="flex flex-wrap items-center gap-3 rounded-sm border border-line bg-raised px-3.5 py-[11px] transition-colors duration-fast ease-out-quart hover:border-line-2"
-                >
-                  <StatusDot tone={tone} />
-                  <div className="flex min-w-[220px] flex-1 flex-col gap-[3px]">
-                    <div className="flex flex-wrap items-center gap-[7px] text-[13px] font-semibold text-tx-1">
-                      <span>{f.title}</span>
-                      {projectTag ? <Pill variant="project">{projectTag}</Pill> : null}
-                    </div>
-                    <div className="text-[12px] text-tx-3">{f.intro || f.brief}</div>
-                  </div>
-                  <Button
-                    size="sm"
-                    disabled={readOnly && !readOnlyAction}
-                    title={readOnly && !readOnlyAction ? "只读保护中" : undefined}
-                    onClick={() => handleAction(f)}
-                  >
-                    {f.action || "查看"}
-                  </Button>
+        <QueryState
+          query={checkupQuery}
+          loadingText="正在读取体检结果…"
+          errorTitle="读取体检结果失败"
+          isEmpty={() => rows.length === 0}
+          empty={<Empty />}
+        >
+          {() => (
+            <div className="flex flex-col gap-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p data-testid="inbox-conclusion" className="m-0 text-[13px] text-tx-1">
+                  {first
+                    ? `${pending.length} 件要处理，先看 ${first.title}`
+                    : `${handledCount} 件都处理完了。下一步：进入项目看看生效上下文。`}
+                  {query.trim() ? ` · 匹配 ${visible.length} 件` : ""}
+                </p>
+                {first ? null : <EnterProject />}
+              </div>
+              {visible.length === 0 ? (
+                <EmptyState
+                  title={`没有匹配「${query.trim()}」的待处理项`}
+                  action={{ label: "清除筛选", onClick: () => setQuery("") }}
+                />
+              ) : (
+                <div {...list.listProps} className="flex flex-col gap-3.5">
+                  {CATEGORIES.map((category) => {
+                    const group = visible.filter((r) => r.finding.category === category.id);
+                    if (group.length === 0) return null;
+                    return (
+                      <section
+                        key={category.id}
+                        aria-label={category.label}
+                        className="flex flex-col gap-[7px]"
+                      >
+                        <h2 className="m-0 text-[12px] font-semibold text-tx-2 tabular-nums">
+                          {category.label} · {group.length}
+                        </h2>
+                        {group.map(({ finding, handled }) => {
+                          const entry = entryFor(finding);
+                          return (
+                            <FindingRow
+                              key={finding.id}
+                              finding={finding}
+                              entry={entry}
+                              handled={handled}
+                              expanded={expanded.has(finding.id)}
+                              busy={open.busyId === finding.id}
+                              writeBlock={writeBlock}
+                              projectName={projectName}
+                              reachable={reachable}
+                              rowRef={(element) => {
+                                if (element) rowElements.current.set(finding.id, element);
+                                else rowElements.current.delete(finding.id);
+                              }}
+                              rowProps={list.rowProps(() => toggle(finding.id))}
+                              onToggle={() => toggle(finding.id)}
+                              onAction={() => act(finding, entry)}
+                              onProject={(p) => openProject(finding, entry, p)}
+                              onGlobal={() =>
+                                open.toGlobal(
+                                  entry.type === "global" || entry.type === "project"
+                                    ? entry.tool
+                                    : undefined,
+                                )
+                              }
+                            />
+                          );
+                        })}
+                      </section>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
-        )}
+              )}
+            </div>
+          )}
+        </QueryState>
       </div>
     </div>
+  );
+}
+
+/**
+ * 要显示的行：内核现在报的，加上本页处理掉、已经不再报的。
+ * 按类别排，类别内保持第一次看到的顺序，处理过的行不挪位置。
+ */
+function useRows(
+  report: CheckupReport | undefined,
+  results: ReturnType<typeof useResults>["results"],
+  forget: (ids: readonly string[]) => void,
+): Row[] {
+  const seen = useRef(new Map<string, Finding>());
+  const openRecord = useModals((s) => s.openModal);
+  const live = (report?.findings ?? []).filter((f) => f.status !== "not-scanned");
+  // 删掉再放回不改变 Map 里的先后。
+  for (const f of live) seen.current.set(f.id, f);
+
+  // 撤销之后同一条又回来了：旧结果作废。
+  const before = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!report) return;
+    const now = new Set(report.findings.filter((f) => f.status === "pending").map((f) => f.id));
+    forget([...now].filter((id) => !before.current.has(id)));
+    before.current = now;
+  }, [report, forget]);
+
+  const byId = new Map(live.map((f) => [f.id, f]));
+  const rows: Row[] = [];
+  for (const [id, last] of seen.current) {
+    const current = byId.get(id);
+    const result = results.get(id);
+    if (current?.status === "pending") {
+      rows.push({ finding: current, handled: null });
+    } else if (current?.status === "resolved") {
+      const record = current.record;
+      rows.push({
+        finding: current,
+        handled: {
+          message: result?.message ?? current.intro,
+          undo: record
+            ? () => openRecord({ kind: "rollback-preview", recordId: record, title: current.title })
+            : result?.undo,
+        },
+      });
+    } else if (result) {
+      rows.push({ finding: last, handled: result });
+    }
+  }
+  return rows.sort((a, b) => categoryRank(a.finding.category) - categoryRank(b.finding.category));
+}
+
+function EnterProject() {
+  const navigate = useNavigate();
+  return (
+    <Button size="sm" onClick={() => navigate(PROJECTS_PATH)}>
+      进入项目
+    </Button>
+  );
+}
+
+function Empty() {
+  const navigate = useNavigate();
+  return (
+    <EmptyState
+      title="没有待处理项"
+      action={{ label: "进入项目", onClick: () => navigate(PROJECTS_PATH) }}
+    />
+  );
+}
+
+function CheckUpdates({ writeBlock }: { writeBlock: string | null }) {
+  const client = useQueryClient();
+  const showToast = useToast((s) => s.show);
+  const showError = useToast((s) => s.showError);
+  const check = useMutation({
+    mutationFn: kernel.checkUpstream,
+    onSuccess: (report) => {
+      // 有来源没查到时不说成功，原因列在页面顶部。
+      if (report.errors.length > 0) {
+        showError(`检查更新：${report.errors.length} 个来源没查到，原因见收件箱顶部。`);
+      } else if (report.items.length > 0) {
+        showToast(`已检查更新，${report.items.length} 项可更新`);
+      } else {
+        showToast("已检查更新，没有查到新版本");
+      }
+    },
+    onError: (error) => {
+      showError(`检查更新失败：${errorText(error)}`, { onRetry: () => check.mutate() });
+    },
+    onSettled: () => {
+      for (const key of [
+        "checkup",
+        "projects",
+        "effective-context",
+        "library-overview",
+        "upstream-status",
+      ]) {
+        void client.invalidateQueries({ queryKey: [key] });
+      }
+    },
+  });
+
+  return (
+    <Button
+      size="sm"
+      busy={check.isPending}
+      busyLabel="检查中…"
+      disabled={writeBlock !== null}
+      title={writeBlock ?? "检查上游新版本"}
+      onClick={() => check.mutate()}
+    >
+      检查更新
+    </Button>
+  );
+}
+
+/** 上次检查更新的时间，和那一次没查到的来源。 */
+function UpstreamLine() {
+  const status = useUpstreamStatus();
+  if (!status.data) {
+    return status.isError ? (
+      <NoticeRow
+        tone="warn"
+        action={
+          <Button size="sm" onClick={() => void status.refetch()}>
+            重试
+          </Button>
+        }
+      >
+        <strong>读取上次检查更新的结果失败</strong>：{errorText(status.error)}
+      </NoticeRow>
+    ) : null;
+  }
+  const { checkedAt, errors } = status.data;
+  return (
+    <>
+      <p className="m-0 text-[11.5px] text-tx-3">
+        {checkedAt ? `上次检查更新：${fmtTime(checkedAt)}` : "还没有检查过更新"}
+      </p>
+      {errors.length > 0 ? (
+        <NoticeRow tone="warn">
+          <strong>上次检查更新有 {errors.length} 个来源没查到</strong>
+          <ul className="m-0 mt-1 list-none p-0 select-text">
+            {errors.map((e) => (
+              <li key={e} className="break-all">
+                {e}
+              </li>
+            ))}
+          </ul>
+        </NoticeRow>
+      ) : null}
+    </>
   );
 }
