@@ -1,0 +1,1163 @@
+{
+  "scenario": "missing-project",
+  "calls": [
+    {
+      "command": "recheck_project",
+      "args": {
+        "projectRoot": null
+      },
+      "result": []
+    },
+    {
+      "command": "checkup",
+      "args": null,
+      "result": {
+        "scannedAt": "2026-12-20T09:00:00Z",
+        "toolsScanned": 9,
+        "projectDirsScanned": 2,
+        "sessionsRead": 0,
+        "assetsFound": 1,
+        "duplicateCopies": 0,
+        "unknownSource": 0,
+        "findings": [],
+        "progress": {
+          "handled": 0,
+          "total": 0
+        }
+      }
+    },
+    {
+      "command": "tools",
+      "args": null,
+      "result": [
+        {
+          "id": "antigravity",
+          "name": "Antigravity",
+          "support": "full",
+          "detected": true
+        },
+        {
+          "id": "claude-code",
+          "name": "Claude Code",
+          "support": "full",
+          "detected": true
+        },
+        {
+          "id": "codex",
+          "name": "Codex",
+          "support": "full",
+          "detected": true
+        },
+        {
+          "id": "copilot",
+          "name": "Copilot CLI",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "cursor",
+          "name": "Cursor",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "gemini",
+          "name": "Gemini CLI",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "opencode",
+          "name": "opencode",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "trae",
+          "name": "Trae",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "windsurf",
+          "name": "Windsurf",
+          "support": "scan-only",
+          "detected": false
+        }
+      ]
+    },
+    {
+      "command": "overview",
+      "args": null,
+      "result": {
+        "projects": 1,
+        "library": 0,
+        "bundles": 0,
+        "global": 0,
+        "pending": 0
+      }
+    },
+    {
+      "command": "projects",
+      "args": null,
+      "result": [
+        {
+          "id": "/Users/demo/code/gone",
+          "name": "gone",
+          "path": "~/code/gone",
+          "state": null,
+          "lastSeen": null,
+          "sessions": 0,
+          "tools": [],
+          "registered": true,
+          "missing": true,
+          "pending": 0
+        },
+        {
+          "id": "/Users/demo/code/kept",
+          "name": "kept",
+          "path": "~/code/kept",
+          "state": "synced",
+          "lastSeen": null,
+          "sessions": 0,
+          "tools": [],
+          "registered": true,
+          "missing": false,
+          "pending": 0
+        }
+      ]
+    },
+    {
+      "command": "settings",
+      "args": null,
+      "result": {
+        "readOnly": false,
+        "snapshotDays": 30,
+        "snapshotKeep": 20,
+        "notifyDrift": false
+      }
+    },
+    {
+      "command": "settings_issue",
+      "args": null,
+      "result": null
+    },
+    {
+      "command": "last_upstream_check",
+      "args": null,
+      "result": null
+    },
+    {
+      "command": "upstream_errors",
+      "args": null,
+      "result": []
+    },
+    {
+      "command": "secrets",
+      "args": null,
+      "result": []
+    },
+    {
+      "command": "local_sources",
+      "args": null,
+      "result": []
+    },
+    {
+      "command": "library_overview",
+      "args": null,
+      "result": {
+        "projectTotal": 2,
+        "kinds": {
+          "skill": 0,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "sources": [],
+        "multiVersion": 0,
+        "drift": 0,
+        "updatable": 0,
+        "unknown": 0,
+        "rows": [],
+        "projects": [
+          "gone",
+          "kept"
+        ]
+      }
+    },
+    {
+      "command": "search_assets",
+      "args": {
+        "query": "",
+        "market": false
+      },
+      "result": []
+    },
+    {
+      "command": "global_overview",
+      "args": {
+        "tool": "antigravity"
+      },
+      "result": {
+        "tool": "antigravity",
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "projectTotal": 2,
+        "kinds": {
+          "skill": 0,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "rarelyUsed": 0,
+        "neverUsed": 0,
+        "rows": [],
+        "otherTools": []
+      }
+    },
+    {
+      "command": "global_overview",
+      "args": {
+        "tool": "claude-code"
+      },
+      "result": {
+        "tool": "claude-code",
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "projectTotal": 2,
+        "kinds": {
+          "skill": 0,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "rarelyUsed": 0,
+        "neverUsed": 0,
+        "rows": [],
+        "otherTools": []
+      }
+    },
+    {
+      "command": "global_overview",
+      "args": {
+        "tool": "codex"
+      },
+      "result": {
+        "tool": "codex",
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "projectTotal": 2,
+        "kinds": {
+          "skill": 0,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "rarelyUsed": 0,
+        "neverUsed": 0,
+        "rows": [],
+        "otherTools": []
+      }
+    },
+    {
+      "command": "unregistered_targets",
+      "args": {
+        "targets": [
+          "/Users/demo/code/gone",
+          "/Users/demo/code/kept"
+        ]
+      },
+      "result": []
+    },
+    {
+      "command": "suggest_mode",
+      "args": {
+        "projectRoot": "/Users/demo/code/gone"
+      },
+      "result": {
+        "mode": "link",
+        "committers": 0
+      }
+    },
+    {
+      "command": "manifest_view",
+      "args": {
+        "projectRoot": "/Users/demo/code/gone"
+      },
+      "result": null
+    },
+    {
+      "command": "history",
+      "args": {
+        "projectRoot": "/Users/demo/code/gone"
+      },
+      "result": [
+        {
+          "snapshot": 2,
+          "record": "record-6",
+          "title": "同步 1 处变更",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "status": "applied",
+          "current": true
+        },
+        {
+          "snapshot": 1,
+          "record": "record-4",
+          "title": "登记 gone",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "status": "applied",
+          "current": false
+        }
+      ]
+    },
+    {
+      "command": "activity",
+      "args": {
+        "filter": {
+          "kind": null,
+          "project": "/Users/demo/code/gone"
+        }
+      },
+      "result": [
+        {
+          "id": "record-6",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "同步 1 处变更",
+          "project": "/Users/demo/code/gone",
+          "projectLabel": "gone",
+          "trigger": "desktop",
+          "snapshot": 2,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/gone",
+              "id": 2
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": ".gitignore",
+              "note": "方寸管理的一段：1 条，其余行不动"
+            },
+            {
+              "op": "add",
+              "path": "~/.fangcun/state/projects/71968c74c417a9a9.toml",
+              "note": "台账：方寸管的 0 个路径、0 个配置键"
+            }
+          ],
+          "command": "fangcun sync",
+          "output": null
+        },
+        {
+          "id": "record-4",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "登记 gone",
+          "project": "/Users/demo/code/gone",
+          "projectLabel": "gone",
+          "trigger": "desktop",
+          "snapshot": 1,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/gone",
+              "id": 1
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": "fangcun.lock",
+              "note": "锁：还没有资产"
+            },
+            {
+              "op": "modify",
+              "path": "~/.fangcun/projects.toml",
+              "note": "登记 ~/code/gone"
+            }
+          ],
+          "command": "fangcun init",
+          "output": null
+        }
+      ]
+    },
+    {
+      "command": "effective_context",
+      "args": {
+        "projectRoot": "/Users/demo/code/gone",
+        "tool": "antigravity"
+      },
+      "result": {
+        "tool": "antigravity",
+        "projectName": "gone",
+        "projectPath": "~/code/gone",
+        "hasManifest": false,
+        "mode": null,
+        "targets": [],
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "items": [],
+        "observed": [],
+        "observedMissing": [
+          "plugin",
+          "hook",
+          "slash-command",
+          "subagent"
+        ]
+      }
+    },
+    {
+      "command": "effective_context",
+      "args": {
+        "projectRoot": "/Users/demo/code/gone",
+        "tool": "claude-code"
+      },
+      "result": {
+        "tool": "claude-code",
+        "projectName": "gone",
+        "projectPath": "~/code/gone",
+        "hasManifest": false,
+        "mode": null,
+        "targets": [],
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "items": [],
+        "observed": [],
+        "observedMissing": [
+          "plugin",
+          "hook",
+          "slash-command",
+          "subagent"
+        ]
+      }
+    },
+    {
+      "command": "effective_context",
+      "args": {
+        "projectRoot": "/Users/demo/code/gone",
+        "tool": "codex"
+      },
+      "result": {
+        "tool": "codex",
+        "projectName": "gone",
+        "projectPath": "~/code/gone",
+        "hasManifest": false,
+        "mode": null,
+        "targets": [],
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "items": [],
+        "observed": [],
+        "observedMissing": [
+          "plugin",
+          "hook",
+          "slash-command",
+          "subagent"
+        ]
+      }
+    },
+    {
+      "command": "suggest_mode",
+      "args": {
+        "projectRoot": "/Users/demo/code/kept"
+      },
+      "result": {
+        "mode": "link",
+        "committers": 0
+      }
+    },
+    {
+      "command": "manifest_view",
+      "args": {
+        "projectRoot": "/Users/demo/code/kept"
+      },
+      "result": {
+        "files": [
+          {
+            "name": "fangcun.toml",
+            "role": "项目清单",
+            "tag": "提交到 git",
+            "committed": true,
+            "exists": true,
+            "description": "项目清单。同事克隆仓库后运行 fangcun sync，就能还原完全相同的环境。界面上的改动最终都写回这个文件。",
+            "sections": [
+              {
+                "title": "项目设置",
+                "headers": [
+                  "设置",
+                  "值",
+                  "含义"
+                ],
+                "rows": [
+                  {
+                    "cells": [
+                      "目标工具",
+                      "claude-code",
+                      "按本清单同步写入 Claude Code 的原生配置"
+                    ],
+                    "mono": [
+                      false,
+                      true,
+                      false
+                    ],
+                    "note": null,
+                    "warn": false
+                  },
+                  {
+                    "cells": [
+                      "同步方式",
+                      "link",
+                      "本机软链：项目目录放软链指向本机资产库，不进 Git"
+                    ],
+                    "mono": [
+                      false,
+                      true,
+                      false
+                    ],
+                    "note": "团队协作可改为 vendor（拷入仓库），随 Git 提交",
+                    "warn": false
+                  }
+                ]
+              }
+            ],
+            "lines": [
+              "[project]",
+              "targets = [\"claude-code\"]",
+              "mode = \"link\""
+            ]
+          },
+          {
+            "name": "fangcun.lock",
+            "role": "版本锁",
+            "tag": "提交 · 自动生成",
+            "committed": true,
+            "exists": true,
+            "description": "由方寸根据清单解析生成，记录每项资产确切的提交与内容哈希。每次同步都会校验哈希，来源被篡改会被拦下。不要手工编辑。",
+            "sections": [],
+            "lines": [
+              "# fangcun.lock —— 方寸生成，提交到 git，不要手改",
+              "version = 1"
+            ]
+          },
+          {
+            "name": "fangcun.local.toml",
+            "role": "个人覆盖",
+            "tag": "不提交",
+            "committed": false,
+            "exists": false,
+            "description": "只属于你的覆盖，已自动加入 .gitignore。它优先于项目清单，但只在你的机器上生效，同事看不到。",
+            "sections": [],
+            "lines": []
+          }
+        ]
+      }
+    },
+    {
+      "command": "history",
+      "args": {
+        "projectRoot": "/Users/demo/code/kept"
+      },
+      "result": [
+        {
+          "snapshot": 2,
+          "record": "record-3",
+          "title": "同步 1 处变更",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "status": "applied",
+          "current": true
+        },
+        {
+          "snapshot": 1,
+          "record": "record-1",
+          "title": "登记 kept",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "status": "applied",
+          "current": false
+        }
+      ]
+    },
+    {
+      "command": "activity",
+      "args": {
+        "filter": {
+          "kind": null,
+          "project": "/Users/demo/code/kept"
+        }
+      },
+      "result": [
+        {
+          "id": "record-3",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "同步 1 处变更",
+          "project": "/Users/demo/code/kept",
+          "projectLabel": "kept",
+          "trigger": "desktop",
+          "snapshot": 2,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/kept",
+              "id": 2
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": ".gitignore",
+              "note": "方寸管理的一段：1 条，其余行不动"
+            },
+            {
+              "op": "add",
+              "path": "~/.fangcun/state/projects/31c378fdcedbb4b7.toml",
+              "note": "台账：方寸管的 0 个路径、0 个配置键"
+            }
+          ],
+          "command": "fangcun sync",
+          "output": null
+        },
+        {
+          "id": "record-1",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "登记 kept",
+          "project": "/Users/demo/code/kept",
+          "projectLabel": "kept",
+          "trigger": "desktop",
+          "snapshot": 1,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/kept",
+              "id": 1
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": "fangcun.lock",
+              "note": "锁：还没有资产"
+            },
+            {
+              "op": "add",
+              "path": "~/.fangcun/projects.toml",
+              "note": "登记 ~/code/kept"
+            }
+          ],
+          "command": "fangcun init",
+          "output": null
+        }
+      ]
+    },
+    {
+      "command": "effective_context",
+      "args": {
+        "projectRoot": "/Users/demo/code/kept",
+        "tool": "antigravity"
+      },
+      "result": {
+        "tool": "antigravity",
+        "projectName": "kept",
+        "projectPath": "~/code/kept",
+        "hasManifest": true,
+        "mode": "link",
+        "targets": [
+          "claude-code"
+        ],
+        "budget": {
+          "limit": 20000,
+          "instructions": 2,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "items": [
+          {
+            "id": "instruction:/Users/demo/code/kept/AGENTS.md",
+            "name": "AGENTS.md",
+            "kind": "instruction",
+            "version": "b49f1c7",
+            "scope": "project",
+            "bundle": null,
+            "state": null,
+            "label": "全文加载",
+            "resident": 2,
+            "counted": true,
+            "location": "~/code/kept/AGENTS.md",
+            "linkTarget": null,
+            "source": null,
+            "hasScripts": false,
+            "members": [],
+            "command": null,
+            "declared": [
+              {
+                "scope": "global",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "bundle",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "project",
+                "location": "~/code/kept/AGENTS.md",
+                "effective": true
+              },
+              {
+                "scope": "personal",
+                "location": null,
+                "effective": false
+              }
+            ],
+            "reason": "Antigravity 在项目层读到这份指令文件。每次会话都加载全文。",
+            "triggers": null,
+            "toolUsage": [],
+            "files": [],
+            "secrets": [],
+            "recent": [],
+            "drift": null,
+            "update": null,
+            "overriddenBy": null,
+            "disable": null,
+            "ruleTrigger": null,
+            "ruleGlobs": null,
+            "truncated": false,
+            "aboveRoot": false,
+            "manualOnly": false,
+            "lazy": false,
+            "hasPlaintextSecret": false,
+            "manualSecretFields": [],
+            "inLibrary": false
+          }
+        ],
+        "observed": [],
+        "observedMissing": [
+          "plugin",
+          "hook",
+          "slash-command",
+          "subagent"
+        ]
+      }
+    },
+    {
+      "command": "effective_context",
+      "args": {
+        "projectRoot": "/Users/demo/code/kept",
+        "tool": "claude-code"
+      },
+      "result": {
+        "tool": "claude-code",
+        "projectName": "kept",
+        "projectPath": "~/code/kept",
+        "hasManifest": true,
+        "mode": "link",
+        "targets": [
+          "claude-code"
+        ],
+        "budget": {
+          "limit": 20000,
+          "instructions": 2,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "items": [
+          {
+            "id": "instruction:/Users/demo/code/kept/AGENTS.md",
+            "name": "AGENTS.md",
+            "kind": "instruction",
+            "version": "b49f1c7",
+            "scope": "project",
+            "bundle": null,
+            "state": null,
+            "label": "代替首选文件",
+            "resident": 2,
+            "counted": true,
+            "location": "~/code/kept/AGENTS.md",
+            "linkTarget": null,
+            "source": null,
+            "hasScripts": false,
+            "members": [],
+            "command": null,
+            "declared": [
+              {
+                "scope": "global",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "bundle",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "project",
+                "location": "~/code/kept/AGENTS.md",
+                "effective": true
+              },
+              {
+                "scope": "personal",
+                "location": null,
+                "effective": false
+              }
+            ],
+            "reason": "项目里没有 Claude Code 首选的指令文件，所以改读这一份。每次会话都加载全文。",
+            "triggers": null,
+            "toolUsage": [],
+            "files": [],
+            "secrets": [],
+            "recent": [],
+            "drift": null,
+            "update": null,
+            "overriddenBy": null,
+            "disable": null,
+            "ruleTrigger": null,
+            "ruleGlobs": null,
+            "truncated": false,
+            "aboveRoot": false,
+            "manualOnly": false,
+            "lazy": false,
+            "hasPlaintextSecret": false,
+            "manualSecretFields": [],
+            "inLibrary": false
+          }
+        ],
+        "observed": [],
+        "observedMissing": [
+          "plugin",
+          "hook",
+          "slash-command",
+          "subagent"
+        ]
+      }
+    },
+    {
+      "command": "effective_context",
+      "args": {
+        "projectRoot": "/Users/demo/code/kept",
+        "tool": "codex"
+      },
+      "result": {
+        "tool": "codex",
+        "projectName": "kept",
+        "projectPath": "~/code/kept",
+        "hasManifest": true,
+        "mode": "link",
+        "targets": [
+          "claude-code"
+        ],
+        "budget": {
+          "limit": 20000,
+          "instructions": 2,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "items": [
+          {
+            "id": "instruction:/Users/demo/code/kept/AGENTS.md",
+            "name": "AGENTS.md",
+            "kind": "instruction",
+            "version": "b49f1c7",
+            "scope": "project",
+            "bundle": null,
+            "state": null,
+            "label": "全文加载",
+            "resident": 2,
+            "counted": true,
+            "location": "~/code/kept/AGENTS.md",
+            "linkTarget": null,
+            "source": null,
+            "hasScripts": false,
+            "members": [],
+            "command": null,
+            "declared": [
+              {
+                "scope": "global",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "bundle",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "project",
+                "location": "~/code/kept/AGENTS.md",
+                "effective": true
+              },
+              {
+                "scope": "personal",
+                "location": null,
+                "effective": false
+              }
+            ],
+            "reason": "Codex 在项目层读到这份指令文件。每次会话都加载全文。",
+            "triggers": null,
+            "toolUsage": [],
+            "files": [],
+            "secrets": [],
+            "recent": [],
+            "drift": null,
+            "update": null,
+            "overriddenBy": null,
+            "disable": null,
+            "ruleTrigger": null,
+            "ruleGlobs": null,
+            "truncated": false,
+            "aboveRoot": false,
+            "manualOnly": false,
+            "lazy": false,
+            "hasPlaintextSecret": false,
+            "manualSecretFields": [],
+            "inLibrary": false
+          }
+        ],
+        "observed": [],
+        "observedMissing": [
+          "plugin",
+          "hook",
+          "slash-command",
+          "subagent"
+        ]
+      }
+    },
+    {
+      "command": "activity",
+      "args": {
+        "filter": {
+          "kind": null,
+          "project": null
+        }
+      },
+      "result": [
+        {
+          "id": "record-7",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "checkup",
+          "title": "体检：扫描 9 个工具、2 个项目目录",
+          "project": null,
+          "projectLabel": "全局层",
+          "trigger": "desktop",
+          "snapshot": null,
+          "snapshots": [],
+          "reverts": null,
+          "status": "read-only",
+          "summary": "只读扫描，未改动任何文件。发现 1 项资产、0 条待处理，读了近 30 天的 0 份会话记录。",
+          "files": [],
+          "command": "fangcun doctor",
+          "output": "0 条发现 · 只读"
+        },
+        {
+          "id": "record-6",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "同步 1 处变更",
+          "project": "/Users/demo/code/gone",
+          "projectLabel": "gone",
+          "trigger": "desktop",
+          "snapshot": 2,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/gone",
+              "id": 2
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": ".gitignore",
+              "note": "方寸管理的一段：1 条，其余行不动"
+            },
+            {
+              "op": "add",
+              "path": "~/.fangcun/state/projects/71968c74c417a9a9.toml",
+              "note": "台账：方寸管的 0 个路径、0 个配置键"
+            }
+          ],
+          "command": "fangcun sync",
+          "output": null
+        },
+        {
+          "id": "record-5",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "checkup",
+          "title": "体检：扫描 9 个工具、2 个项目目录",
+          "project": null,
+          "projectLabel": "全局层",
+          "trigger": "desktop",
+          "snapshot": null,
+          "snapshots": [],
+          "reverts": null,
+          "status": "read-only",
+          "summary": "只读扫描，未改动任何文件。发现 1 项资产、0 条待处理，读了近 30 天的 0 份会话记录。",
+          "files": [],
+          "command": "fangcun doctor",
+          "output": "0 条发现 · 只读"
+        },
+        {
+          "id": "record-4",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "登记 gone",
+          "project": "/Users/demo/code/gone",
+          "projectLabel": "gone",
+          "trigger": "desktop",
+          "snapshot": 1,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/gone",
+              "id": 1
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": "fangcun.lock",
+              "note": "锁：还没有资产"
+            },
+            {
+              "op": "modify",
+              "path": "~/.fangcun/projects.toml",
+              "note": "登记 ~/code/gone"
+            }
+          ],
+          "command": "fangcun init",
+          "output": null
+        },
+        {
+          "id": "record-3",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "同步 1 处变更",
+          "project": "/Users/demo/code/kept",
+          "projectLabel": "kept",
+          "trigger": "desktop",
+          "snapshot": 2,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/kept",
+              "id": 2
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": ".gitignore",
+              "note": "方寸管理的一段：1 条，其余行不动"
+            },
+            {
+              "op": "add",
+              "path": "~/.fangcun/state/projects/31c378fdcedbb4b7.toml",
+              "note": "台账：方寸管的 0 个路径、0 个配置键"
+            }
+          ],
+          "command": "fangcun sync",
+          "output": null
+        },
+        {
+          "id": "record-2",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "checkup",
+          "title": "首次体检：扫描 9 个工具、1 个项目目录",
+          "project": null,
+          "projectLabel": "全局层",
+          "trigger": "first-launch",
+          "snapshot": null,
+          "snapshots": [],
+          "reverts": null,
+          "status": "read-only",
+          "summary": "只读扫描，未改动任何文件。发现 1 项资产、0 条待处理，读了近 30 天的 0 份会话记录。",
+          "files": [],
+          "command": "fangcun doctor",
+          "output": "0 条发现 · 只读"
+        },
+        {
+          "id": "record-1",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "登记 kept",
+          "project": "/Users/demo/code/kept",
+          "projectLabel": "kept",
+          "trigger": "desktop",
+          "snapshot": 1,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/kept",
+              "id": 1
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": "fangcun.lock",
+              "note": "锁：还没有资产"
+            },
+            {
+              "op": "add",
+              "path": "~/.fangcun/projects.toml",
+              "note": "登记 ~/code/kept"
+            }
+          ],
+          "command": "fangcun init",
+          "output": null
+        }
+      ]
+    }
+  ]
+}

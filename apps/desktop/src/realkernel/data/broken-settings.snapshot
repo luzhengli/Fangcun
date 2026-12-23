@@ -1,0 +1,1321 @@
+{
+  "scenario": "broken-settings",
+  "calls": [
+    {
+      "command": "checkup",
+      "args": null,
+      "result": {
+        "scannedAt": "2026-12-20T09:00:00Z",
+        "toolsScanned": 9,
+        "projectDirsScanned": 1,
+        "sessionsRead": 1,
+        "assetsFound": 3,
+        "duplicateCopies": 0,
+        "unknownSource": 1,
+        "findings": [
+          {
+            "id": "inconsistent:global-skills",
+            "category": "inconsistent",
+            "title": "1 个全局 skill 在各工具间分发不齐",
+            "status": "pending",
+            "intro": "各工具的全局层合起来有 1 个 skill，每个工具实际读到的数量不同。",
+            "locations": [
+              {
+                "path": "Antigravity  ",
+                "detail": "0 / 1",
+                "note": "缺 1",
+                "tone": "warn"
+              },
+              {
+                "path": "Claude Code  ~/.claude/skills",
+                "detail": "1 / 1",
+                "note": "齐全",
+                "tone": null
+              },
+              {
+                "path": "Codex  ",
+                "detail": "0 / 1",
+                "note": "缺 1",
+                "tone": "warn"
+              }
+            ],
+            "action": "去全局页查看 →",
+            "foot": "推荐做法：把全局层瘦身后再统一分发。",
+            "ready": false,
+            "record": null,
+            "metric": "1",
+            "metricNote": "个全局 skill 分发不齐",
+            "impact": "Antigravity 缺 1",
+            "brief": "3 个工具各拿到一部分",
+            "kind": "skill",
+            "projects": [],
+            "target": "global"
+          }
+        ],
+        "progress": {
+          "handled": 0,
+          "total": 1
+        }
+      }
+    },
+    {
+      "command": "tools",
+      "args": null,
+      "result": [
+        {
+          "id": "antigravity",
+          "name": "Antigravity",
+          "support": "full",
+          "detected": true
+        },
+        {
+          "id": "claude-code",
+          "name": "Claude Code",
+          "support": "full",
+          "detected": true
+        },
+        {
+          "id": "codex",
+          "name": "Codex",
+          "support": "full",
+          "detected": true
+        },
+        {
+          "id": "copilot",
+          "name": "Copilot CLI",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "cursor",
+          "name": "Cursor",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "gemini",
+          "name": "Gemini CLI",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "opencode",
+          "name": "opencode",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "trae",
+          "name": "Trae",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "windsurf",
+          "name": "Windsurf",
+          "support": "scan-only",
+          "detected": false
+        }
+      ]
+    },
+    {
+      "command": "overview",
+      "args": null,
+      "result": {
+        "projects": 1,
+        "library": 2,
+        "bundles": 0,
+        "global": 1,
+        "pending": 1
+      }
+    },
+    {
+      "command": "projects",
+      "args": null,
+      "result": [
+        {
+          "id": "/Users/demo/code/demo",
+          "name": "demo",
+          "path": "~/code/demo",
+          "state": "synced",
+          "lastSeen": "2026-12-20T09:00:00Z",
+          "sessions": 1,
+          "tools": [
+            "claude-code"
+          ],
+          "registered": true,
+          "missing": false,
+          "pending": 0
+        }
+      ]
+    },
+    {
+      "command": "settings",
+      "args": null,
+      "error": {
+        "code": "parse",
+        "message": "解析 /Users/demo/.fangcun/settings.toml 失败：第 1 行解析失败"
+      }
+    },
+    {
+      "command": "settings_issue",
+      "args": null,
+      "result": "设置文件 /Users/demo/.fangcun/settings.toml 第 1 行解析失败"
+    },
+    {
+      "command": "last_upstream_check",
+      "args": null,
+      "result": null
+    },
+    {
+      "command": "upstream_errors",
+      "args": null,
+      "result": []
+    },
+    {
+      "command": "secrets",
+      "args": null,
+      "result": []
+    },
+    {
+      "command": "local_sources",
+      "args": null,
+      "result": []
+    },
+    {
+      "command": "library_overview",
+      "args": null,
+      "result": {
+        "projectTotal": 1,
+        "kinds": {
+          "skill": 2,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "sources": [
+          {
+            "source": "未收录",
+            "group": "unknown",
+            "count": 2
+          }
+        ],
+        "multiVersion": 0,
+        "drift": 0,
+        "updatable": 0,
+        "unknown": 2,
+        "rows": [
+          {
+            "id": "unknown:deploy",
+            "name": "deploy",
+            "kind": "skill",
+            "source": "~/.claude/skills/deploy",
+            "group": "unknown",
+            "status": "unknown-source",
+            "drift": 0,
+            "usedBy": 1,
+            "versions": [
+              {
+                "label": "5682af2",
+                "hash": "5682af23eb14b7697a81711a03c9d42f66a62485d94b81d924ab609fdbad2ba8",
+                "note": "本地内容哈希",
+                "tag": "unadopted",
+                "users": [
+                  {
+                    "name": "全部 1 个项目",
+                    "path": null,
+                    "mode": "Claude Code 全局层",
+                    "drift": false
+                  }
+                ]
+              }
+            ],
+            "resident": 6,
+            "hasScripts": false,
+            "store": null,
+            "summary": "全局层发现，尚未收录进资产库。收录后即可统一追踪版本与更新，原位置自动换为软链。",
+            "recent": [],
+            "adoptable": true,
+            "canBindSource": false
+          },
+          {
+            "id": "unknown:loose",
+            "name": "loose",
+            "kind": "skill",
+            "source": "~/code/demo/.claude/skills/loose",
+            "group": "unknown",
+            "status": "unknown-source",
+            "drift": 0,
+            "usedBy": 1,
+            "versions": [
+              {
+                "label": "3c6c7e1",
+                "hash": "3c6c7e124470570d78f10cdbef980860fa579942b4785b3c300f116833c15fba",
+                "note": "本地内容哈希",
+                "tag": "unadopted",
+                "users": [
+                  {
+                    "name": "demo",
+                    "path": "~/code/demo",
+                    "mode": "Claude Code",
+                    "drift": false
+                  }
+                ]
+              }
+            ],
+            "resident": 7,
+            "hasScripts": false,
+            "store": null,
+            "summary": "项目里发现，尚未收录进资产库。收录后即可统一追踪版本与更新，原位置自动换为软链。",
+            "recent": [],
+            "adoptable": true,
+            "canBindSource": false
+          }
+        ],
+        "projects": [
+          "demo"
+        ]
+      }
+    },
+    {
+      "command": "search_assets",
+      "args": {
+        "query": "",
+        "market": false
+      },
+      "result": []
+    },
+    {
+      "command": "global_overview",
+      "args": {
+        "tool": "antigravity"
+      },
+      "result": {
+        "tool": "antigravity",
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "projectTotal": 1,
+        "kinds": {
+          "skill": 0,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "rarelyUsed": 0,
+        "neverUsed": 0,
+        "rows": [],
+        "otherTools": [
+          {
+            "tool": "claude-code",
+            "toolName": "Claude Code",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "command": "global_overview",
+      "args": {
+        "tool": "claude-code"
+      },
+      "result": {
+        "tool": "claude-code",
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 6,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "projectTotal": 1,
+        "kinds": {
+          "skill": 1,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "rarelyUsed": 0,
+        "neverUsed": 0,
+        "rows": [
+          {
+            "id": "skill:deploy",
+            "name": "deploy",
+            "kind": "skill",
+            "count": 1,
+            "members": [
+              "deploy"
+            ],
+            "location": "~/.claude/skills/deploy",
+            "source": null,
+            "version": "5682af2",
+            "resident": 6,
+            "usedBy": 1,
+            "status": "unknown-source",
+            "overridden": 0,
+            "conflicts": 0,
+            "hasScripts": false,
+            "command": null,
+            "usage": [
+              {
+                "name": "demo",
+                "path": "~/code/demo",
+                "mark": "used",
+                "triggers": 1
+              }
+            ],
+            "distribution": [
+              {
+                "tool": "antigravity",
+                "toolName": "Antigravity",
+                "path": null,
+                "label": "未分发",
+                "present": false
+              },
+              {
+                "tool": "claude-code",
+                "toolName": "Claude Code",
+                "path": "~/.claude/skills/deploy",
+                "label": "实体文件",
+                "present": true
+              },
+              {
+                "tool": "codex",
+                "toolName": "Codex",
+                "path": null,
+                "label": "未分发",
+                "present": false
+              },
+              {
+                "tool": "copilot",
+                "toolName": "Copilot CLI",
+                "path": null,
+                "label": "未分发",
+                "present": false
+              },
+              {
+                "tool": "cursor",
+                "toolName": "Cursor",
+                "path": null,
+                "label": "未分发",
+                "present": false
+              },
+              {
+                "tool": "opencode",
+                "toolName": "opencode",
+                "path": "~/.claude/skills/deploy",
+                "label": "实体文件",
+                "present": true
+              },
+              {
+                "tool": "trae",
+                "toolName": "Trae",
+                "path": null,
+                "label": "未分发",
+                "present": false
+              },
+              {
+                "tool": "windsurf",
+                "toolName": "Windsurf",
+                "path": null,
+                "label": "未分发",
+                "present": false
+              }
+            ],
+            "summary": "名称与描述常驻每个项目的上下文，近 30 天只有 demo 触发过。",
+            "advice": "未收录 · 查不到来源。先收录到资产库，再决定是否留在全局层。",
+            "actions": [
+              "去资产库收录 →"
+            ],
+            "inLibrary": false,
+            "recent": []
+          }
+        ],
+        "otherTools": []
+      }
+    },
+    {
+      "command": "global_overview",
+      "args": {
+        "tool": "codex"
+      },
+      "result": {
+        "tool": "codex",
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "projectTotal": 1,
+        "kinds": {
+          "skill": 0,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "rarelyUsed": 0,
+        "neverUsed": 0,
+        "rows": [],
+        "otherTools": [
+          {
+            "tool": "claude-code",
+            "toolName": "Claude Code",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "command": "unregistered_targets",
+      "args": {
+        "targets": [
+          "/Users/demo/code/demo"
+        ]
+      },
+      "result": []
+    },
+    {
+      "command": "suggest_mode",
+      "args": {
+        "projectRoot": "/Users/demo/code/demo"
+      },
+      "result": {
+        "mode": "link",
+        "committers": 0
+      }
+    },
+    {
+      "command": "manifest_view",
+      "args": {
+        "projectRoot": "/Users/demo/code/demo"
+      },
+      "result": {
+        "files": [
+          {
+            "name": "fangcun.toml",
+            "role": "项目清单",
+            "tag": "提交到 git",
+            "committed": true,
+            "exists": true,
+            "description": "项目清单。同事克隆仓库后运行 fangcun sync，就能还原完全相同的环境。界面上的改动最终都写回这个文件。",
+            "sections": [
+              {
+                "title": "项目设置",
+                "headers": [
+                  "设置",
+                  "值",
+                  "含义"
+                ],
+                "rows": [
+                  {
+                    "cells": [
+                      "目标工具",
+                      "claude-code, codex",
+                      "按本清单同步写入 Claude Code、Codex 的原生配置"
+                    ],
+                    "mono": [
+                      false,
+                      true,
+                      false
+                    ],
+                    "note": null,
+                    "warn": false
+                  },
+                  {
+                    "cells": [
+                      "同步方式",
+                      "link",
+                      "本机软链：项目目录放软链指向本机资产库，不进 Git"
+                    ],
+                    "mono": [
+                      false,
+                      true,
+                      false
+                    ],
+                    "note": "团队协作可改为 vendor（拷入仓库），随 Git 提交",
+                    "warn": false
+                  }
+                ]
+              }
+            ],
+            "lines": [
+              "[project]",
+              "targets = [\"claude-code\", \"codex\"]",
+              "mode = \"link\""
+            ]
+          },
+          {
+            "name": "fangcun.lock",
+            "role": "版本锁",
+            "tag": "提交 · 自动生成",
+            "committed": true,
+            "exists": true,
+            "description": "由方寸根据清单解析生成，记录每项资产确切的提交与内容哈希。每次同步都会校验哈希，来源被篡改会被拦下。不要手工编辑。",
+            "sections": [],
+            "lines": [
+              "# fangcun.lock —— 方寸生成，提交到 git，不要手改",
+              "version = 1"
+            ]
+          },
+          {
+            "name": "fangcun.local.toml",
+            "role": "个人覆盖",
+            "tag": "不提交",
+            "committed": false,
+            "exists": false,
+            "description": "只属于你的覆盖，已自动加入 .gitignore。它优先于项目清单，但只在你的机器上生效，同事看不到。",
+            "sections": [],
+            "lines": []
+          }
+        ]
+      }
+    },
+    {
+      "command": "history",
+      "args": {
+        "projectRoot": "/Users/demo/code/demo"
+      },
+      "result": [
+        {
+          "snapshot": 2,
+          "record": "record-3",
+          "title": "同步 1 处变更",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "status": "applied",
+          "current": true
+        },
+        {
+          "snapshot": 1,
+          "record": "record-1",
+          "title": "登记 demo",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "status": "applied",
+          "current": false
+        }
+      ]
+    },
+    {
+      "command": "activity",
+      "args": {
+        "filter": {
+          "kind": null,
+          "project": "/Users/demo/code/demo"
+        }
+      },
+      "result": [
+        {
+          "id": "record-3",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "同步 1 处变更",
+          "project": "/Users/demo/code/demo",
+          "projectLabel": "demo",
+          "trigger": "desktop",
+          "snapshot": 2,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/demo",
+              "id": 2
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": ".gitignore",
+              "note": "方寸管理的一段：1 条，其余行不动"
+            },
+            {
+              "op": "add",
+              "path": "~/.fangcun/state/projects/722cdcbc0dddb675.toml",
+              "note": "台账：方寸管的 0 个路径、0 个配置键"
+            }
+          ],
+          "command": "fangcun sync",
+          "output": null
+        },
+        {
+          "id": "record-1",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "登记 demo",
+          "project": "/Users/demo/code/demo",
+          "projectLabel": "demo",
+          "trigger": "desktop",
+          "snapshot": 1,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/demo",
+              "id": 1
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": "fangcun.lock",
+              "note": "锁：还没有资产"
+            },
+            {
+              "op": "add",
+              "path": "~/.fangcun/projects.toml",
+              "note": "登记 ~/code/demo"
+            }
+          ],
+          "command": "fangcun init",
+          "output": null
+        }
+      ]
+    },
+    {
+      "command": "effective_context",
+      "args": {
+        "projectRoot": "/Users/demo/code/demo",
+        "tool": "antigravity"
+      },
+      "result": {
+        "tool": "antigravity",
+        "projectName": "demo",
+        "projectPath": "~/code/demo",
+        "hasManifest": true,
+        "mode": "link",
+        "targets": [
+          "claude-code",
+          "codex"
+        ],
+        "budget": {
+          "limit": 20000,
+          "instructions": 2,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "items": [
+          {
+            "id": "instruction:/Users/demo/code/demo/AGENTS.md",
+            "name": "AGENTS.md",
+            "kind": "instruction",
+            "version": "bc70e26",
+            "scope": "project",
+            "bundle": null,
+            "state": null,
+            "label": "全文加载",
+            "resident": 2,
+            "counted": true,
+            "location": "~/code/demo/AGENTS.md",
+            "linkTarget": null,
+            "source": null,
+            "hasScripts": false,
+            "members": [],
+            "command": null,
+            "declared": [
+              {
+                "scope": "global",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "bundle",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "project",
+                "location": "~/code/demo/AGENTS.md",
+                "effective": true
+              },
+              {
+                "scope": "personal",
+                "location": null,
+                "effective": false
+              }
+            ],
+            "reason": "Antigravity 在项目层读到这份指令文件。每次会话都加载全文。",
+            "triggers": null,
+            "toolUsage": [],
+            "files": [],
+            "secrets": [],
+            "recent": [],
+            "drift": null,
+            "update": null,
+            "overriddenBy": null,
+            "disable": null,
+            "ruleTrigger": null,
+            "ruleGlobs": null,
+            "truncated": false,
+            "aboveRoot": false,
+            "manualOnly": false,
+            "lazy": false,
+            "hasPlaintextSecret": false,
+            "manualSecretFields": [],
+            "inLibrary": false
+          }
+        ],
+        "observed": [],
+        "observedMissing": [
+          "plugin",
+          "hook",
+          "slash-command",
+          "subagent"
+        ]
+      }
+    },
+    {
+      "command": "why",
+      "args": {
+        "projectRoot": "/Users/demo/code/demo",
+        "asset": "loose"
+      },
+      "result": [
+        {
+          "tool": "claude-code",
+          "toolName": "Claude Code",
+          "name": "loose",
+          "kind": "skill",
+          "state": "unknown-source",
+          "label": "来源未知",
+          "effectiveScope": "project",
+          "declared": [
+            {
+              "scope": "global",
+              "location": null,
+              "effective": false
+            },
+            {
+              "scope": "bundle",
+              "location": null,
+              "effective": false
+            },
+            {
+              "scope": "project",
+              "location": "~/code/demo/.claude/skills/loose",
+              "effective": true
+            },
+            {
+              "scope": "personal",
+              "location": null,
+              "effective": false
+            }
+          ],
+          "reason": "Claude Code 在项目层读到它，但内容哈希与任何已知来源都不匹配。近 30 天本项目没有触发过。"
+        }
+      ]
+    },
+    {
+      "command": "why",
+      "args": {
+        "projectRoot": "/Users/demo/code/demo",
+        "asset": "deploy"
+      },
+      "result": [
+        {
+          "tool": "claude-code",
+          "toolName": "Claude Code",
+          "name": "deploy",
+          "kind": "skill",
+          "state": "unknown-source",
+          "label": "未收录",
+          "effectiveScope": "global",
+          "declared": [
+            {
+              "scope": "global",
+              "location": "~/.claude/skills/deploy",
+              "effective": true
+            },
+            {
+              "scope": "bundle",
+              "location": null,
+              "effective": false
+            },
+            {
+              "scope": "project",
+              "location": null,
+              "effective": false
+            },
+            {
+              "scope": "personal",
+              "location": null,
+              "effective": false
+            }
+          ],
+          "reason": "Claude Code 在全局层读到它，但尚未纳入资产库，无法追踪来源与版本。近 30 天本项目触发过 1 次。"
+        }
+      ]
+    },
+    {
+      "command": "effective_context",
+      "args": {
+        "projectRoot": "/Users/demo/code/demo",
+        "tool": "claude-code"
+      },
+      "result": {
+        "tool": "claude-code",
+        "projectName": "demo",
+        "projectPath": "~/code/demo",
+        "hasManifest": true,
+        "mode": "link",
+        "targets": [
+          "claude-code",
+          "codex"
+        ],
+        "budget": {
+          "limit": 20000,
+          "instructions": 2,
+          "skills": 13,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "items": [
+          {
+            "id": "instruction:/Users/demo/code/demo/AGENTS.md",
+            "name": "AGENTS.md",
+            "kind": "instruction",
+            "version": "bc70e26",
+            "scope": "project",
+            "bundle": null,
+            "state": null,
+            "label": "代替首选文件",
+            "resident": 2,
+            "counted": true,
+            "location": "~/code/demo/AGENTS.md",
+            "linkTarget": null,
+            "source": null,
+            "hasScripts": false,
+            "members": [],
+            "command": null,
+            "declared": [
+              {
+                "scope": "global",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "bundle",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "project",
+                "location": "~/code/demo/AGENTS.md",
+                "effective": true
+              },
+              {
+                "scope": "personal",
+                "location": null,
+                "effective": false
+              }
+            ],
+            "reason": "项目里没有 Claude Code 首选的指令文件，所以改读这一份。每次会话都加载全文。",
+            "triggers": null,
+            "toolUsage": [],
+            "files": [],
+            "secrets": [],
+            "recent": [],
+            "drift": null,
+            "update": null,
+            "overriddenBy": null,
+            "disable": null,
+            "ruleTrigger": null,
+            "ruleGlobs": null,
+            "truncated": false,
+            "aboveRoot": false,
+            "manualOnly": false,
+            "lazy": false,
+            "hasPlaintextSecret": false,
+            "manualSecretFields": [],
+            "inLibrary": false
+          },
+          {
+            "id": "skill:loose:/Users/demo/code/demo/.claude/skills/loose",
+            "name": "loose",
+            "kind": "skill",
+            "version": "3c6c7e1",
+            "scope": "project",
+            "bundle": null,
+            "state": "unknown-source",
+            "label": "来源未知",
+            "resident": 7,
+            "counted": true,
+            "location": "~/code/demo/.claude/skills/loose",
+            "linkTarget": null,
+            "source": null,
+            "hasScripts": false,
+            "members": [],
+            "command": null,
+            "declared": [
+              {
+                "scope": "global",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "bundle",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "project",
+                "location": "~/code/demo/.claude/skills/loose",
+                "effective": true
+              },
+              {
+                "scope": "personal",
+                "location": null,
+                "effective": false
+              }
+            ],
+            "reason": "Claude Code 在项目层读到它，但内容哈希与任何已知来源都不匹配。近 30 天本项目没有触发过。",
+            "triggers": 0,
+            "toolUsage": [
+              {
+                "tool": "antigravity",
+                "toolName": "Antigravity",
+                "triggers": 0
+              },
+              {
+                "tool": "claude-code",
+                "toolName": "Claude Code",
+                "triggers": 0
+              },
+              {
+                "tool": "codex",
+                "toolName": "Codex",
+                "triggers": 0
+              }
+            ],
+            "files": [],
+            "secrets": [],
+            "recent": [],
+            "drift": null,
+            "update": null,
+            "overriddenBy": null,
+            "disable": null,
+            "ruleTrigger": null,
+            "ruleGlobs": null,
+            "truncated": false,
+            "aboveRoot": false,
+            "manualOnly": false,
+            "lazy": false,
+            "hasPlaintextSecret": false,
+            "manualSecretFields": [],
+            "inLibrary": false
+          },
+          {
+            "id": "skill:deploy:/Users/demo/.claude/skills/deploy",
+            "name": "deploy",
+            "kind": "skill",
+            "version": "5682af2",
+            "scope": "global",
+            "bundle": null,
+            "state": "unknown-source",
+            "label": "未收录",
+            "resident": 6,
+            "counted": true,
+            "location": "~/.claude/skills/deploy",
+            "linkTarget": null,
+            "source": null,
+            "hasScripts": false,
+            "members": [],
+            "command": null,
+            "declared": [
+              {
+                "scope": "global",
+                "location": "~/.claude/skills/deploy",
+                "effective": true
+              },
+              {
+                "scope": "bundle",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "project",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "personal",
+                "location": null,
+                "effective": false
+              }
+            ],
+            "reason": "Claude Code 在全局层读到它，但尚未纳入资产库，无法追踪来源与版本。近 30 天本项目触发过 1 次。",
+            "triggers": 1,
+            "toolUsage": [
+              {
+                "tool": "antigravity",
+                "toolName": "Antigravity",
+                "triggers": 0
+              },
+              {
+                "tool": "claude-code",
+                "toolName": "Claude Code",
+                "triggers": 1
+              },
+              {
+                "tool": "codex",
+                "toolName": "Codex",
+                "triggers": 0
+              }
+            ],
+            "files": [],
+            "secrets": [],
+            "recent": [],
+            "drift": null,
+            "update": null,
+            "overriddenBy": null,
+            "disable": {
+              "names": [
+                "deploy"
+              ],
+              "active": false,
+              "idle": false,
+              "unsupported": null,
+              "note": null
+            },
+            "ruleTrigger": null,
+            "ruleGlobs": null,
+            "truncated": false,
+            "aboveRoot": false,
+            "manualOnly": false,
+            "lazy": false,
+            "hasPlaintextSecret": false,
+            "manualSecretFields": [],
+            "inLibrary": false
+          }
+        ],
+        "observed": [],
+        "observedMissing": [
+          "plugin",
+          "hook",
+          "slash-command",
+          "subagent"
+        ]
+      }
+    },
+    {
+      "command": "effective_context",
+      "args": {
+        "projectRoot": "/Users/demo/code/demo",
+        "tool": "codex"
+      },
+      "result": {
+        "tool": "codex",
+        "projectName": "demo",
+        "projectPath": "~/code/demo",
+        "hasManifest": true,
+        "mode": "link",
+        "targets": [
+          "claude-code",
+          "codex"
+        ],
+        "budget": {
+          "limit": 20000,
+          "instructions": 2,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "items": [
+          {
+            "id": "instruction:/Users/demo/code/demo/AGENTS.md",
+            "name": "AGENTS.md",
+            "kind": "instruction",
+            "version": "bc70e26",
+            "scope": "project",
+            "bundle": null,
+            "state": null,
+            "label": "全文加载",
+            "resident": 2,
+            "counted": true,
+            "location": "~/code/demo/AGENTS.md",
+            "linkTarget": null,
+            "source": null,
+            "hasScripts": false,
+            "members": [],
+            "command": null,
+            "declared": [
+              {
+                "scope": "global",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "bundle",
+                "location": null,
+                "effective": false
+              },
+              {
+                "scope": "project",
+                "location": "~/code/demo/AGENTS.md",
+                "effective": true
+              },
+              {
+                "scope": "personal",
+                "location": null,
+                "effective": false
+              }
+            ],
+            "reason": "Codex 在项目层读到这份指令文件。每次会话都加载全文。",
+            "triggers": null,
+            "toolUsage": [],
+            "files": [],
+            "secrets": [],
+            "recent": [],
+            "drift": null,
+            "update": null,
+            "overriddenBy": null,
+            "disable": null,
+            "ruleTrigger": null,
+            "ruleGlobs": null,
+            "truncated": false,
+            "aboveRoot": false,
+            "manualOnly": false,
+            "lazy": false,
+            "hasPlaintextSecret": false,
+            "manualSecretFields": [],
+            "inLibrary": false
+          }
+        ],
+        "observed": [],
+        "observedMissing": [
+          "plugin",
+          "hook",
+          "slash-command",
+          "subagent"
+        ]
+      }
+    },
+    {
+      "command": "activity",
+      "args": {
+        "filter": {
+          "kind": null,
+          "project": null
+        }
+      },
+      "result": [
+        {
+          "id": "record-4",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "checkup",
+          "title": "体检：扫描 9 个工具、1 个项目目录",
+          "project": null,
+          "projectLabel": "全局层",
+          "trigger": "desktop",
+          "snapshot": null,
+          "snapshots": [],
+          "reverts": null,
+          "status": "read-only",
+          "summary": "只读扫描，未改动任何文件。发现 3 项资产、1 条待处理，读了近 30 天的 1 份会话记录。",
+          "files": [
+            {
+              "op": "read",
+              "path": "~/.claude/skills",
+              "note": "Claude Code"
+            }
+          ],
+          "command": "fangcun doctor",
+          "output": "1 条发现 · 只读"
+        },
+        {
+          "id": "record-3",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "同步 1 处变更",
+          "project": "/Users/demo/code/demo",
+          "projectLabel": "demo",
+          "trigger": "desktop",
+          "snapshot": 2,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/demo",
+              "id": 2
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": ".gitignore",
+              "note": "方寸管理的一段：1 条，其余行不动"
+            },
+            {
+              "op": "add",
+              "path": "~/.fangcun/state/projects/722cdcbc0dddb675.toml",
+              "note": "台账：方寸管的 0 个路径、0 个配置键"
+            }
+          ],
+          "command": "fangcun sync",
+          "output": null
+        },
+        {
+          "id": "record-2",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "checkup",
+          "title": "首次体检：扫描 9 个工具、1 个项目目录",
+          "project": null,
+          "projectLabel": "全局层",
+          "trigger": "first-launch",
+          "snapshot": null,
+          "snapshots": [],
+          "reverts": null,
+          "status": "read-only",
+          "summary": "只读扫描，未改动任何文件。发现 2 项资产、1 条待处理，读了近 30 天的 0 份会话记录。",
+          "files": [
+            {
+              "op": "read",
+              "path": "~/.claude/skills",
+              "note": "Claude Code"
+            }
+          ],
+          "command": "fangcun doctor",
+          "output": "1 条发现 · 只读"
+        },
+        {
+          "id": "record-1",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "sync",
+          "title": "登记 demo",
+          "project": "/Users/demo/code/demo",
+          "projectLabel": "demo",
+          "trigger": "desktop",
+          "snapshot": 1,
+          "snapshots": [
+            {
+              "project": "/Users/demo/code/demo",
+              "id": 1
+            }
+          ],
+          "reverts": null,
+          "status": "applied",
+          "summary": "2 处变更 · 已留快照",
+          "files": [
+            {
+              "op": "add",
+              "path": "fangcun.lock",
+              "note": "锁：还没有资产"
+            },
+            {
+              "op": "add",
+              "path": "~/.fangcun/projects.toml",
+              "note": "登记 ~/code/demo"
+            }
+          ],
+          "command": "fangcun init",
+          "output": null
+        }
+      ]
+    }
+  ]
+}
