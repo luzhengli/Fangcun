@@ -159,7 +159,7 @@ export const duplicateRepos = finding({
   category: "duplicate",
   target: "library",
   title: "2 个仓库存放着相同的 skill",
-  action: "去资产库查看 →",
+  action: "去技能库查看 →",
   kind: "skill",
   projects: [ALPHA, BETA],
 });

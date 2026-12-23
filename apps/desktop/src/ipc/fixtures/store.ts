@@ -122,7 +122,6 @@ interface FixtureProject {
   targets: ToolId[];
   budget: number;
   codexTrusted: boolean;
-  instructionTruncatedBytes: number | null;
   items: FixtureProjectItem[];
   observed: FixtureObserved[];
 }
@@ -286,7 +285,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         targets: ["claude-code", "codex", "antigravity"],
         budget: 20000,
         codexTrusted: true,
-        instructionTruncatedBytes: null,
         items: [
           {
             id: "inst-agents",
@@ -706,7 +704,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         targets: ["claude-code", "codex", "antigravity"],
         budget: 20000,
         codexTrusted: false,
-        instructionTruncatedBytes: 39321,
         items: [
           {
             id: "fc-inst-agents",
@@ -771,7 +768,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         targets: ["claude-code", "antigravity"],
         budget: 24000,
         codexTrusted: true,
-        instructionTruncatedBytes: null,
         items: [
           ...makeLarkProjectItems(
             "acme",
@@ -794,7 +790,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         targets: ["claude-code", "codex", "antigravity"],
         budget: 20000,
         codexTrusted: true,
-        instructionTruncatedBytes: null,
         items: [
           {
             id: "lab-tdd",
@@ -826,7 +821,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         targets: ["claude-code", "antigravity"],
         budget: 20000,
         codexTrusted: true,
-        instructionTruncatedBytes: null,
         items: [
           {
             id: "ls-inst",
@@ -1384,7 +1378,7 @@ function computeFindings(): FindingExt[] {
           locations: [{ path: p.name, detail: it.location, note: "本地有修改", tone: "warn" }],
           action: "处理改动",
           foot: "",
-          ready: true,
+          ready: false,
           record: null,
           metric: null,
           metricNote: null,
@@ -1395,6 +1389,7 @@ function computeFindings(): FindingExt[] {
           kind: "skill",
           project: p.id,
           projects: [p.id],
+          command: `cd ${p.id} && fangcun drift ${it.name}`,
           projectRoot: p.id,
         });
       }
@@ -1415,7 +1410,7 @@ function computeFindings(): FindingExt[] {
           ],
           action: "审阅更新",
           foot: "",
-          ready: true,
+          ready: false,
           record: null,
           metric: null,
           metricNote: null,
@@ -1426,6 +1421,7 @@ function computeFindings(): FindingExt[] {
           kind: "skill",
           project: p.id,
           projects: [p.id],
+          command: `fangcun update ${it.name} --dry-run`,
           projectRoot: p.id,
         });
       }
@@ -1439,7 +1435,7 @@ function computeFindings(): FindingExt[] {
           locations: [{ path: p.name, detail: it.location, note: "本地有修改", tone: "warn" }],
           action: "解决冲突",
           foot: "",
-          ready: true,
+          ready: false,
           record: null,
           metric: null,
           metricNote: null,
@@ -1450,6 +1446,7 @@ function computeFindings(): FindingExt[] {
           kind: "skill",
           project: p.id,
           projects: [p.id],
+          command: `cd ${p.id} && fangcun why ${it.name}`,
           projectRoot: p.id,
         });
       }
@@ -1501,39 +1498,54 @@ function computeFindings(): FindingExt[] {
           projectRoot: p.id,
         });
       }
-      if (it.hasPlaintextSecret && state.secretFindingActive) {
-        list.push({
-          id: `secret:mcp:${p.id}:${it.name}`,
-          category: "secret",
-          title: `${it.location} 发现 1 处明文密钥（STRIPE_API_KEY）`,
-          status: "pending",
-          intro: "由本机直接读取文件迁入 macOS 钥匙串并改为安全引用。",
-          locations: [
-            { path: p.name, detail: `${it.location} · ${it.name}`, note: "明文风险", tone: "warn" },
-          ],
-          action: "迁入钥匙串",
-          foot: "",
-          ready: true,
-          record: null,
-          metric: null,
-          metricNote: null,
-          impact: "明文风险",
-          brief: `${p.name} · 可一键安全迁入钥匙串`,
-          target: "secret-migrate",
-          kind: "mcp",
-          project: p.id,
-          projects: [p.id],
-          projectRoot: p.id,
-        });
-      }
     }
   }
+  const secret = secretFinding();
+  if (secret) list.push(secret);
   return list;
+}
+
+/** 明文密钥和内核一样：全部项目合成一条。 */
+function secretFinding(): FindingExt | null {
+  if (!state.secretFindingActive) return null;
+  const hits = state.projects
+    .filter((p) => p.registered)
+    .flatMap((p) => p.items.filter((it) => it.hasPlaintextSecret).map((it) => ({ p, it })));
+  const [first] = hits;
+  if (!first) return null;
+  const projects = [...new Set(hits.map(({ p }) => p.id))];
+  const only = projects.length === 1 ? first.p.id : undefined;
+  return {
+    id: "secret:mcp",
+    category: "secret",
+    title: `${first.it.location} 发现 ${hits.length} 处明文密钥（STRIPE_API_KEY）`,
+    status: "pending",
+    intro: "由本机直接读取文件迁入 macOS 钥匙串并改为安全引用。",
+    locations: hits.map(({ p, it }) => ({
+      path: p.name,
+      detail: `${it.location} · ${it.name}`,
+      note: "明文风险",
+      tone: "warn" as const,
+    })),
+    action: "迁入钥匙串",
+    foot: "",
+    ready: true,
+    record: null,
+    metric: null,
+    metricNote: null,
+    impact: "明文风险",
+    brief: `${first.p.name} · 可一键安全迁入钥匙串`,
+    target: "secret-migrate",
+    kind: "mcp",
+    project: only,
+    projects,
+    projectRoot: only,
+  };
 }
 
 function projectPendingCount(project: FixtureProject): number {
   if (!project.registered) return 0;
-  return computeFindings().filter((f) => f.projectRoot === project.id).length;
+  return computeFindings().filter((f) => f.projects?.includes(project.id)).length;
 }
 
 function buildEffectiveItem(
@@ -1669,10 +1681,29 @@ function buildEffectiveItem(
             },
           ],
           others: [
-            { project: "/Users/dev/code/fangcun", name: "fangcun", note: "固定 a1b2c3" },
-            { project: "/Users/dev/code/blog-site", name: "blog-site", note: "本地有修改" },
-            { project: "/Users/dev/code/notes-kit", name: "notes-kit", note: "套装" },
-            { project: "/Users/dev/code/agent-lab", name: "agent-lab", note: "开发模式" },
+            {
+              project: "/Users/dev/code/fangcun",
+              name: "fangcun",
+              note: "固定版本 · 本机软链",
+            },
+            {
+              project: "/Users/dev/code/blog-site",
+              name: "blog-site",
+              note: "跟随 main · 本机软链",
+              blocked: "local-changes",
+            },
+            {
+              project: "/Users/dev/code/notes-kit",
+              name: "notes-kit",
+              note: "固定版本 · 拷入仓库",
+              blocked: "bundle",
+            },
+            {
+              project: "/Users/dev/code/agent-lab",
+              name: "agent-lab",
+              note: "跟随 main · 本机软链",
+              blocked: "dev-mode",
+            },
           ],
         }
       : null,
@@ -1715,6 +1746,12 @@ export const fixtureStore = {
       { id: "claude-code", name: "Claude Code", support: "full", detected: true },
       { id: "codex", name: "Codex", support: "full", detected: true },
       { id: "antigravity", name: "Antigravity", support: "full", detected: true },
+      { id: "copilot", name: "Copilot CLI", support: "scan-only", detected: false },
+      { id: "cursor", name: "Cursor", support: "scan-only", detected: false },
+      { id: "gemini", name: "Gemini CLI", support: "scan-only", detected: false },
+      { id: "opencode", name: "opencode", support: "scan-only", detected: false },
+      { id: "trae", name: "Trae", support: "scan-only", detected: false },
+      { id: "windsurf", name: "Windsurf", support: "scan-only", detected: false },
     ];
   },
 
@@ -1816,7 +1853,6 @@ export const fixtureStore = {
         .map(({ agents: _, preview: __, ...rest }) => rest),
       observedMissing: [],
       codexTrusted: p.codexTrusted,
-      instructionTruncatedBytes: p.instructionTruncatedBytes,
     };
   },
 
@@ -2232,7 +2268,6 @@ export const fixtureStore = {
             targets: ["claude-code", "codex", "antigravity"],
             budget: 20000,
             codexTrusted: true,
-            instructionTruncatedBytes: null,
             items: [
               {
                 id: `inst-${Date.now()}`,
@@ -2511,7 +2546,7 @@ export const fixtureStore = {
           ? [
               {
                 tone: "warning",
-                text: "包含位于 ~/.agents/skills/ 的技能，此目录由 Codex 与 Antigravity 共享，移出后两个工具都将不再全局加载。",
+                text: "共享目录警告：~/.agents/skills 同时被 Antigravity、Codex 直接读取。移出后，这些工具都将失去这些全局技能",
               },
             ]
           : [],
@@ -2579,7 +2614,7 @@ export const fixtureStore = {
     if (g?.sharedDir || g?.externalWarning) {
       notes.push({
         tone: "warning",
-        text: `该组位于 Antigravity 与 Codex 共享目录（${g.sharedDir ?? "~/.agents/skills/"}）${g.externalWarning ? `，同时被 ${g.externalWarning} 引用` : ""}；移出全局后其余项目将不再加载。`,
+        text: `共享目录警告：${(g.sharedDir ?? "~/.agents/skills").replace(/\/$/, "")} 同时被 Antigravity、Codex${g.externalWarning ? `、${g.externalWarning}` : ""} 直接读取。移出后，这些工具都将失去这些全局技能`,
       });
     }
     return registerPlan(
@@ -2755,13 +2790,14 @@ export const fixtureStore = {
   searchAssets(query: string, market: boolean): AssetHit[] {
     const q = query.trim().toLowerCase();
     const localHits: AssetHit[] = state.libraryRows
+      .filter((r) => r.kind !== "instruction")
       .filter((r) => !q || r.name.toLowerCase().includes(q) || r.source.toLowerCase().includes(q))
       .map((r) => ({
         name: r.name,
         kind: r.kind,
         source: r.canBindSource ? null : r.source,
         origin: "library",
-        add: r.name,
+        add: r.canBindSource && r.kind === "skill" ? null : r.name,
         installs: null,
       }));
     if (!market) return localHits;

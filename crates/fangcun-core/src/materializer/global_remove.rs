@@ -420,17 +420,17 @@ fn shared_dir_tools<'a>(
         return Vec::new();
     }
     let selected_ids: BTreeSet<&str> = input.tools.iter().map(|a| a.tool.id.as_str()).collect();
-    // 共享父目录（例如 `~/.agents/skills`）→ 受影响的额外工具名集合
-    let mut shared_by_parent: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // 共享父目录（例如 `~/.agents/skills`）→（选中的工具里读它的，没选中、会跟着失去的）
+    let mut shared_by_parent: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> =
+        BTreeMap::new();
     let mut extra_full_tools: BTreeSet<crate::model::ToolId> = BTreeSet::new();
 
     for (tool_id, collected) in &input.scan.global {
-        if selected_ids.contains(tool_id.as_str()) {
-            continue;
-        }
+        let selected = selected_ids.contains(tool_id.as_str());
         for copy in collected.skills.iter().filter(|s| s.scope == Scope::Global) {
+            // 选中的工具只看它直接读的这一处；没选中的，读同一份实体的也算。
             let hits_dir = removed_dirs.contains(&copy.dir)
-                || (!removed_real.is_empty() && removed_real.contains(&copy.real_dir));
+                || (!selected && !removed_real.is_empty() && removed_real.contains(&copy.real_dir));
             if !hits_dir {
                 continue;
             }
@@ -439,26 +439,41 @@ fn shared_dir_tools<'a>(
                 .parent()
                 .map(|p| display_path(p, input.user_home))
                 .unwrap_or_else(|| display_path(&copy.dir, input.user_home));
-            shared_by_parent
-                .entry(parent)
-                .or_default()
-                .insert(input.scan.tool_name(tool_id).to_owned());
-            if input.scan.tools.contains(tool_id) {
-                extra_full_tools.insert(tool_id.clone());
+            let (readers, others) = shared_by_parent.entry(parent).or_default();
+            let name = input.scan.tool_name(tool_id).to_owned();
+            if selected {
+                readers.insert(name);
+            } else {
+                others.insert(name);
+                if input.scan.tools.contains(tool_id) {
+                    extra_full_tools.insert(tool_id.clone());
+                }
             }
         }
     }
 
-    for (dir_label, others) in shared_by_parent {
-        let mut all_names: BTreeSet<String> =
-            input.tools.iter().map(|a| a.tool.name.clone()).collect();
+    for (dir_label, (mut readers, others)) in shared_by_parent {
+        // 只有一个工具读、它又在选中里：不是共享目录。
+        if others.is_empty() && readers.len() < 2 {
+            continue;
+        }
+        let several_selected = readers.len() > 1;
+        // 选中的工具没有一个直接读这个目录（软链指向这里）：按选中的全部工具说明是从哪儿移出。
+        if readers.is_empty() {
+            readers.extend(input.tools.iter().map(|a| a.tool.name.clone()));
+        }
+        let mut all_names = readers;
         all_names.extend(others.iter().cloned());
         let other_list: Vec<&str> = others.iter().map(String::as_str).collect();
         let all_list: Vec<&str> = all_names.iter().map(String::as_str).collect();
+        let lose = if several_selected {
+            "这些工具都将失去这些全局技能".to_owned()
+        } else {
+            format!("{} 将一并失去这些全局技能", other_list.join("、"))
+        };
         builder.note(PlanNote::warning(format!(
-            "共享目录警告：{dir_label} 同时被 {} 直接读取。移出后，{} 将一并失去这些全局技能",
+            "共享目录警告：{dir_label} 同时被 {} 直接读取。移出后，{lose}",
             all_list.join("、"),
-            other_list.join("、")
         )));
     }
 

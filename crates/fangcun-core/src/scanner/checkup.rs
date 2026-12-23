@@ -156,6 +156,10 @@ pub struct Finding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub target: Option<FindingTarget>,
+    /// 命令行里处理或查看这一条的命令，照抄能运行（R6.2-02）；给不出完整命令时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub command: Option<String>,
 }
 
 impl Finding {
@@ -182,6 +186,7 @@ impl Finding {
             projects: Vec::new(),
             tool: None,
             target: Some(target),
+            command: None,
         }
     }
 

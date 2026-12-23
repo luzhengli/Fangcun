@@ -10,9 +10,13 @@ use std::path::{Path, PathBuf};
 
 use crate::adapter::Adapter;
 use crate::journal::{JournalSnapshot, Record};
+use crate::library::Library;
+use crate::manifest::Lock;
 use crate::materializer::ledger::{Adopted, KeyKind, Ledger, PathKind};
 use crate::model::{AssetKind, AssetState, Scope};
-use crate::resolver::{EffectiveContext, EffectiveItem, ItemActivity};
+use crate::paths::FangcunHome;
+use crate::resolver::{EffectiveContext, EffectiveItem, ItemActivity, mcp_id};
+use crate::scanner::McpEntry;
 
 /// 「最近活动」最多列几条。
 const RECENT_LIMIT: usize = 5;
@@ -39,18 +43,22 @@ pub(super) fn attach(
 /// 「为什么在这里」不再说它没收录。内容变了就不算收录时的那一份。
 pub(super) fn recognize_adopted(context: &mut EffectiveContext, adopted: &Adopted) {
     for item in &mut context.items {
-        if item.kind != AssetKind::Skill || item.state != Some(AssetState::UnknownSource) {
+        if item.kind != AssetKind::Skill {
             continue;
         }
-        let Some(dir) = item.id.strip_prefix(&format!("skill:{}:", item.name)) else {
+        let Some(dir) = skill_dir(item) else {
             continue;
         };
         let kept = adopted.links.iter().any(|link| {
             link.asset == item.name
-                && link.path == Path::new(dir)
+                && link.path == dir
                 && item.version.as_deref() == Some(crate::scanner::short_hash(&link.hash).as_str())
         });
         if !kept {
+            continue;
+        }
+        item.in_library = true;
+        if item.state != Some(AssetState::UnknownSource) {
             continue;
         }
         item.label = "来源未知".to_owned();
@@ -60,6 +68,72 @@ pub(super) fn recognize_adopted(context: &mut EffectiveContext, adopted: &Adopte
         ] {
             item.reason = item.reason.replace(said, "已收录进资产库，但来源未知");
         }
+    }
+}
+
+/// skill 行 `id` 里的目录。
+fn skill_dir(item: &EffectiveItem) -> Option<std::path::PathBuf> {
+    item.id
+        .strip_prefix(&format!("skill:{}:", item.name))
+        .map(PathBuf::from)
+}
+
+/// 补上解析器看不出的「由资产库管着」：同步进项目的实体（台账里的 skill 目录）和资产库里
+/// 有同样配置的 MCP（和全局页同一个判断）。`mcp` 是这份上下文用到的配置条目。
+pub(super) fn mark_in_library<'a>(
+    context: &mut EffectiveContext,
+    ledger: &Ledger,
+    project_root: &Path,
+    library: &Library,
+    mcp: impl IntoIterator<Item = &'a McpEntry>,
+) {
+    let entries: HashMap<String, &McpEntry> = mcp.into_iter().map(|e| (mcp_id(e), e)).collect();
+    for item in &mut context.items {
+        match item.kind {
+            AssetKind::Skill if !item.in_library => {
+                let Some(dir) = skill_dir(item) else {
+                    continue;
+                };
+                item.in_library = ledger.paths.iter().any(|p| {
+                    p.asset == item.name
+                        && p.kind == PathKind::SkillDir
+                        && project_root.join(&p.path) == dir
+                });
+            }
+            AssetKind::Mcp => {
+                item.in_library = entries
+                    .get(&item.id)
+                    .is_some_and(|e| super::library_ops::mcp_in_library(library, e));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 项目层 skill 的锁定提交号和跟随分支。清单或锁读不出来时不给。
+pub(super) fn attach_locked(
+    context: &mut EffectiveContext,
+    project_root: &Path,
+    home: &FangcunHome,
+) {
+    let lock = Lock::load(project_root).ok().flatten();
+    let declared = crate::manifest::load_project(project_root, home)
+        .ok()
+        .flatten()
+        .map(|p| p.local_declarations());
+    for item in context
+        .items
+        .iter_mut()
+        .filter(|i| i.kind == AssetKind::Skill && matches!(i.scope, Scope::Project | Scope::Bundle))
+    {
+        item.locked_commit = lock
+            .as_ref()
+            .and_then(|l| l.skills.get(&item.name))
+            .and_then(|s| s.commit.clone());
+        item.track = declared
+            .as_ref()
+            .and_then(|d| d.skills.get(&item.name))
+            .and_then(|d| d.decl.track.clone());
     }
 }
 

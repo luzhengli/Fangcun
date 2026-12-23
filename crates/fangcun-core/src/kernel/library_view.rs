@@ -5,7 +5,7 @@
 //! - 来源未知的：全局层与已登记项目里扫描到、没有来源、正本也不在库里的 skill，按名字合成一行，
 //!   决定卡片给「收编」（`plan_adopt`）。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -249,8 +249,8 @@ impl Kernel {
         let home = scan.home.clone();
 
         let mut locks = LockCache::default();
-        let mut scan_by_canon: HashMap<PathBuf, &BTreeMap<ToolId, Collected>> =
-            HashMap::with_capacity(scan.project_items.len());
+        // 有序：下面按它遍历项目，「来源未知」行里副本的先后不能每次不一样。
+        let mut scan_by_canon: BTreeMap<PathBuf, &BTreeMap<ToolId, Collected>> = BTreeMap::new();
         for (root, items) in &scan.project_items {
             let canon = locks.canonical(root);
             scan_by_canon.insert(canon, items);

@@ -12,6 +12,7 @@ use super::upstream::{LockCache, UpstreamState};
 use crate::manifest::Lock;
 use crate::materializer::ledger::{Adopted, Ledger, PathKind};
 use crate::model::{AssetKind, Scope, ToolId};
+use crate::paths::shell_quote;
 use crate::registry::RegisteredProject;
 use crate::scanner::fsutil::{canonical, hash_bytes};
 use crate::scanner::{
@@ -21,6 +22,41 @@ use crate::scanner::{
 
 /// 一个读到它就说明这个目录是项目的项目层位置。
 const PROJECT_FILES: &[&str] = &[crate::paths::MANIFEST_FILE, crate::paths::LOCK_FILE];
+
+/// 能原样写进命令行、并且会被当成资产名的参数。以 `-` 打头会被当成选项，
+/// 像路径的会被命令行拒绝。
+fn is_asset_argument(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['-', '~', '.'])
+        && !name.contains(['/', '\\'])
+        && !name.starts_with("file:")
+}
+
+/// 命令行里处理或查看这一条的命令（R6.2-02）。照抄能运行才给：要用户挑资产的、命令行
+/// 做不到的、要进项目目录跑却涉及几个项目的，都为空。参数照 `fangcun-cli` 的定义。
+fn command_for(finding: &Finding) -> Option<String> {
+    if finding.status != FindingStatus::Pending {
+        return None;
+    }
+    let asset = shell_quote(finding.asset.as_deref().filter(|a| is_asset_argument(a))?);
+    let in_project = |rest: String| {
+        let root = Path::new(&finding.project.as_ref()?.0);
+        // 命令行把最近的带 `.git` 的上层目录当项目根；对不上时命令会落到别处。
+        let used = root.ancestors().find(|d| d.join(".git").exists());
+        (used.unwrap_or(root) == root).then(|| {
+            let dir = shell_quote(&root.display().to_string());
+            format!("cd {dir} && {rest}")
+        })
+    };
+    match finding.category {
+        FindingCategory::Duplicate if finding.ready => Some(format!("fangcun adopt {asset}")),
+        FindingCategory::Drift => in_project(format!("fangcun drift {asset}")),
+        FindingCategory::Conflict => in_project(format!("fangcun why {asset}")),
+        // 只看差异时不分项目。
+        FindingCategory::Update => Some(format!("fangcun update {asset} --dry-run")),
+        _ => None,
+    }
+}
 
 fn id_part(text: &str) -> String {
     short_hash(&hash_bytes(text.as_bytes()).0)
@@ -172,6 +208,9 @@ impl Kernel {
         report
             .findings
             .extend(self.conflict_findings(scan, &projects));
+        for finding in &mut report.findings {
+            finding.command = command_for(finding);
+        }
         report.progress.total = count_u32(
             report
                 .findings
@@ -370,5 +409,46 @@ impl Kernel {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ProjectId;
+
+    fn drift(asset: &str, root: &Path) -> Finding {
+        let mut finding = Finding::new(
+            "drift:x".to_owned(),
+            FindingCategory::Drift,
+            FindingTarget::Drift,
+        );
+        finding.asset = Some(asset.to_owned());
+        finding.project = Some(ProjectId(root.display().to_string()));
+        finding
+    }
+
+    #[test]
+    fn commands_quote_names_and_are_left_out_when_they_would_not_run() {
+        let temp = std::env::temp_dir().join(format!("fangcun-cmd-{}", std::process::id()));
+        let inner = temp.join("repo/sub");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::create_dir_all(temp.join("repo/.git")).unwrap();
+        let root = temp.join("repo");
+
+        let command = command_for(&drift("my skill's", &root)).unwrap();
+        assert!(
+            command.ends_with(r"&& fangcun drift 'my skill'\''s'"),
+            "{command}"
+        );
+        // 以 `-` 打头会被当成选项。
+        assert_eq!(command_for(&drift("-x", &root)), None);
+        // 命令行在子目录里会把仓库根当项目。
+        assert_eq!(command_for(&drift("tdd", &inner)), None);
+        // 处理过的不再给。
+        let mut done = drift("tdd", &root);
+        done.status = FindingStatus::Resolved;
+        assert_eq!(command_for(&done), None);
+        std::fs::remove_dir_all(&temp).unwrap();
     }
 }

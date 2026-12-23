@@ -1139,10 +1139,24 @@ impl Kernel {
     /// `fangcun add <资产>`、命令面板回车（6.9、M1-22、QA-02）：加进项目清单，更新锁并同步。
     /// 干跑只读/拉取 git 裸仓库缓存，绝不提前写入 `index.sqlite` 或 `library/objects`。
     pub fn plan_add(&self, project_root: &Path, asset: &str) -> Result<ChangePlan> {
+        self.plan_add_kind(project_root, asset, None)
+    }
+
+    /// 同 [`Kernel::plan_add`]，`kind` 指定要加的是 Skill 还是 MCP 服务：资产库里两者可以同名，
+    /// 不指定时取 Skill。
+    pub fn plan_add_kind(
+        &self,
+        project_root: &Path,
+        asset: &str,
+        kind: Option<AssetKind>,
+    ) -> Result<ChangePlan> {
         self.require_write("add")?;
+        if kind == Some(AssetKind::Instruction) {
+            return Err(Error::Source("指令文件不能按名称加入项目".to_owned()));
+        }
         let (mut project, lock) = self.manifest_and_lock(project_root)?;
         let library = Library::open(&self.home)?;
-        let addition = self.resolve_addition(&library, asset.trim())?;
+        let addition = self.resolve_addition(&library, asset.trim(), kind)?;
         let name = match &addition {
             Addition::Skill(name, _) | Addition::Mcp(name, _) => name.clone(),
         };
@@ -1151,8 +1165,17 @@ impl Kernel {
             format!("把 {name} 加进 {project_name}"),
             RecordKind::Sync,
             SnapshotScope::Project(project_root.to_path_buf()),
-        )
-        .command(format!("fangcun add {asset}"));
+        );
+        // 命令行的 `fangcun add` 只收名称、同名时取 Skill（设计文档第 5 节）：要加的是被挡住的
+        // MCP 时给不出同样的命令。
+        let shadowed = matches!(addition, Addition::Mcp(..))
+            && library
+                .entries()?
+                .iter()
+                .any(|e| e.kind == AssetKind::Skill && e.name == name);
+        if !shadowed {
+            builder = builder.command(format!("fangcun add {asset}"));
+        }
         builder.subject(name.clone(), None);
         let declared = match &addition {
             Addition::Skill(..) => project.manifest.skills.contains_key(&name),
@@ -1450,7 +1473,12 @@ impl Kernel {
         Err(Error::Source(format!("{asset} 来源未知")))
     }
 
-    fn resolve_addition(&self, library: &Library, asset: &str) -> Result<Addition> {
+    fn resolve_addition(
+        &self,
+        library: &Library,
+        asset: &str,
+        kind: Option<AssetKind>,
+    ) -> Result<Addition> {
         if asset.is_empty() {
             return Err(Error::NotFound("要加的资产".to_owned()));
         }
@@ -1462,6 +1490,12 @@ impl Kernel {
             )));
         }
         if let Some((source, name)) = asset.rsplit_once('@') {
+            if kind == Some(AssetKind::Mcp) {
+                return Err(Error::Source(format!(
+                    "{} 是 Skill 的写法。MCP 服务按资产库里的名称添加",
+                    echo(asset)
+                )));
+            }
             let source = if source.contains(':') {
                 source.to_owned()
             } else {
@@ -1475,6 +1509,7 @@ impl Kernel {
             .entries()?
             .into_iter()
             .filter(|e| e.name == asset && e.kind != AssetKind::Instruction)
+            .filter(|e| kind.is_none_or(|k| e.kind == k))
             .collect();
         if let Some(skill) = entries.iter().find(|e| e.kind == AssetKind::Skill) {
             let Some(source) = &skill.source else {
@@ -1500,6 +1535,13 @@ impl Kernel {
                     env: spec.env,
                 },
             ));
+        }
+        // skills.sh 上只有 skill；要的是 MCP 时到这里就是没有。
+        if kind == Some(AssetKind::Mcp) {
+            return Err(Error::NotFound(format!(
+                "资产库里叫 {} 的 MCP 服务",
+                echo(asset)
+            )));
         }
         // 只有 skill 名字写法的输入才发给 skills.sh；本机真有这个路径的也不发。
         if !crate::library::market::looks_like_name(asset) || Path::new(asset).exists() {
@@ -1552,7 +1594,7 @@ fn skill_decl(source: &SourceRef) -> SkillDecl {
 }
 
 /// 全局层的这条 MCP 换成 `secret:` 引用后的那一版在不在资产库里。
-fn mcp_in_library(library: &Library, entry: &McpEntry) -> bool {
+pub(super) fn mcp_in_library(library: &Library, entry: &McpEntry) -> bool {
     let Some(command) = &entry.command else {
         return false;
     };

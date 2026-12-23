@@ -120,7 +120,6 @@ export type EffectiveItemExt = EffectiveItem & {
 export type EffectiveContextExt = Omit<EffectiveContext, "items"> & {
   items: EffectiveItemExt[];
   codexTrusted?: boolean;
-  instructionTruncatedBytes?: number | null;
 };
 export type ChangeExt = Change;
 export type ChangePlanExt = ChangePlan;
