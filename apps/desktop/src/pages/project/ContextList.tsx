@@ -2,11 +2,12 @@ import { ChevronRightIcon } from "@/components/Icons";
 import { Pill } from "@/components/ui/Badge";
 import { cn } from "@/components/ui/cn";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { useReadOnlyReason } from "@/ipc/queries";
 import type { ObservedItem, ToolId } from "@/ipc/types";
 import { agentDisplayName, fmtK } from "@/lib/format";
 import { useListKeys } from "@/lib/useListKeys";
 import type { ProjectDraft } from "@/state/drafts";
-import { useDrafts } from "@/state/drafts";
+import { draftToggleFor, useDrafts } from "@/state/drafts";
 import { useModals } from "@/state/modals";
 import { ConflictCard } from "./ConflictCard";
 import { ItemRow } from "./ItemRow";
@@ -50,6 +51,7 @@ export function ContextList({
   onClearFilter,
 }: ContextListProps) {
   const list = useListKeys();
+  const readOnlyReason = useReadOnlyReason(READ_ONLY_REASON);
   const drawer = useModals((s) => s.drawer);
   const openDrawer = useModals((s) => s.openDrawer);
   const openModal = useModals((s) => s.openModal);
@@ -64,14 +66,13 @@ export function ContextList({
     if (tool === "antigravity" && item.disable.unsupported) return;
 
     const persistedEnabled = !item.disable.active;
-    const currentOn = draft?.disables[item.id]?.nextEnabled ?? persistedEnabled;
+    const currentOn = draftToggleFor(draft, item)?.nextEnabled ?? persistedEnabled;
     const otherUsed = (item.toolUsage ?? [])
       .filter((u) => u.tool !== tool && u.triggers > 0)
       .map((u) => `${u.toolName} ${u.triggers} 次`)
       .join(" / ");
 
     toggleDisable(projectRoot, {
-      itemId: item.id,
       itemName: item.name,
       kind: item.kind,
       names: item.disable.names,
@@ -91,7 +92,7 @@ export function ContextList({
       if (it.kind === "mcp") return sum;
       const agyImmune = tool === "antigravity" && Boolean(it.disable?.unsupported);
       const wasCounted = it.counted && !(it.disable?.active && !agyImmune);
-      const liveCounted = draft?.disables[it.id]?.nextEnabled ?? wasCounted;
+      const liveCounted = draftToggleFor(draft, it)?.nextEnabled ?? wasCounted;
       if (!liveCounted || it.manualOnly || it.ruleTrigger === "invalid") return sum;
       return sum + (it.resident ?? 0);
     }, 0);
@@ -169,7 +170,7 @@ export function ContextList({
           action={{
             label: "添加资产",
             disabled: readOnly,
-            title: readOnly ? READ_ONLY_REASON : undefined,
+            title: readOnly ? readOnlyReason : undefined,
             onClick: () => openModal({ kind: "add-asset", defaultProjectRoot: projectRoot }),
           }}
         />

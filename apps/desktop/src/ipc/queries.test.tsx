@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { kernel } from "./commands";
@@ -8,6 +8,7 @@ import {
   invalidateForKernelEvent,
   invalidateForKernelEvents,
   keys,
+  useReadOnly,
   useSaveSettings,
 } from "./queries";
 
@@ -189,5 +190,31 @@ describe("查询精准失效策略（P0-1）", () => {
     expect(isInvalidated(client, keys.tools)).toBe(false);
     expect(isInvalidated(client, keys.settings)).toBe(false);
     expect(isInvalidated(client, keys.suggestMode("/p/a"))).toBe(false);
+  });
+
+  it("启动时没读出设置文件：一直按只读，保存一次让内核重开后放开", async () => {
+    const client = seedClient();
+    const saved = { readOnly: false, snapshotDays: 30, snapshotKeep: 20, notifyDrift: false };
+    client.setQueryData(keys.settings, saved);
+    let issue: string | null = "解析 settings.toml 失败";
+    vi.spyOn(kernel, "settingsIssue").mockImplementation(async () => issue);
+    vi.spyOn(kernel, "saveSettings").mockImplementation(async (form) => {
+      issue = null;
+      return form;
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => ({ readOnly: useReadOnly(), save: useSaveSettings() }), {
+      wrapper,
+    });
+    await act(async () => {});
+    expect(result.current.readOnly).toBe(true);
+
+    await act(async () => {
+      await result.current.save.mutateAsync({ ...saved, snapshotDays: 45 });
+    });
+    await waitFor(() => expect(result.current.readOnly).toBe(false));
+    expect(isInvalidated(client, keys.projects)).toBe(true);
   });
 });

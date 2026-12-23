@@ -56,7 +56,7 @@ function SettingsIssueNotice() {
       }
     >
       <strong>现在是只读模式</strong> · <span className="break-all select-text">{issue}</span>
-      。改好这个文件后，退出方寸（⌘Q）再打开。
+      。改好这个文件后，退出方寸（⌘Q）再打开。也可以在设置里改任一项，让它保存一次。
     </NoticeBar>
   );
 }

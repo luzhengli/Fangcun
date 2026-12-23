@@ -9,7 +9,13 @@ import { InfoPopover } from "@/components/ui/InfoPopover";
 import { QueryState } from "@/components/ui/QueryState";
 import { SearchInput } from "@/components/ui/SearchInput";
 import { SegmentedFilter } from "@/components/ui/Tabs";
-import { useActivity, useProjects, useReadOnly, useSettings } from "@/ipc/queries";
+import {
+  useActivity,
+  useProjects,
+  useReadOnly,
+  useReadOnlyReason,
+  useSettings,
+} from "@/ipc/queries";
 import type { ActivityRecordExt, RecordFilter } from "@/ipc/types";
 import { copyAndReport } from "@/lib/copy";
 import { errorText, fmtTime } from "@/lib/format";
@@ -310,6 +316,7 @@ function RecordList({
 function RecordAction({ record }: { record: ActivityRecordExt }) {
   const navigate = useNavigate();
   const readOnly = useReadOnly();
+  const readOnlyReason = useReadOnlyReason("只读模式，不写入任何文件");
   const openModal = useModals((s) => s.openModal);
 
   if (record.irrevocableReason || record.revertHint) {
@@ -340,7 +347,7 @@ function RecordAction({ record }: { record: ActivityRecordExt }) {
     <Button
       size="sm"
       disabled={readOnly}
-      title={readOnly ? "只读模式，不写入任何文件" : undefined}
+      title={readOnly ? readOnlyReason : undefined}
       onClick={() =>
         openModal({
           kind: "rollback-preview",

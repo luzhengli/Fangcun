@@ -7,7 +7,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { InfoPopover } from "@/components/ui/InfoPopover";
 import { QueryState } from "@/components/ui/QueryState";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite, useManifestView, useTools } from "@/ipc/queries";
+import { invalidateAfterWrite, useManifestView, useReadOnlyReason, useTools } from "@/ipc/queries";
 import type { EffectiveContextExt, ToolId } from "@/ipc/types";
 import { copyAndReport } from "@/lib/copy";
 import { agentDisplayName, errorText, fmtK } from "@/lib/format";
@@ -37,6 +37,7 @@ export function ManifestTab({
   const openModal = useModals((s) => s.openModal);
   const showError = useToast((s) => s.showError);
   const client = useQueryClient();
+  const readOnlyReason = useReadOnlyReason(READ_ONLY_REASON);
   const [editingTargets, setEditingTargets] = useState(false);
   const [selectedTargets, setSelectedTargets] = useState<ToolId[]>(context.targets);
   const [savingTargets, setSavingTargets] = useState(false);
@@ -95,7 +96,7 @@ export function ManifestTab({
 
       {draftCount > 0 ? (
         <NoticeRow tone="warn">
-          当前有 <strong>{draftCount} 项待写入改动</strong>，请在底部确认写入后再提交清单。
+          当前有 <strong>{draftCount} 项待写入改动</strong>，返回上下文视图写入后再提交清单。
         </NoticeRow>
       ) : null}
 
@@ -132,7 +133,7 @@ export function ManifestTab({
             <Button
               size="sm"
               disabled={readOnly}
-              title={readOnly ? READ_ONLY_REASON : undefined}
+              title={readOnly ? readOnlyReason : undefined}
               onClick={() =>
                 openModal({
                   kind: "mode-switch",
@@ -158,7 +159,7 @@ export function ManifestTab({
                 <Button
                   size="sm"
                   disabled={readOnly}
-                  title={readOnly ? READ_ONLY_REASON : undefined}
+                  title={readOnly ? readOnlyReason : undefined}
                   onClick={() => {
                     setSelectedTargets(context.targets);
                     setEditingTargets(true);
@@ -216,7 +217,7 @@ export function ManifestTab({
             <Button
               size="sm"
               disabled={readOnly}
-              title={readOnly ? READ_ONLY_REASON : undefined}
+              title={readOnly ? readOnlyReason : undefined}
               onClick={() =>
                 openModal({
                   kind: "budget",
@@ -236,7 +237,7 @@ export function ManifestTab({
               size="sm"
               variant="danger"
               disabled={readOnly}
-              title={readOnly ? READ_ONLY_REASON : undefined}
+              title={readOnly ? readOnlyReason : undefined}
               onClick={() =>
                 openModal({
                   kind: "unregister",
@@ -268,7 +269,7 @@ export function ManifestTab({
               action={{
                 label: "立即接入生成清单",
                 disabled: readOnly,
-                title: readOnly ? READ_ONLY_REASON : undefined,
+                title: readOnly ? readOnlyReason : undefined,
                 onClick: () => {
                   void invalidateAfterWrite(client, { project: projectRoot, kind: "register" });
                   openModal({

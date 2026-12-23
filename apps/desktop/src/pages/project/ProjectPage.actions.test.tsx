@@ -1,11 +1,13 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kernel } from "@/ipc/commands";
 import { useDrafts } from "@/state/drafts";
 import { useModals } from "@/state/modals";
+import { useUi } from "@/state/ui";
 import {
   makeContext,
   makeItem,
+  makePlan,
   mockKernel,
   ROOT,
   renderProject,
@@ -194,5 +196,82 @@ describe("项目页：入口处理的正是点的那一项、那一层", () => {
     await open([makeItem({ name: "small", resident: 300 })], 2000);
     expect(screen.queryByTestId("budget-over")).toBeNull();
     expect(screen.getByTestId("live-budget-num").className).not.toContain("text-warn");
+  });
+
+  it("切换工具后待写入的开关还是同一条，不重复、不重复计 tokens", async () => {
+    const lark = (dir: string) =>
+      makeItem({
+        name: "lark",
+        scope: "global",
+        resident: 1200,
+        id: `skill:lark:${dir}`,
+        location: dir,
+        disable: globalDisable("lark"),
+      });
+    mockKernel({ context: null });
+    vi.spyOn(kernel, "effectiveContext").mockImplementation(async (_root, tool) =>
+      makeContext([lark(tool === "codex" ? "/h/.agents/skills/lark" : "/h/.claude/skills/lark")], {
+        tool,
+      }),
+    );
+    vi.spyOn(kernel, "planSync").mockResolvedValue(makePlan());
+    renderProject();
+    await screen.findByTestId("budget-strip");
+    fireEvent.click(within(row("lark")).getByRole("switch"));
+
+    act(() => useUi.getState().setTool("codex"));
+    await waitFor(() => expect(within(row("lark")).getByText("待写入")).toBeInTheDocument());
+    expect(within(row("lark")).getByRole("switch")).not.toBeChecked();
+    expect(screen.getByTestId("live-budget-num")).toHaveTextContent("0.0k");
+    fireEvent.click(within(row("lark")).getByRole("switch"));
+    expect(useDrafts.getState().byProject[ROOT]).toBeUndefined();
+  });
+
+  it("同名 MCP 和被覆盖的项目层项：查看之外照样能收录、移除", async () => {
+    await open([
+      makeItem({ name: "github", kind: "mcp" }),
+      makeItem({ name: "github", kind: "mcp", scope: "global", state: "overridden" }),
+      makeItem({ name: "mine", kind: "mcp", state: "unknown-source", label: "来源未知" }),
+      makeItem({ name: "mine", kind: "mcp", scope: "global", state: "overridden" }),
+      makeItem({ name: "a", id: "skill:a:first" }),
+      makeItem({
+        name: "a",
+        id: "skill:a:second",
+        state: "overridden",
+        overriddenBy: "skill:a:first",
+      }),
+    ]);
+    const card = (id: string) =>
+      document.querySelector(`[data-conflict-card="${id}"]`) as HTMLElement;
+
+    const github = card("mcp:github:project");
+    expect(within(github).getByRole("button", { name: "查看全局项" })).toBeInTheDocument();
+    fireEvent.click(within(github).getByRole("button", { name: "移除" }));
+    expect(useModals.getState().modal).toMatchObject({
+      kind: "remove-item",
+      assetKind: "mcp",
+      assetName: "github",
+    });
+
+    act(() => useModals.getState().closeModal());
+    fireEvent.click(within(card("mcp:mine:project")).getByRole("button", { name: "收录" }));
+    expect(useModals.getState().modal).toMatchObject({
+      kind: "backup-keep",
+      asset: "mine",
+      projectRoot: ROOT,
+    });
+
+    act(() => useModals.getState().closeModal());
+    act(() =>
+      useModals.getState().openDrawer({
+        kind: "item",
+        projectRoot: ROOT,
+        itemId: "skill:a:second",
+        tool: "claude-code",
+      }),
+    );
+    const drawer = await screen.findByRole("dialog");
+    expect(within(drawer).getByRole("button", { name: "查看覆盖项" })).toBeInTheDocument();
+    expect(within(drawer).getByRole("button", { name: "移除" })).toBeInTheDocument();
   });
 });

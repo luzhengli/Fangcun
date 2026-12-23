@@ -49,15 +49,18 @@ function knowsUsage(row: GlobalRowExt, usedNames: string[]): boolean {
   return usedNames.length > 0 || row.status === "never-used";
 }
 
-/** 页签上的数量：没读到不写数字，读失败写「—」。 */
+/** 页签上的数量：没读到不写数字；读失败写「—」，有上次的数就留着并标出这次没读到。 */
 function TabCount({ count, error }: { count: number | undefined; error: unknown }) {
   if (count === undefined && !error) return null;
+  // 旧的「0」不能当结论。
+  const unread = Boolean(error) && !count;
   return (
     <span
-      className="text-[11px] font-medium text-tx-3 tabular-nums"
-      title={count === undefined ? errorText(error) : undefined}
+      className="inline-flex items-center gap-1 text-[11px] font-medium text-tx-3 tabular-nums"
+      title={error ? errorText(error) : undefined}
     >
-      {count ?? "—"}
+      {unread ? "—" : count}
+      {error && !unread ? <StatusDot tone="warn" label="这次没读到" /> : null}
     </span>
   );
 }
@@ -655,8 +658,20 @@ export function SharedPage() {
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2.5">
                               <div className="flex flex-wrap items-center gap-2">
-                                <Pill variant={lib.kind === "mcp" ? "info" : "project"}>
-                                  {lib.kind === "mcp" ? "MCP" : "Skill"}
+                                <Pill
+                                  variant={
+                                    lib.kind === "mcp"
+                                      ? "info"
+                                      : lib.kind === "instruction"
+                                        ? "default"
+                                        : "project"
+                                  }
+                                >
+                                  {lib.kind === "mcp"
+                                    ? "MCP"
+                                    : lib.kind === "instruction"
+                                      ? "指令"
+                                      : "Skill"}
                                 </Pill>
                                 <strong className="text-[13px] text-tx-1">{lib.name}</strong>
                                 <span className="font-mono text-[12px] text-tx-3">

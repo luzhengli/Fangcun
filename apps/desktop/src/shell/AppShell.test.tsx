@@ -165,7 +165,6 @@ describe("方案 B 窗口骨架与全局快捷键", () => {
 
   it("侧栏为有待写入草稿的项目显示「待写 N」徽标，且按项目隔离", async () => {
     useDrafts.getState().toggleDisable("/Users/dev/code/evals_studio", {
-      itemId: "skill-lark",
       itemName: "lark-doc",
       kind: "skill",
       names: ["lark-doc"],
@@ -182,7 +181,6 @@ describe("方案 B 窗口骨架与全局快捷键", () => {
     vi.useFakeTimers();
     (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
     useDrafts.getState().toggleDisable("/p/a", {
-      itemId: "s1",
       itemName: "s1",
       kind: "skill",
       names: ["s1"],

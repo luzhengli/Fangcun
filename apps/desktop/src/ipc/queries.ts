@@ -10,6 +10,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { IpcError } from "./client";
 import { kernel } from "./commands";
 import type {
   DriftChoice,
@@ -379,11 +380,6 @@ export function useUpstreamStatus() {
   });
 }
 
-/** 设置文件坏了时的说明；正常时为空。 */
-export function useSettingsIssue() {
-  return useQuery({ queryKey: ["settings", "issue"], queryFn: kernel.settingsIssue });
-}
-
 export function useRescan() {
   const client = useQueryClient();
   return useMutation({
@@ -423,10 +419,39 @@ export function useSettings() {
   return useQuery({ queryKey: keys.settings, queryFn: kernel.settings });
 }
 
+const SETTINGS_ISSUE_KEY = ["settings", "issue"] as const;
+
+/** 设置文件启动时读不出来的说明；正常时为空。这期间内核一直只读，改好文件也要重开才放开。 */
+export function useSettingsIssue() {
+  return useQuery({
+    queryKey: SETTINGS_ISSUE_KEY,
+    queryFn: () =>
+      kernel.settingsIssue().catch((error) => {
+        // 不在桌面外壳里就没有内核，也就没有这回事；能不能写由 `useSettings` 把关。
+        if (error instanceof IpcError && error.code === "no-shell") return null;
+        throw error;
+      }),
+  });
+}
+
+/** 启动时没读出设置文件时写给人看的原因和放开办法（见外壳的 `save_settings`）。 */
+export const SETTINGS_ISSUE_REASON =
+  "启动时没读出设置文件，现在仍是只读：改好文件后 ⌘Q 退出再打开，或在设置里改任一项让它保存一次";
+
 export function useReadOnly(): boolean {
   const settings = useSettings();
+  const issue = useSettingsIssue();
   if (settings.isLoading || settings.isError || !settings.data) return true;
+  // 启动时读没读出来还不知道，也按不能写。
+  if (issue.data !== null) return true;
   return settings.data.readOnly;
+}
+
+/** 按钮上写的不能写原因：卡在启动时的设置问题上写它，其余用调用处自己的那句。 */
+export function useReadOnlyReason(fallback: string): string {
+  const readOnlyInFile = useSettings().data?.readOnly === true;
+  const issue = useSettingsIssue().data;
+  return issue && !readOnlyInFile ? SETTINGS_ISSUE_REASON : fallback;
 }
 
 export function useSaveSettings() {
@@ -436,7 +461,10 @@ export function useSaveSettings() {
     onSuccess: (saved) => {
       const prev = client.getQueryData<SettingsForm>(keys.settings);
       client.setQueryData(keys.settings, saved);
-      if (prev === undefined || saved.readOnly !== prev.readOnly) {
+      // 启动时的设置问题没了结的话，这次保存让内核重开了，读到的东西都要重取。
+      const reopened = Boolean(client.getQueryData(SETTINGS_ISSUE_KEY));
+      void client.invalidateQueries({ queryKey: SETTINGS_ISSUE_KEY });
+      if (reopened || prev === undefined || saved.readOnly !== prev.readOnly) {
         void client.invalidateQueries({
           predicate: (q) =>
             q.queryKey[0] !== "settings" &&
