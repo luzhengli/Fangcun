@@ -28,6 +28,10 @@ id = "antigravity"
 name = "Antigravity"
 support = "full"
 
+[detect]
+dirs = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli", "~/.gemini/antigravity-ide"]
+commands = ["agy", "antigravity"]
+
 [capabilities]
 # 2026-12-13 隔离实测（agy 1.5.30）：仓库内相对软链有效，但 CLI changelog 明确封禁未受信任工作区
 # 指向仓库外部的软链（skills.json / plugins.json / plugin install），且离线无法验证仓外软链直挂

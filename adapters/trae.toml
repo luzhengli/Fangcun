@@ -12,6 +12,10 @@ id = "trae"
 name = "Trae"
 support = "scan-only"
 
+[detect]
+dirs = ["~/Library/Application Support/Trae"]
+commands = ["trae"]
+
 [[skills]]
 scope = "global"
 path = "~/.trae/skills"

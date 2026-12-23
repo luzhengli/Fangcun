@@ -9,10 +9,12 @@ mod collect;
 pub mod fsutil;
 mod usage;
 
+pub(crate) use checkup::only_tool;
 pub use checkup::{
-    CheckupProgress, CheckupReport, Finding, FindingCategory, FindingLocation, FindingStatus,
-    GROUP_MIN, GlobalGroup, LocationTone, common_prefix_label, diagnose, finding_ready, format_k,
-    group_global_skills, looks_like_secret, mark_handled, short_hash,
+    CheckupProgress, CheckupReport, Facts, Finding, FindingCategory, FindingLocation,
+    FindingStatus, FindingTarget, GROUP_MIN, GlobalGroup, LocationTone, common_prefix_label,
+    diagnose, finding_ready, format_k, group_global_skills, looks_like_secret, mark_handled,
+    short_hash,
 };
 pub use collect::{
     Collected, InstructionFile, LockInfo, McpEntry, McpOff, ObservedEntry, Reach, SkillCopy,
@@ -77,6 +79,8 @@ pub struct Scan {
     pub repo_skills: Vec<SkillCopy>,
     pub locks: Vec<LockInfo>,
     pub usage: UsageStats,
+    /// 在那里但读不出来的文件 → 原因。
+    pub unreadable: BTreeMap<PathBuf, &'static str>,
 }
 
 impl Scan {
@@ -144,8 +148,13 @@ fn scan_with_usage(
         })
         .collect();
     projects.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then(a.name.cmp(&b.name)));
+    let real_home = fsutil::canonical(home);
     for extra in &options.project_roots {
         let root = project_root(extra, home).unwrap_or_else(|| extra.clone());
+        // 主目录永远不是项目，不管从哪儿传进来。
+        if fsutil::canonical(&root) == real_home {
+            continue;
+        }
         if !projects.iter().any(|p| p.root == root) {
             projects.push(ProjectInfo {
                 name: project_name(&root),
@@ -221,6 +230,7 @@ fn scan_with_usage(
         }
     }
     fill(&mut repo_skills);
+    let unreadable = ctx.take_unreadable();
 
     Scan {
         home: home.to_path_buf(),
@@ -242,6 +252,7 @@ fn scan_with_usage(
         repo_skills,
         locks,
         usage,
+        unreadable,
     }
 }
 

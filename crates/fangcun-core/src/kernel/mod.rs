@@ -26,6 +26,7 @@ use crate::library::Library;
 use crate::library::content::DirHashCache;
 use crate::library::source::Sources;
 use crate::manifest::Lock;
+use crate::materializer::ledger::Adopted;
 use crate::materializer::{
     Applied, ApplyContext, ChangePlan, PlanBuilder, SnapshotScope, WriteScope,
 };
@@ -41,6 +42,7 @@ use crate::{Error, Result};
 mod drift;
 mod item_state;
 mod library_ops;
+mod pending;
 pub use crate::materializer::secret_migrate::{SecretFindingItem, SecretRefOverride};
 pub use library_ops::{AssetHit, CustomMcpInput, GlobalRemoveScope, HitOrigin, LocalSourceInfo};
 mod upstream;
@@ -164,6 +166,8 @@ pub struct Kernel {
     user_home: PathBuf,
     origin: Trigger,
     extra_projects: Vec<PathBuf>,
+    /// 检测工具时找命令的目录；空时用 `PATH` 加常见位置。测试换掉，不依赖本机装了什么。
+    command_dirs: Option<Vec<PathBuf>>,
     /// 最近一次扫描与诊断报告（读多写少，重扫期间不阻塞并发读）。
     scan: RwLock<Option<CachedScan>>,
     /// 串行化冷扫描与重扫构建，不与 `scan` 写锁同时持有整个扫描周期。
@@ -251,6 +255,7 @@ impl Kernel {
             user_home,
             origin: Trigger::Desktop,
             extra_projects: Vec::new(),
+            command_dirs: None,
             scan: RwLock::new(None),
             scan_build: Mutex::new(()),
             usage_cache: UsageCache::new(),
@@ -289,6 +294,13 @@ impl Kernel {
     #[must_use]
     pub fn with_project(mut self, root: impl Into<PathBuf>) -> Self {
         self.extra_projects.push(root.into());
+        self
+    }
+
+    /// 换掉检测工具时找命令的目录（默认 `PATH`、`/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin`）。
+    #[must_use]
+    pub fn with_command_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.command_dirs = Some(dirs);
         self
     }
 
@@ -542,16 +554,18 @@ impl Kernel {
                 .scan
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.as_ref().map(|c| (Arc::clone(&c.scan), c.recorded))
+            guard
+                .as_ref()
+                .map(|c| (Arc::clone(&c.scan), c.recorded, c.report.since.clone()))
         };
-        let Some((prev_scan, recorded)) = prev else {
+        let Some((prev_scan, recorded, since)) = prev else {
             // 尚未冷扫描过时无需提前扫，下一次查询自然读取最新磁盘状态。
             return;
         };
         let registered = crate::registry::load(&self.home).unwrap_or_default();
-        let mut project_roots = self.extra_projects.clone();
-        project_roots.extend(registered.iter().map(|p| p.path.clone()));
-        let options = ScanOptions { project_roots };
+        let options = ScanOptions {
+            project_roots: self.scan_roots(&registered),
+        };
         let scan = Arc::new(crate::scanner::refresh_scan(
             &self.adapters,
             &self.user_home,
@@ -559,8 +573,8 @@ impl Kernel {
             prev_scan.usage.clone(),
             Arc::clone(&self.dir_hashes),
         ));
-        let mut report = crate::scanner::diagnose(&scan);
-        self.settle_duplicates(&scan, &mut report);
+        let mut report = self.diagnose(&scan);
+        report.since = since;
         let report = Arc::new(report);
         *self
             .scan
@@ -576,9 +590,9 @@ impl Kernel {
     fn build_scan(&self, record: bool) -> CachedScan {
         // 登记表读不了时照常扫描，只是少了近 30 天没用过的已登记项目。
         let registered = crate::registry::load(&self.home).unwrap_or_default();
-        let mut project_roots = self.extra_projects.clone();
-        project_roots.extend(registered.iter().map(|p| p.path.clone()));
-        let options = ScanOptions { project_roots };
+        let options = ScanOptions {
+            project_roots: self.scan_roots(&registered),
+        };
         let usage_cache_file = self.home.state_dir().join("usage-cache.json");
         self.usage_cache
             .load_if_present(&usage_cache_file, &self.user_home);
@@ -595,12 +609,18 @@ impl Kernel {
         }
         self.register_found(&scan, &registered);
         self.record_manifest_stamps();
-        let mut report = crate::scanner::diagnose(&scan);
-        self.settle_duplicates(&scan, &mut report);
-        let report = Arc::new(report);
+        let mut report = self.diagnose(&scan);
+        report.since = self.journal.read_snapshot().ok().and_then(|snapshot| {
+            snapshot
+                .records
+                .iter()
+                .find(|r| r.kind == RecordKind::Checkup)
+                .map(|r| r.id.clone())
+        });
         if record {
-            self.record_checkup(&scan, &report);
+            report.since = Some(self.record_checkup(&scan, &report));
         }
+        let report = Arc::new(report);
         CachedScan {
             scan,
             report,
@@ -627,9 +647,13 @@ impl Kernel {
         let _ = crate::registry::register_found(&self.home, &found);
     }
 
-    fn record_checkup(&self, scan: &Scan, report: &CheckupReport) {
+    /// 记一条体检记录，返回它的编号。
+    fn record_checkup(&self, scan: &Scan, report: &CheckupReport) -> String {
+        let record = self.checkup_record(scan, report);
+        let id = record.id.clone();
         // 写不进 `~/.fangcun` 时记录留在内存里，体检照常。
-        let _ = self.journal.record(self.checkup_record(scan, report));
+        let _ = self.journal.record(record);
+        id
     }
 
     fn checkup_record(&self, scan: &Scan, report: &CheckupReport) -> Record {
@@ -673,6 +697,7 @@ impl Kernel {
                 });
             }
         }
+        let pending = pending::pending_of(&self.live_report(scan, report)).count();
         Record {
             // 同一秒里可能重扫，编号加上已有记录的条数，保证唯一。
             id: format!("checkup-{}-{}", scan.scanned_at.0, self.journal.count()),
@@ -688,13 +713,11 @@ impl Kernel {
             status: RecordStatus::ReadOnly,
             summary: format!(
                 "只读扫描，未改动任何文件。发现 {} 项资产、{} 条待处理，读了近 30 天的 {} 份会话记录。",
-                report.assets_found,
-                report.findings.len(),
-                report.sessions_read
+                report.assets_found, pending, report.sessions_read
             ),
             files,
             command: Some("fangcun doctor".to_owned()),
-            output: Some(format!("{} 条发现 · 只读", report.findings.len())),
+            output: Some(format!("{pending} 条发现 · 只读")),
             subject: None,
             finding: None,
             irrevocable_reason: None,
@@ -782,26 +805,30 @@ impl Kernel {
 
     /// 已知的工具，供目标工具分段控件使用。
     pub fn tools(&self) -> Vec<ToolInfo> {
+        let detected = self.detected_tools();
         self.adapters
             .iter()
-            .map(|adapter| adapter.tool.clone())
+            .map(|adapter| ToolInfo {
+                detected: detected.contains(&adapter.tool.id),
+                ..adapter.tool.clone()
+            })
             .collect()
     }
 
     /// `fangcun doctor`、体检报告页。用最近一次扫描，还没扫过就先扫。
     pub fn doctor(&self) -> Result<CheckupReport> {
-        let (_, report) = self.scan_and_record(true);
-        Ok(self.with_progress((*report).clone()))
+        let (scan, report) = self.scan_and_record(true);
+        Ok(self.live_report(&scan, &report))
     }
 
     /// 「重新体检」：重新扫描全盘，换掉缓存。
     pub fn rescan(&self) -> Result<CheckupReport> {
-        let (_, report) = self.rescan_inner();
-        Ok(self.with_progress((*report).clone()))
+        let (scan, report) = self.rescan_inner();
+        Ok(self.live_report(&scan, &report))
     }
 
     pub fn overview(&self) -> Result<Overview> {
-        let scan = self.scan();
+        let (scan, report) = self.scan_and_record(self.origin != Trigger::Cli);
         let mut global = std::collections::BTreeSet::new();
         let full = scan
             .global
@@ -828,12 +855,15 @@ impl Kernel {
             library,
             bundles: 0,
             global: u32::try_from(global.len()).unwrap_or(u32::MAX),
-            pending: self.pending_count()?,
+            pending: pending::count_u32(
+                pending::pending_of(&self.live_report(&scan, &report)).count(),
+            ),
         })
     }
 
     pub fn projects(&self) -> Result<Vec<ProjectSummary>> {
-        let scan = self.scan();
+        let (scan, report) = self.scan_and_record(self.origin != Trigger::Cli);
+        let report = self.live_report(&scan, &report);
         let registered = crate::registry::load(&self.home)?;
         let drifts = self.ensure_drifts_for_read().unwrap_or_default();
         let upstream = upstream::UpstreamState::load(&self.home).unwrap_or_default();
@@ -847,7 +877,13 @@ impl Kernel {
             .map(|p| {
                 let is_registered = crate::registry::contains(&registered, &p.root);
                 let missing = !p.root.is_dir();
-                let (state, pending) = if is_registered && !missing {
+                let id = ProjectId(p.root.display().to_string());
+                let pending = pending::count_u32(
+                    pending::pending_of(&report)
+                        .filter(|f| f.projects.contains(&id))
+                        .count(),
+                );
+                let state = if is_registered && !missing {
                     let canon = crate::scanner::fsutil::canonical(&p.root);
                     let drift_count: usize = drifts
                         .iter()
@@ -876,7 +912,7 @@ impl Kernel {
                             }
                         }
                     }
-                    let state = if script_changed {
+                    if script_changed {
                         Some(AssetState::ScriptChanged)
                     } else if drift_count > 0 {
                         Some(AssetState::Drifted)
@@ -884,15 +920,12 @@ impl Kernel {
                         Some(AssetState::Updatable)
                     } else {
                         Some(AssetState::Synced)
-                    };
-                    let pending =
-                        u32::try_from(drift_count.saturating_add(update_count)).unwrap_or(u32::MAX);
-                    (state, pending)
+                    }
                 } else {
-                    (None, 0)
+                    None
                 };
                 ProjectSummary {
-                    id: ProjectId(p.root.display().to_string()),
+                    id,
                     name: p.name.clone(),
                     path: display_path(&p.root, &scan.home),
                     state,
@@ -1389,6 +1422,8 @@ impl Kernel {
             project_root,
             &self.home.library_dir(),
         );
+        let adopted = Adopted::load(&self.home).unwrap_or_default();
+        item_state::recognize_adopted(&mut context, &adopted);
         self.attach_drift_update(&mut context, project_root);
         Ok(context)
     }
@@ -1448,6 +1483,7 @@ impl Kernel {
     /// `fangcun why <资产>`：每个读到它的工具各一条。`project_root` 为空时只看全局层。
     pub fn why(&self, project_root: Option<&Path>, asset: &str) -> Result<Vec<Explanation>> {
         let scan = self.scan();
+        let adopted = Adopted::load(&self.home).unwrap_or_default();
         let mut out = Vec::new();
         for tool in &scan.tools {
             let adapter = self.adapter(tool)?;
@@ -1455,7 +1491,8 @@ impl Kernel {
                 Some(root) => (self.project_collected(&scan, root, tool)?, root),
                 None => (Collected::default(), scan.home.as_path()),
             };
-            let context = crate::resolver::effective_context(&scan, adapter, &project, root);
+            let mut context = crate::resolver::effective_context(&scan, adapter, &project, root);
+            item_state::recognize_adopted(&mut context, &adopted);
             if let Some(explanation) = crate::resolver::explain(&context, &adapter.tool.name, asset)
             {
                 out.push(explanation);
@@ -1489,14 +1526,6 @@ impl Kernel {
         let mut records = self.journal.read(filter)?;
         self.settle_pending_with(&mut records, Some(&drifts));
         Ok(records)
-    }
-
-    /// 侧栏「活动」旁的待处理数，不受筛选影响（6.7）。
-    fn pending_count(&self) -> Result<u32> {
-        let drifts = self.ensure_drifts_for_read()?;
-        let snapshot = self.journal.read_snapshot()?;
-        let n = self.count_settled_pending(&snapshot.records, Some(&drifts));
-        Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
     /// 项目页「历史」页签（6.3、M1-14）：这个项目的快照，从新到旧，标出当前磁盘状态。

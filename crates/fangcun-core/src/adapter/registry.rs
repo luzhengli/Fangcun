@@ -191,6 +191,9 @@ fn apply_path_vars(adapter: &mut Adapter, env: impl Fn(&str) -> Option<String>) 
             fix(&mut state.file);
         }
     }
+    if let Some(detect) = &mut adapter.detect {
+        detect.dirs.iter_mut().for_each(&fix);
+    }
     for switches in &mut adapter.skill_switches {
         fix(&mut switches.file);
         if let Some(req) = &mut switches.requires {

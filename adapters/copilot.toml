@@ -12,6 +12,9 @@ id = "copilot"
 name = "Copilot CLI"
 support = "scan-only"
 
+[detect]
+commands = ["copilot"]
+
 # 文档：设置 COPILOT_HOME 可以换掉 ~/.copilot。
 [path-vars]
 COPILOT_HOME = "~/.copilot"

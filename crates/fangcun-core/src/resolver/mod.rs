@@ -146,6 +146,11 @@ pub struct EffectiveItem {
     /// MCP 配置中含有疑似明文密钥（覆盖 `env`/`headers`/`oauth.clientSecret`，绝不暴露值）。
     #[serde(default)]
     pub has_plaintext_secret: bool,
+    /// 只能手动改的明文凭据在哪些字段（`args[1]`、`url`），不带值。密钥迁移动不了它们，
+    /// 所以不计入 `has_plaintext_secret`。
+    #[serde(default)]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub manual_secret_fields: Vec<String>,
 }
 
 /// 检查器的漂移块：差异和三种处理能不能用。
@@ -658,6 +663,7 @@ fn instruction_item(file: &InstructionFile, home: &Path, tool_name: &str) -> Eff
         manual_only: false,
         lazy: false,
         has_plaintext_secret: false,
+        manual_secret_fields: Vec::new(),
     }
 }
 
@@ -727,12 +733,14 @@ fn cross_tool_usage(
         .collect()
 }
 
+/// `known`：这个工具近 30 天有没有会话记录。没有时说不出「没用过」。
 fn trigger_sentence_with_tools(
     triggers: u32,
+    known: bool,
     tool_usage: &[ToolUsage],
     current: &ToolId,
 ) -> String {
-    let base = trigger_sentence(triggers);
+    let base = trigger_sentence(triggers, known);
     let others: Vec<String> = tool_usage
         .iter()
         .filter(|u| u.tool != *current && u.triggers > 0)
@@ -760,6 +768,7 @@ fn skills(
     let tool_name = adapter.tool.name.as_str();
     let home = scan.home.as_path();
     let priority = &adapter.precedence.skills;
+    let known = crate::global::has_usage(scan, tool);
     let managed_sources = managed_skill_sources(project_root);
     let usage_for = |name: &str| -> u32 {
         scan.usage
@@ -785,7 +794,15 @@ fn skills(
     for skill in global.skills.iter().chain(project.skills.iter()) {
         if let Some(switch) = &skill.disabled_by {
             let tu = cross_tool_usage(scan, project_root, AssetKind::Skill, &[&skill.name]);
-            let mut item = single_global(skill, usage_for(&skill.name), tu, tool, tool_name, home);
+            let mut item = single_global(
+                skill,
+                usage_for(&skill.name),
+                known,
+                tu,
+                tool,
+                tool_name,
+                home,
+            );
             let mut present = BTreeMap::new();
             present.insert(skill.scope, display_path(&skill.dir, home));
             item.scope = skill.scope;
@@ -886,7 +903,7 @@ fn skills(
                             "{tool_name} 在{}层多个目录里都发现了同名 skill，按查找顺序优先加载这一份，覆盖了 {}。{}",
                             scope_name(copy.scope),
                             losers.join("、"),
-                            trigger_sentence_with_tools(triggers, &tu, tool)
+                            trigger_sentence_with_tools(triggers, known, &tu, tool)
                         ),
                     )
                 } else {
@@ -896,7 +913,7 @@ fn skills(
                         format!(
                             "{tool_name} 遇到同名 skill 时{}，所以这一份生效。{}",
                             priority_text(priority),
-                            trigger_sentence_with_tools(triggers, &tu, tool)
+                            trigger_sentence_with_tools(triggers, known, &tu, tool)
                         ),
                     )
                 }
@@ -907,7 +924,7 @@ fn skills(
                     format!(
                         "SKILL.md 声明了 disable-model-invocation: true，仅支持手动 /{} 触发，不注入每轮上下文索引，常驻为 0。{}",
                         copy.name,
-                        trigger_sentence_with_tools(triggers, &tu, tool)
+                        trigger_sentence_with_tools(triggers, known, &tu, tool)
                     ),
                 )
             } else if source.is_none() && is_adopted(copy) {
@@ -917,7 +934,7 @@ fn skills(
                     format!(
                         "{tool_name} 在{}层读到它，已收录进资产库，但来源未知。{}",
                         scope_name(copy.scope),
-                        trigger_sentence_with_tools(triggers, &tu, tool)
+                        trigger_sentence_with_tools(triggers, known, &tu, tool)
                     ),
                 )
             } else if source.is_none() {
@@ -927,17 +944,17 @@ fn skills(
                     format!(
                         "{tool_name} 在{}层读到它，但内容哈希与任何已知来源都不匹配。{}",
                         scope_name(copy.scope),
-                        trigger_sentence_with_tools(triggers, &tu, tool)
+                        trigger_sentence_with_tools(triggers, known, &tu, tool)
                     ),
                 )
             } else {
                 (
                     None,
-                    trigger_label_with_tools(triggers, copy.scope, &tu, tool),
+                    trigger_label_with_tools(triggers, known, copy.scope, &tu, tool),
                     format!(
                         "{tool_name} 在{}层读到它，名称与描述常驻上下文。{}",
                         scope_name(copy.scope),
-                        trigger_sentence_with_tools(triggers, &tu, tool)
+                        trigger_sentence_with_tools(triggers, known, &tu, tool)
                     ),
                 )
             };
@@ -977,6 +994,7 @@ fn skills(
                 manual_only: copy.disable_model_invocation,
                 lazy: false,
                 has_plaintext_secret: false,
+                manual_secret_fields: Vec::new(),
             });
         }
     }
@@ -985,7 +1003,7 @@ fn skills(
     for skill in plain_global {
         let triggers = usage_for(&skill.name);
         let tu = cross_tool_usage(scan, project_root, AssetKind::Skill, &[&skill.name]);
-        let mut item = single_global(skill, triggers, tu, tool, tool_name, home);
+        let mut item = single_global(skill, triggers, known, tu, tool, tool_name, home);
         let mut present = BTreeMap::new();
         present.insert(Scope::Global, item.location.clone());
         item.declared = declarations(&present, Some(Scope::Global));
@@ -1017,6 +1035,7 @@ fn skill_id(copy: &SkillCopy) -> String {
 
 fn trigger_label_with_tools(
     triggers: u32,
+    known: bool,
     scope: Scope,
     tool_usage: &[ToolUsage],
     current: &ToolId,
@@ -1032,16 +1051,23 @@ fn trigger_label_with_tools(
     if other_total > 0 {
         return format!("其他工具近 30 天触发 {other_total} 次");
     }
-    if scope == Scope::Global {
+    if !known {
+        NO_USAGE_DATA.to_owned()
+    } else if scope == Scope::Global {
         "本项目从未使用".to_owned()
     } else {
         "近 30 天未触发".to_owned()
     }
 }
 
-fn trigger_sentence(triggers: u32) -> String {
+/// 和全局页同一句话。
+const NO_USAGE_DATA: &str = "没有近 30 天的使用数据";
+
+fn trigger_sentence(triggers: u32, known: bool) -> String {
     if triggers > 0 {
         format!("近 30 天本项目触发过 {triggers} 次。")
+    } else if !known {
+        format!("{NO_USAGE_DATA}。")
     } else {
         "近 30 天本项目没有触发过。".to_owned()
     }
@@ -1062,6 +1088,7 @@ fn is_adopted(copy: &SkillCopy) -> bool {
 fn single_global(
     copy: &SkillCopy,
     triggers: u32,
+    known: bool,
     tool_usage: Vec<ToolUsage>,
     tool: &ToolId,
     tool_name: &str,
@@ -1074,7 +1101,7 @@ fn single_global(
             format!(
                 "SKILL.md 声明了 disable-model-invocation: true，仅支持手动 /{} 触发，不注入每轮上下文索引，常驻为 0。{}",
                 copy.name,
-                trigger_sentence_with_tools(triggers, &tool_usage, tool)
+                trigger_sentence_with_tools(triggers, known, &tool_usage, tool)
             ),
         )
     } else if copy.source.is_none() && is_adopted(copy) {
@@ -1083,7 +1110,7 @@ fn single_global(
             "来源未知".to_owned(),
             format!(
                 "{tool_name} 在全局层读到它，已收录进资产库，但来源未知。{}",
-                trigger_sentence_with_tools(triggers, &tool_usage, tool)
+                trigger_sentence_with_tools(triggers, known, &tool_usage, tool)
             ),
         )
     } else if copy.source.is_none() {
@@ -1092,16 +1119,16 @@ fn single_global(
             "未收录".to_owned(),
             format!(
                 "{tool_name} 在全局层读到它，但尚未纳入资产库，无法追踪来源与版本。{}",
-                trigger_sentence_with_tools(triggers, &tool_usage, tool)
+                trigger_sentence_with_tools(triggers, known, &tool_usage, tool)
             ),
         )
     } else {
         (
             None,
-            trigger_label_with_tools(triggers, Scope::Global, &tool_usage, tool),
+            trigger_label_with_tools(triggers, known, Scope::Global, &tool_usage, tool),
             format!(
                 "{tool_name} 在全局层读到它，每个项目都会加载它的名称与描述。{}",
-                trigger_sentence_with_tools(triggers, &tool_usage, tool)
+                trigger_sentence_with_tools(triggers, known, &tool_usage, tool)
             ),
         )
     };
@@ -1140,6 +1167,7 @@ fn single_global(
         manual_only: copy.disable_model_invocation,
         lazy: false,
         has_plaintext_secret: false,
+        manual_secret_fields: Vec::new(),
     }
 }
 
@@ -1337,6 +1365,7 @@ fn mcp(
                 manual_only: false,
                 lazy: entry.lazy_by_default,
                 has_plaintext_secret: entry.has_plaintext_secret(),
+                manual_secret_fields: entry.inline_secret_fields(),
             });
         }
         if entries.is_empty() {
@@ -1397,7 +1426,8 @@ fn mcp(
                 _ => *entry,
             };
             let secret = entry.has_plaintext_secret();
-            let (state, label, reason) = if overridden && fields_merge {
+            let manual = entry.inline_secret_fields();
+            let (state, label, mut reason) = if overridden && fields_merge {
                 let w = win.unwrap_or(Scope::Global);
                 (
                     Some(AssetState::Overridden),
@@ -1427,10 +1457,14 @@ fn mcp(
             } else {
                 let label = if secret {
                     "配置里有明文密钥".to_owned()
+                } else if !manual.is_empty() {
+                    "参数或地址里有明文凭据".to_owned()
                 } else if calls > 0 {
                     format!("近 30 天调用 {calls} 次")
                 } else if entry.lazy_by_default {
                     "默认按需加载".to_owned()
+                } else if !crate::global::has_usage(scan, tool) {
+                    NO_USAGE_DATA.to_owned()
                 } else {
                     "本项目从未调用".to_owned()
                 };
@@ -1463,6 +1497,10 @@ fn mcp(
                     ),
                 )
             };
+            if !manual.is_empty() {
+                reason
+                    .push_str("启动参数或地址里直接写了凭据，不能一键迁移，手动改成环境变量引用。");
+            }
             items.push(EffectiveItem {
                 overridden_by: if overridden { winner_id.clone() } else { None },
                 disable: None,
@@ -1498,6 +1536,7 @@ fn mcp(
                 manual_only: false,
                 lazy: entry.lazy_by_default,
                 has_plaintext_secret: secret,
+                manual_secret_fields: manual,
             });
         }
     }

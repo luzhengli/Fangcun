@@ -13,6 +13,10 @@ id = "codex"
 name = "Codex"
 support = "full"
 
+[detect]
+dirs = ["$CODEX_HOME/sessions", "$CODEX_HOME/skills/.system"]
+commands = ["codex"]
+
 # 配置文档：Codex 的本地状态放在 CODEX_HOME 下，默认 ~/.codex。
 [path-vars]
 CODEX_HOME = "~/.codex"
