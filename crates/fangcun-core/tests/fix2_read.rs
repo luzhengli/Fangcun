@@ -32,7 +32,7 @@ fn entry(command: Option<&str>, args: &[&str], url: Option<&str>) -> McpEntry {
         args: args.iter().map(|a| (*a).to_owned()).collect(),
         env: Vec::new(),
         headers: Vec::new(),
-        oauth_client_secret: None,
+        oauth_secrets: None,
         url: url.map(str::to_owned),
         enabled: true,
         disabled_by: None,

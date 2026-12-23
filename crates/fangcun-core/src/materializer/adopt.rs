@@ -417,7 +417,9 @@ pub fn triage<'a>(input: &TriageInput<'_, 'a>) -> Result<Triage<'a>> {
         }
         // 保留实体文件的位置：内容没变、项目还是拷入仓库，就已经收录过了。
         if input.ledger.links.iter().any(|l| {
-            l.kept && l.path == copy.dir && l.hash == crate::library::content::hash_dir(&copy.dir).0
+            l.kept
+                && crate::scanner::fsutil::canonical(&l.path) == copy.real_dir
+                && l.hash == crate::library::content::hash_dir(&copy.dir).0
         }) && keeps_files(copy)?
         {
             continue;

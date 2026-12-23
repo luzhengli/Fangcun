@@ -274,7 +274,7 @@ pub struct McpEntry {
     pub headers: Vec<(&'static str, String, String)>,
     /// `oauth` 里像明文密钥的字段（不只 `clientSecret`）：字段路径与值。仅内核内部检测，值用
     /// `SecretValue` 包装防止 Debug 泄漏。
-    pub oauth_client_secret: Option<Vec<(String, SecretValue)>>,
+    pub oauth_secrets: Option<Vec<(String, SecretValue)>>,
     pub url: Option<String>,
     pub enabled: bool,
     /// 被别处的开关停用时，写明是哪份配置，例如 `~/.claude.json`。
@@ -308,7 +308,7 @@ impl McpEntry {
                 out.push((format!("{table}.{name}"), name.clone()));
             }
         }
-        for (path, _) in self.oauth_client_secret.iter().flatten() {
+        for (path, _) in self.oauth_secrets.iter().flatten() {
             let key = path.rsplit('.').next().unwrap_or(path);
             out.push((path.clone(), key.to_owned()));
         }
@@ -1575,7 +1575,7 @@ fn read_mcp(
                     })
             })
             .collect();
-        let oauth_client_secret = server.get("oauth").map(|oauth| {
+        let oauth_secrets = server.get("oauth").map(|oauth| {
             oauth_secrets(oauth)
                 .into_iter()
                 .map(|(path, value)| (path, SecretValue::new(value)))
@@ -1618,7 +1618,7 @@ fn read_mcp(
             args,
             env,
             headers,
-            oauth_client_secret,
+            oauth_secrets,
             url: url_found,
             enabled,
             disabled_by: None,
