@@ -336,345 +336,354 @@ export function AddAssetModal({
       primaryAction={{ ...action, testId: "add-asset-submit" }}
       error={flow.error}
     >
-      {projectsQuery.isError && !projectsQuery.data ? (
-        <NoticeRow
-          tone="danger"
-          role="alert"
-          action={
-            <Button size="sm" onClick={() => void projectsQuery.refetch()}>
-              重试
-            </Button>
-          }
-        >
-          <strong>读取项目列表失败</strong>：{errorText(projectsQuery.error)}
-        </NoticeRow>
-      ) : null}
-      {projectsQuery.data && targets.length === 0 ? (
-        <NoticeRow
-          tone="warn"
-          action={
-            <Button size="sm" onClick={() => void handleOnboardFirst()}>
-              先接入本地项目
-            </Button>
-          }
-        >
-          安装技能或自定义 MCP 需要写入项目清单；请先接入至少一个本地项目。
-        </NoticeRow>
-      ) : null}
-
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <Tabs value={tab} onValueChange={(v) => setTab(v as AddTab)}>
-          <UnderlineTabsList aria-label="添加方式">
-            <UnderlineTabTrigger value="local">本机已有</UnderlineTabTrigger>
-            <UnderlineTabTrigger value="market">搜索 / 粘贴来源</UnderlineTabTrigger>
-            <UnderlineTabTrigger value="custom-mcp">自定义 MCP</UnderlineTabTrigger>
-          </UnderlineTabsList>
-        </Tabs>
-
-        {target ? (
-          <select
-            aria-label="选择安装目标"
-            value={target.id}
-            disabled={flow.submitting}
-            onChange={(e) => setChosenTarget(e.target.value)}
-            className="h-[28px] rounded-sm border border-line-2 bg-raised px-[9px] py-0 text-[12px] font-medium text-tx-1 shadow-1 transition-colors duration-fast ease-out-quart hover:bg-fill-1"
+      {/* 写入进行中不能改选项。 */}
+      <fieldset disabled={flow.submitting} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
+        {projectsQuery.isError && !projectsQuery.data ? (
+          <NoticeRow
+            tone="danger"
+            role="alert"
+            action={
+              <Button size="sm" onClick={() => void projectsQuery.refetch()}>
+                重试
+              </Button>
+            }
           >
-            {targets.map((p) => (
-              <option key={p.id} value={p.id}>
-                安装到：{p.name}
-              </option>
-            ))}
-          </select>
+            <strong>读取项目列表失败</strong>：{errorText(projectsQuery.error)}
+          </NoticeRow>
         ) : null}
-      </div>
+        {projectsQuery.data && targets.length === 0 ? (
+          <NoticeRow
+            tone="warn"
+            action={
+              <Button size="sm" onClick={() => void handleOnboardFirst()}>
+                先接入本地项目
+              </Button>
+            }
+          >
+            安装技能或自定义 MCP 需要写入项目清单；请先接入至少一个本地项目。
+          </NoticeRow>
+        ) : null}
 
-      {tab === "local" ? (
-        <QueryState
-          query={libraryQuery}
-          loadingText="正在读取技能库…"
-          errorTitle="读取技能库失败"
-          isEmpty={(data) => data.rows.length === 0}
-          empty={
-            <EmptyState
-              title="本机技能库里没有资产"
-              action={{ label: "搜索 / 粘贴来源", onClick: () => setTab("market") }}
-            />
-          }
-        >
-          {() => (
-            <div className="flex flex-col gap-[7px]">
-              <SearchInput
-                value={localQuery}
-                onChange={changeLocalQuery}
-                placeholder="搜索技能或 MCP 名称…"
-                className="w-full"
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <Tabs
+            value={tab}
+            onValueChange={(v) => {
+              // 页签聚焦即切换，`disabled` 的 fieldset 拦不住这条路。
+              if (!flow.submitting) setTab(v as AddTab);
+            }}
+          >
+            <UnderlineTabsList aria-label="添加方式">
+              <UnderlineTabTrigger value="local">本机已有</UnderlineTabTrigger>
+              <UnderlineTabTrigger value="market">搜索 / 粘贴来源</UnderlineTabTrigger>
+              <UnderlineTabTrigger value="custom-mcp">自定义 MCP</UnderlineTabTrigger>
+            </UnderlineTabsList>
+          </Tabs>
+
+          {target ? (
+            <select
+              aria-label="选择安装目标"
+              value={target.id}
+              disabled={flow.submitting}
+              onChange={(e) => setChosenTarget(e.target.value)}
+              className="h-[28px] rounded-sm border border-line-2 bg-raised px-[9px] py-0 text-[12px] font-medium text-tx-1 shadow-1 transition-colors duration-fast ease-out-quart hover:bg-fill-1"
+            >
+              {targets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  安装到：{p.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
+        </div>
+
+        {tab === "local" ? (
+          <QueryState
+            query={libraryQuery}
+            loadingText="正在读取技能库…"
+            errorTitle="读取技能库失败"
+            isEmpty={(data) => data.rows.length === 0}
+            empty={
+              <EmptyState
+                title="本机技能库里没有资产"
+                action={{ label: "搜索 / 粘贴来源", onClick: () => setTab("market") }}
               />
-              {preselectFailure ? (
-                <NoticeRow tone="warn" role="status">
-                  {preselectFailure}
-                </NoticeRow>
-              ) : null}
-              {visibleRows.length === 0 ? (
-                <EmptyState
-                  title={`没有匹配「${localQuery}」的本机资产`}
-                  action={{ label: "清除筛选", onClick: () => setLocalQuery("") }}
+            }
+          >
+            {() => (
+              <div className="flex flex-col gap-[7px]">
+                <SearchInput
+                  value={localQuery}
+                  onChange={changeLocalQuery}
+                  placeholder="搜索技能或 MCP 名称…"
+                  className="w-full"
                 />
-              ) : (
-                <div className={CHOICE_LIST_CLASS}>
-                  {visibleRows.map((row) => {
-                    const reason = addBlockReason(row);
-                    const selected = row.id === localRow?.id;
-                    return (
-                      <div key={row.id} ref={selected ? pickedRef : undefined}>
-                        <ChoiceCard
-                          radioName="local-lib-pick"
-                          disabled={reason !== null || flow.submitting}
-                          selected={selected}
-                          onClick={() => setPicked(row.id)}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-tx-1">
-                              <span>{row.name}</span>
-                              <Pill>{KIND_LABEL[row.kind]}</Pill>
-                              {row.canBindSource ? (
-                                <Pill variant="unk">未绑定来源</Pill>
-                              ) : row.group === "unknown" ? (
-                                <Pill variant="unk">未收录</Pill>
-                              ) : (
-                                <Pill>
-                                  {row.resident === null
-                                    ? "大小未知"
-                                    : `估算 +${fmtK(row.resident)}`}
-                                </Pill>
-                              )}
-                            </div>
-                            <div className="mt-0.5 font-mono text-[12px] break-all text-tx-2">
-                              {reason ?? row.source}
-                            </div>
-                          </div>
-                        </ChoiceCard>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </QueryState>
-      ) : null}
-
-      {tab === "market" ? (
-        <CardBox>
-          <div className="flex items-center gap-2">
-            <SearchInput
-              value={input}
-              onChange={changeInput}
-              onEnter={() => {
-                if (source.type === "ref") submit();
-                else search();
-              }}
-              placeholder="搜索 skills.sh，或输入 owner/repo@名称"
-              className="flex-1"
-            />
-            <Button
-              size="sm"
-              busy={searchQuery.isFetching}
-              busyLabel="搜索中…"
-              disabled={source.type !== "keyword" || !canWrite}
-              onClick={search}
-            >
-              搜索
-            </Button>
-          </div>
-
-          {readOnly ? (
-            <div className="text-[12px] text-tx-2">只读模式下不联网搜索。</div>
-          ) : source.type === "path" ? (
-            <div className="text-[12px] text-tx-2">
-              本机路径不会发给 skills.sh。本机目录要先添加为本地来源。
-            </div>
-          ) : source.type === "secret" ? (
-            <div role="alert" className="text-[12px] font-medium text-danger">
-              这串字像密钥，不会发出去。
-            </div>
-          ) : source.type === "incomplete" ? (
-            <div className="text-[12px] text-tx-2">
-              来源写法要带名称：owner/repo@名称，或 local:来源名@名称。
-            </div>
-          ) : source.type === "ref" ? (
-            <div className="text-[12px] text-tx-2">这是来源写法，按预览会从这个来源读取。</div>
-          ) : (
-            <div className="text-[12px] text-tx-3">
-              只发送搜索关键词，不上传任何本机项目或配置信息。
-            </div>
-          )}
-
-          {submitted !== null && canWrite ? (
-            <QueryState
-              query={searchQuery}
-              loadingText="正在搜索 skills.sh…"
-              errorTitle="搜索失败"
-              isEmpty={(data) => data.length === 0}
-              empty={<EmptyState title={`没有找到「${submitted}」`} />}
-              className="py-4"
-            >
-              {(data) => (
-                <div className="flex flex-col gap-[7px]">
-                  <div className="text-[12px] text-tx-3">
-                    「{submitted}」的结果 · {data.length} 条
-                  </div>
+                {preselectFailure ? (
+                  <NoticeRow tone="warn" role="status">
+                    {preselectFailure}
+                  </NoticeRow>
+                ) : null}
+                {visibleRows.length === 0 ? (
+                  <EmptyState
+                    title={`没有匹配「${localQuery}」的本机资产`}
+                    action={{ label: "清除筛选", onClick: () => setLocalQuery("") }}
+                  />
+                ) : (
                   <div className={CHOICE_LIST_CLASS}>
-                    {data.map((h) => {
-                      const reason = hitBlockReason(h);
+                    {visibleRows.map((row) => {
+                      const reason = addBlockReason(row);
+                      const selected = row.id === localRow?.id;
                       return (
-                        <ChoiceCard
-                          key={hitKey(h)}
-                          radioName="market-hit-pick"
-                          disabled={reason !== null || flow.submitting}
-                          selected={hit !== undefined && hitKey(h) === pickedHit}
-                          onClick={() => setPickedHit(hitKey(h))}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-tx-1">
-                              <span>{h.name}</span>
-                              <Pill>{KIND_LABEL[h.kind]}</Pill>
-                              {h.origin === "library" ? <Pill>资产库</Pill> : null}
-                              {h.installs ? (
-                                <Pill variant="ok">{(h.installs / 1000).toFixed(1)}k 次安装</Pill>
-                              ) : null}
+                        <div key={row.id} ref={selected ? pickedRef : undefined}>
+                          <ChoiceCard
+                            radioName="local-lib-pick"
+                            disabled={reason !== null || flow.submitting}
+                            selected={selected}
+                            onClick={() => setPicked(row.id)}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-tx-1">
+                                <span>{row.name}</span>
+                                <Pill>{KIND_LABEL[row.kind]}</Pill>
+                                {row.canBindSource ? (
+                                  <Pill variant="unk">未绑定来源</Pill>
+                                ) : row.group === "unknown" ? (
+                                  <Pill variant="unk">未收录</Pill>
+                                ) : (
+                                  <Pill>
+                                    {row.resident === null
+                                      ? "大小未知"
+                                      : `估算 +${fmtK(row.resident)}`}
+                                  </Pill>
+                                )}
+                              </div>
+                              <div className="mt-0.5 font-mono text-[12px] break-all text-tx-2">
+                                {reason ?? row.source}
+                              </div>
                             </div>
-                            <div className="mt-0.5 font-mono text-[12px] break-all text-tx-2">
-                              {reason ?? h.source ?? h.add}
-                            </div>
-                          </div>
-                        </ChoiceCard>
+                          </ChoiceCard>
+                        </div>
                       );
                     })}
                   </div>
-                </div>
-              )}
-            </QueryState>
-          ) : null}
-        </CardBox>
-      ) : null}
-
-      {tab === "custom-mcp" ? (
-        <CardBox>
-          <div className="grid grid-cols-[96px_1fr] items-center gap-x-3 gap-y-2 text-[12.5px]">
-            <label htmlFor="mcp-name-in" className="text-tx-3">
-              服务名称
-            </label>
-            <input
-              id="mcp-name-in"
-              type="text"
-              value={mcpName}
-              placeholder="例如 linear"
-              onChange={(e) => setMcpName(e.target.value)}
-              className={INPUT_CLASS}
-            />
-
-            <label htmlFor="mcp-cmd-in" className="text-tx-3">
-              启动命令
-            </label>
-            <input
-              id="mcp-cmd-in"
-              type="text"
-              value={mcpCmd}
-              placeholder="例如 npx -y @linear/mcp-server"
-              onChange={(e) => setMcpCmd(e.target.value)}
-              className={`${INPUT_CLASS} font-mono`}
-            />
-
-            <label htmlFor="mcp-env-in" className="text-tx-3">
-              环境变量名
-            </label>
-            <input
-              id="mcp-env-in"
-              type="text"
-              value={mcpEnvKey}
-              placeholder="例如 LINEAR_API_KEY（可不填）"
-              onChange={(e) => setMcpEnvKey(e.target.value)}
-              className={`${INPUT_CLASS} font-mono`}
-            />
-
-            <label htmlFor="mcp-sec-in" className="text-tx-3">
-              密钥引用名
-            </label>
-            <input
-              id="mcp-sec-in"
-              type="text"
-              value={mcpSecretRef}
-              placeholder="例如 secret:linear-api-key（可不填）"
-              onChange={(e) => setMcpSecretRef(e.target.value)}
-              className={`${INPUT_CLASS} font-mono`}
-            />
-          </div>
-
-          {hasPlaintextDanger ? (
-            <div
-              role="alert"
-              data-testid="mcp-plaintext-error"
-              className="text-[12px] font-medium text-danger"
-            >
-              检测到疑似明文密钥或内嵌凭据参数，请填写可读引用名称，再通过本机终端存入钥匙串。
-            </div>
-          ) : mcpNameInvalid ? (
-            <div role="alert" className="text-[12px] font-medium text-danger">
-              服务名称仅允许字母、数字、下划线、点或横线，且不能以点或横线开头。
-            </div>
-          ) : envRefInvalid ? (
-            <div role="alert" className="text-[12px] font-medium text-danger">
-              敏感环境变量必须填写合法的钥匙串引用名（例如 <code>secret:linear-api-key</code>
-              ，仅含字母、数字、点、横线或下划线）。
-            </div>
-          ) : null}
-
-          {usesSecret ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2">
-              <span className="inline-flex items-center gap-1.5 text-[12px]">
-                {secretsQuery.data ? (
-                  <>
-                    <StatusDot tone={secretStored ? "ok" : "warn"} />
-                    <span
-                      className={secretStored ? "font-medium text-ok" : "font-medium text-warn"}
-                    >
-                      {secretStored
-                        ? `钥匙串里有 ${secretRefClean}`
-                        : `钥匙串里没有 ${secretRefClean}`}
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-tx-2">
-                    {secretsQuery.isError
-                      ? `读取钥匙串条目失败：${errorText(secretsQuery.error)}`
-                      : "正在查钥匙串条目"}
-                  </span>
                 )}
-                <InfoPopover label="为什么要在终端录入密钥">
-                  <div>
-                    为保护隐私，方寸不在界面中输入或传递明文密钥。复制命令并在终端运行后，密钥会直接加密存入
-                    macOS 钥匙串。
-                  </div>
-                  <PopCode>{secretCliCommand}</PopCode>
-                </InfoPopover>
-              </span>
-
-              <div className="flex items-center gap-1.5">
-                <Button
-                  size="sm"
-                  onClick={() => void copyAndReport(secretCliCommand, "已复制录入命令")}
-                >
-                  <CopyIcon />
-                  <span>复制录入命令</span>
-                </Button>
-                <Button size="sm" variant="quiet" onClick={() => void secretsQuery.refetch()}>
-                  重新检测
-                </Button>
               </div>
+            )}
+          </QueryState>
+        ) : null}
+
+        {tab === "market" ? (
+          <CardBox>
+            <div className="flex items-center gap-2">
+              <SearchInput
+                value={input}
+                onChange={changeInput}
+                onEnter={() => {
+                  if (source.type === "ref") submit();
+                  else search();
+                }}
+                placeholder="搜索 skills.sh，或输入 owner/repo@名称"
+                className="flex-1"
+              />
+              <Button
+                size="sm"
+                busy={searchQuery.isFetching}
+                busyLabel="搜索中…"
+                disabled={source.type !== "keyword" || !canWrite}
+                onClick={search}
+              >
+                搜索
+              </Button>
             </div>
-          ) : null}
-        </CardBox>
-      ) : null}
+
+            {readOnly ? (
+              <div className="text-[12px] text-tx-2">只读模式下不联网搜索。</div>
+            ) : source.type === "path" ? (
+              <div className="text-[12px] text-tx-2">
+                本机路径不会发给 skills.sh。本机目录要先添加为本地来源。
+              </div>
+            ) : source.type === "secret" ? (
+              <div role="alert" className="text-[12px] font-medium text-danger">
+                这串字像密钥，不会发出去。
+              </div>
+            ) : source.type === "incomplete" ? (
+              <div className="text-[12px] text-tx-2">
+                来源写法要带名称：owner/repo@名称，或 local:来源名@名称。
+              </div>
+            ) : source.type === "ref" ? (
+              <div className="text-[12px] text-tx-2">这是来源写法，按预览会从这个来源读取。</div>
+            ) : (
+              <div className="text-[12px] text-tx-3">
+                只发送搜索关键词，不上传任何本机项目或配置信息。
+              </div>
+            )}
+
+            {submitted !== null && canWrite ? (
+              <QueryState
+                query={searchQuery}
+                loadingText="正在搜索 skills.sh…"
+                errorTitle="搜索失败"
+                isEmpty={(data) => data.length === 0}
+                empty={<EmptyState title={`没有找到「${submitted}」`} />}
+                className="py-4"
+              >
+                {(data) => (
+                  <div className="flex flex-col gap-[7px]">
+                    <div className="text-[12px] text-tx-3">
+                      「{submitted}」的结果 · {data.length} 条
+                    </div>
+                    <div className={CHOICE_LIST_CLASS}>
+                      {data.map((h) => {
+                        const reason = hitBlockReason(h);
+                        return (
+                          <ChoiceCard
+                            key={hitKey(h)}
+                            radioName="market-hit-pick"
+                            disabled={reason !== null || flow.submitting}
+                            selected={hit !== undefined && hitKey(h) === pickedHit}
+                            onClick={() => setPickedHit(hitKey(h))}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-tx-1">
+                                <span>{h.name}</span>
+                                <Pill>{KIND_LABEL[h.kind]}</Pill>
+                                {h.origin === "library" ? <Pill>资产库</Pill> : null}
+                                {h.installs ? (
+                                  <Pill variant="ok">{(h.installs / 1000).toFixed(1)}k 次安装</Pill>
+                                ) : null}
+                              </div>
+                              <div className="mt-0.5 font-mono text-[12px] break-all text-tx-2">
+                                {reason ?? h.source ?? h.add}
+                              </div>
+                            </div>
+                          </ChoiceCard>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </QueryState>
+            ) : null}
+          </CardBox>
+        ) : null}
+
+        {tab === "custom-mcp" ? (
+          <CardBox>
+            <div className="grid grid-cols-[96px_1fr] items-center gap-x-3 gap-y-2 text-[12.5px]">
+              <label htmlFor="mcp-name-in" className="text-tx-3">
+                服务名称
+              </label>
+              <input
+                id="mcp-name-in"
+                type="text"
+                value={mcpName}
+                placeholder="例如 linear"
+                onChange={(e) => setMcpName(e.target.value)}
+                className={INPUT_CLASS}
+              />
+
+              <label htmlFor="mcp-cmd-in" className="text-tx-3">
+                启动命令
+              </label>
+              <input
+                id="mcp-cmd-in"
+                type="text"
+                value={mcpCmd}
+                placeholder="例如 npx -y @linear/mcp-server"
+                onChange={(e) => setMcpCmd(e.target.value)}
+                className={`${INPUT_CLASS} font-mono`}
+              />
+
+              <label htmlFor="mcp-env-in" className="text-tx-3">
+                环境变量名
+              </label>
+              <input
+                id="mcp-env-in"
+                type="text"
+                value={mcpEnvKey}
+                placeholder="例如 LINEAR_API_KEY（可不填）"
+                onChange={(e) => setMcpEnvKey(e.target.value)}
+                className={`${INPUT_CLASS} font-mono`}
+              />
+
+              <label htmlFor="mcp-sec-in" className="text-tx-3">
+                密钥引用名
+              </label>
+              <input
+                id="mcp-sec-in"
+                type="text"
+                value={mcpSecretRef}
+                placeholder="例如 secret:linear-api-key（可不填）"
+                onChange={(e) => setMcpSecretRef(e.target.value)}
+                className={`${INPUT_CLASS} font-mono`}
+              />
+            </div>
+
+            {hasPlaintextDanger ? (
+              <div
+                role="alert"
+                data-testid="mcp-plaintext-error"
+                className="text-[12px] font-medium text-danger"
+              >
+                检测到疑似明文密钥或内嵌凭据参数，请填写可读引用名称，再通过本机终端存入钥匙串。
+              </div>
+            ) : mcpNameInvalid ? (
+              <div role="alert" className="text-[12px] font-medium text-danger">
+                服务名称仅允许字母、数字、下划线、点或横线，且不能以点或横线开头。
+              </div>
+            ) : envRefInvalid ? (
+              <div role="alert" className="text-[12px] font-medium text-danger">
+                敏感环境变量必须填写合法的钥匙串引用名（例如 <code>secret:linear-api-key</code>
+                ，仅含字母、数字、点、横线或下划线）。
+              </div>
+            ) : null}
+
+            {usesSecret ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2">
+                <span className="inline-flex items-center gap-1.5 text-[12px]">
+                  {secretsQuery.data ? (
+                    <>
+                      <StatusDot tone={secretStored ? "ok" : "warn"} />
+                      <span
+                        className={secretStored ? "font-medium text-ok" : "font-medium text-warn"}
+                      >
+                        {secretStored
+                          ? `钥匙串里有 ${secretRefClean}`
+                          : `钥匙串里没有 ${secretRefClean}`}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-tx-2">
+                      {secretsQuery.isError
+                        ? `读取钥匙串条目失败：${errorText(secretsQuery.error)}`
+                        : "正在查钥匙串条目"}
+                    </span>
+                  )}
+                  <InfoPopover label="为什么要在终端录入密钥">
+                    <div>
+                      为保护隐私，方寸不在界面中输入或传递明文密钥。复制命令并在终端运行后，密钥会直接加密存入
+                      macOS 钥匙串。
+                    </div>
+                    <PopCode>{secretCliCommand}</PopCode>
+                  </InfoPopover>
+                </span>
+
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    onClick={() => void copyAndReport(secretCliCommand, "已复制录入命令")}
+                  >
+                    <CopyIcon />
+                    <span>复制录入命令</span>
+                  </Button>
+                  <Button size="sm" variant="quiet" onClick={() => void secretsQuery.refetch()}>
+                    重新检测
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </CardBox>
+        ) : null}
+      </fieldset>
 
       <PlanSection flow={flow} emptyText={flow.plan?.title} />
     </ModalDialog>

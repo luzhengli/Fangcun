@@ -1,9 +1,9 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { type ReactNode, useEffect, useRef } from "react";
+import type { ReactNode } from "react";
 import { CloseIcon } from "../Icons";
 import { Button } from "./Button";
 import { cn } from "./cn";
-import { keepOpenForToast } from "./Dialog";
+import { keepOpenForToast, useReturnFocus } from "./Dialog";
 
 export interface SheetProps {
   open: boolean;
@@ -16,16 +16,7 @@ export interface SheetProps {
 
 /** 440px 按需右侧滑出详情抽屉（窄屏下自动覆盖主区，关闭后归还焦点）。 */
 export function Sheet({ open, onOpenChange, eyebrow, title, children, className }: SheetProps) {
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (open) {
-      const active = document.activeElement;
-      if (active instanceof HTMLElement) {
-        previousFocusRef.current = active;
-      }
-    }
-  }, [open]);
+  const returnFocus = useReturnFocus(open);
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -33,13 +24,7 @@ export function Sheet({ open, onOpenChange, eyebrow, title, children, className 
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-veil-soft backdrop-blur-[4px]" />
         <DialogPrimitive.Content
           onInteractOutside={keepOpenForToast}
-          onCloseAutoFocus={(event) => {
-            const target = previousFocusRef.current;
-            if (target?.isConnected) {
-              event.preventDefault();
-              target.focus();
-            }
-          }}
+          onCloseAutoFocus={returnFocus}
           className={cn(
             "fc-glass-modal fixed top-0 right-0 bottom-0 z-40 flex w-[440px] max-w-[100vw] flex-col border-l border-line-2 bg-glass-panel shadow-pop outline-none",
             className,

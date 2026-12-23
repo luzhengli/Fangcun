@@ -68,13 +68,16 @@ export function usePlanWrite({
   const writeBlock = useWriteBlock();
   const [instance] = useState(() => nextInstance++);
   const [round, setRound] = useState(0);
-  const signature = writeBlock === null && inputs !== null ? JSON.stringify(inputs) : null;
+  const [submitting, setSubmitting] = useState(false);
+  const live = writeBlock === null && inputs !== null ? JSON.stringify(inputs) : null;
 
   // 输入每变一次换一个代号：A → B → A 也重新出计划，不拿缓存里的旧计划。
-  const generation = useRef({ signature, value: 0 });
-  if (generation.current.signature !== signature) {
-    generation.current = { signature, value: generation.current.value + 1 };
+  // 写的过程中停在正在写的那一份上，不重新出计划。
+  const generation = useRef({ signature: live, value: 0 });
+  if (!submitting && generation.current.signature !== live) {
+    generation.current = { signature: live, value: generation.current.value + 1 };
   }
+  const { signature } = generation.current;
 
   // `initialPlan` 只顶替第一次出计划，之后的每一次都重新问内核。
   const first = useRef<number | null>(null);
@@ -84,7 +87,7 @@ export function usePlanWrite({
   const query = useQuery({
     queryKey: ["workflow-plan", instance, generation.current.value, round],
     queryFn: load,
-    enabled: signature !== null,
+    enabled: signature !== null && !submitting,
     initialData: initial ? initialPlan : undefined,
     retry: false,
     staleTime: Number.POSITIVE_INFINITY,
@@ -97,8 +100,10 @@ export function usePlanWrite({
   const plan = signature !== null && !computing && !query.isError ? query.data : undefined;
   const empty = plan !== undefined && plan.changes.length === 0 && !plan.writesKeychain;
 
-  const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<{ choiceKey: string; message: ReactNode } | null>(null);
+  // 失败记在出错那一刻的选项上：写的过程中选项变了也照样显示。
+  const latestChoice = useRef(choiceKey);
+  latestChoice.current = choiceKey;
   const running = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -138,7 +143,7 @@ export function usePlanWrite({
         : `${describeWriteFailure(subject, error)}。`;
       if (mounted.current) {
         setFailure({
-          choiceKey,
+          choiceKey: latestChoice.current,
           message: (
             <>
               {message}正在按现在的文件重新生成变更清单，核对后再确认。

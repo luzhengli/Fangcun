@@ -87,7 +87,10 @@ describe("下沉到在用项目（D-43、J-03）", () => {
     kind: "demote" as const,
     assets: ["tdd"],
     title: "tdd",
-    usedByProjects: ["alpha", "beta"],
+    usedByProjects: [
+      { name: "alpha", path: "~/w/alpha" },
+      { name: "beta", path: "~/w/beta" },
+    ],
   };
 
   function three() {

@@ -46,6 +46,34 @@ export interface ModalDialogProps {
 /** 打开着的弹窗，后开的在后。只有最后一个响应 `⌘↩`。 */
 const openDialogs: symbol[] = [];
 
+/** 刚关掉的弹窗的触发元素。同一帧里接着打开的弹窗接过去。 */
+let handedOver: HTMLElement | null = null;
+
+/**
+ * 记住打开弹窗的元素，关闭后把焦点还给它（7.9）。返回值接 `onCloseAutoFocus`。
+ * 从一个弹窗换到另一个时，当时的焦点跟着前一个弹窗一起消失，所以沿用它的触发元素。
+ */
+export function useReturnFocus(open: boolean) {
+  const opener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const active = document.activeElement;
+    opener.current = handedOver ?? (active instanceof HTMLElement ? active : null);
+    return () => {
+      handedOver = opener.current;
+      setTimeout(() => {
+        handedOver = null;
+      });
+    };
+  }, [open]);
+  return (event: Event) => {
+    if (opener.current?.isConnected) {
+      event.preventDefault();
+      opener.current.focus();
+    }
+  };
+}
+
 /** 点提示条（在弹窗之外）不算点到外面，弹窗不关。 */
 export function keepOpenForToast(event: {
   target: EventTarget | null;
@@ -88,20 +116,11 @@ export function ModalDialog({
   compact = false,
   className,
 }: ModalDialogProps) {
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const returnFocus = useReturnFocus(open);
   const contentRef = useRef<HTMLDivElement>(null);
   const actionRef = useRef(primaryAction);
   actionRef.current = primaryAction;
   const reasonId = useId();
-
-  useEffect(() => {
-    if (open) {
-      const active = document.activeElement;
-      if (active instanceof HTMLElement) {
-        previousFocusRef.current = active;
-      }
-    }
-  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -138,13 +157,7 @@ export function ModalDialog({
             contentRef.current?.focus();
           }}
           onInteractOutside={keepOpenForToast}
-          onCloseAutoFocus={(event) => {
-            const target = previousFocusRef.current;
-            if (target?.isConnected) {
-              event.preventDefault();
-              target.focus();
-            }
-          }}
+          onCloseAutoFocus={returnFocus}
           className={cn(
             "fc-glass-modal fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-48px)] max-w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-line-2 bg-glass-panel shadow-pop outline-none",
             compact ? "w-[460px]" : "w-[720px]",

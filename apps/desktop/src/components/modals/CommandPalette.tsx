@@ -186,6 +186,7 @@ function PaletteBody() {
             defaultProjectRoot: target.id,
             defaultTab: "local",
             asset: add,
+            assetKind: asset.kind,
           });
         } else {
           setSharedTab("library");
