@@ -100,7 +100,7 @@ describe("待写入条（7.6、7.8）", () => {
     await waitFor(() => expect(within(dock).getAllByRole("listitem").length).toBeGreaterThan(0));
   });
 
-  it("提交中写「写入中…」；失败用 showError 写磁盘现状，重试走新出的计划", async () => {
+  const failOnce = () => {
     let fail: () => void = () => {};
     const apply = vi.spyOn(kernel, "applyPlan").mockImplementationOnce(
       () =>
@@ -108,21 +108,60 @@ describe("待写入条（7.6、7.8）", () => {
           fail = () => reject(new IpcError({ code: "io", message: "写入 a 失败。磁盘没有变化" }));
         }),
     );
+    return { apply, fail: () => act(async () => fail()) };
+  };
+
+  it("提交中写「写入中…」；失败后展开清单让人核对新计划，再由人点「写入」", async () => {
+    const { apply, fail } = failOnce();
     const dock = await openDock();
     await waitFor(() => expect(applyBtn(dock)).toBeEnabled());
+    fireEvent.click(within(dock).getByRole("button", { name: "收起明细" }));
     const plans = vi.mocked(kernel.planSync).mock.calls.length;
     fireEvent.click(applyBtn(dock));
     expect(applyBtn(dock)).toHaveTextContent("写入中…");
     expect(applyBtn(dock)).toHaveAttribute("aria-busy", "true");
-    await act(async () => fail());
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("的改动失败：写入 a 失败。磁盘没有变化");
+    await fail();
+    const notice = await within(dock).findByTestId("dock-failure");
+    expect(notice).toHaveTextContent("的改动失败：写入 a 失败。磁盘没有变化");
+    expect(notice).toHaveTextContent("核对后点「写入」");
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     expect(vi.mocked(kernel.planSync).mock.calls.length).toBeGreaterThan(plans);
     await waitFor(() => expect(applyBtn(dock)).toBeEnabled());
-    fireEvent.click(within(alert).getByRole("button", { name: "重试" }));
+    expect(within(dock).getAllByRole("listitem").length).toBeGreaterThan(0);
+    expect(apply).toHaveBeenCalledTimes(1);
+    fireEvent.click(applyBtn(dock));
     await waitFor(() => expect(screen.queryByTestId("apply-dock")).not.toBeInTheDocument());
     expect(apply).toHaveBeenCalledTimes(2);
     expect(apply.mock.calls[1]?.[0]).not.toBe(apply.mock.calls[0]?.[0]);
+  });
+
+  it("换计划失败时给「重新计算」，只重算不写入", async () => {
+    const { apply, fail } = failOnce();
+    const dock = await openDock();
+    await waitFor(() => expect(applyBtn(dock)).toBeEnabled());
+    fireEvent.click(applyBtn(dock));
+    vi.mocked(kernel.planSync).mockRejectedValueOnce(new Error("读不了清单"));
+    await fail();
+    const recompute = await within(dock).findByRole("button", { name: "重新计算" });
+    expect(dock).toHaveTextContent("写入 a 失败");
+    expect(dock).toHaveTextContent("读不了清单");
+    expect(applyBtn(dock)).toBeDisabled();
+    expect(within(dock).queryByRole("button", { name: "重试" })).toBeNull();
+    fireEvent.click(recompute);
+    await waitFor(() => expect(applyBtn(dock)).toBeEnabled());
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("写入途中切走了清单页：失败另出常驻提示，回来还看得到", async () => {
+    const { fail } = failOnce();
+    const dock = await openDock();
+    await waitFor(() => expect(applyBtn(dock)).toBeEnabled());
+    fireEvent.click(applyBtn(dock));
+    fireEvent.click(screen.getByRole("button", { name: "清单文件" }));
+    await fail();
+    expect(useToast.getState().errors[0]?.message).toContain("写入 a 失败");
+    fireEvent.click(screen.getByRole("button", { name: "清单文件" }));
+    expect(await screen.findByTestId("dock-failure")).toHaveTextContent("写入 a 失败");
   });
 
   it("写入后的撤销先开回滚预览，不直接写盘", async () => {

@@ -467,7 +467,6 @@ describe("项目上下文工作台（方案 B Round 2 + Antigravity 原生支持
 
     // 2) B19 clearAppliedEdits 只清除已应用的编辑项，保留期间新增的草稿
     useDrafts.getState().toggleDisable("/p1", {
-      itemId: "a",
       itemName: "a",
       kind: "skill",
       names: ["a"],
@@ -476,7 +475,6 @@ describe("项目上下文工作台（方案 B Round 2 + Antigravity 原生支持
       residentTokens: 500,
     });
     useDrafts.getState().toggleDisable("/p1", {
-      itemId: "b",
       itemName: "b",
       kind: "skill",
       names: ["b"],
@@ -484,9 +482,9 @@ describe("项目上下文工作台（方案 B Round 2 + Antigravity 原生支持
       originalEnabled: true,
       residentTokens: 500,
     });
-    useDrafts.getState().clearAppliedEdits("/p1", { disables: { a: false } });
-    expect(useDrafts.getState().byProject["/p1"]?.disables.a).toBeUndefined();
-    expect(useDrafts.getState().byProject["/p1"]?.disables.b?.nextEnabled).toBe(false);
+    useDrafts.getState().clearAppliedEdits("/p1", { disables: { "skill:a": false } });
+    expect(useDrafts.getState().byProject["/p1"]?.disables["skill:a"]).toBeUndefined();
+    expect(useDrafts.getState().byProject["/p1"]?.disables["skill:b"]?.nextEnabled).toBe(false);
     useDrafts.getState().clearProject("/p1");
 
     // 3) B20 升级弹层：基准项目勾选锁定不可取消

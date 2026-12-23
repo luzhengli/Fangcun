@@ -121,4 +121,15 @@ describe("项目页：读取中、失败、空", () => {
     });
     expect(read).not.toHaveBeenCalled();
   });
+
+  it("设置文件启动时没读出来、改好还没重启：按钮仍锁着，写明怎么放开", async () => {
+    mockKernel({});
+    vi.spyOn(kernel, "settingsIssue").mockResolvedValue("解析 ~/.fangcun/settings.toml 失败");
+    renderProject();
+    await screen.findByTestId("budget-strip");
+    const add = screen.getByRole("button", { name: "添加" });
+    await waitFor(() => expect(add.getAttribute("title")).toMatch(/⌘Q 退出再打开.*在设置里/));
+    expect(add).toBeDisabled();
+    expect(screen.getByRole("button", { name: "调整项目预算" })).toBeDisabled();
+  });
 });

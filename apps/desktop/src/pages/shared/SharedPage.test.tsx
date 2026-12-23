@@ -41,6 +41,7 @@ function open(tab: "global" | "library" = "global") {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return client;
 }
 
 const globalItem = async (name: string) => {
@@ -416,5 +417,51 @@ describe("技能库：动作", () => {
     fireEvent.click(add);
     expect(modal()).toMatchObject({ kind: "add-asset", asset: "dup", assetKind: "mcp" });
     expect(screen.queryByRole("button", { name: /纳入管理/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("只读与读取失败", () => {
+  it("设置文件启动时没读出来、改好还没重启：写入按钮锁着并写原因", async () => {
+    setup([globalRow("pdf")]);
+    vi.spyOn(kernel, "settingsIssue").mockResolvedValue("解析 settings.toml 失败");
+    open();
+    await globalItem("pdf");
+    const add = screen.getByRole("button", { name: "添加" });
+    await waitFor(() => expect(add.getAttribute("title")).toMatch(/⌘Q 退出再打开.*在设置里/));
+    expect(add).toBeDisabled();
+  });
+
+  const tab = (name: RegExp) => screen.getByRole("tab", { name });
+
+  it("读过是空的、刷新失败：页签写「—」，不写 0", async () => {
+    const spies = setup();
+    const client = open();
+    await waitFor(() => expect(tab(/技能库/)).toHaveTextContent("0"));
+    spies.library.mockRejectedValue(new Error("index.sqlite 打不开"));
+    await act(() => client.refetchQueries({ queryKey: ["library-overview"] }));
+    await waitFor(() => expect(tab(/技能库/)).toHaveTextContent("—"));
+    expect(tab(/技能库/)).not.toHaveTextContent("0");
+  });
+
+  it("有旧数据时刷新失败：留着数字并标出这次没读到", async () => {
+    const spies = setup([], [libraryRow("pdf")]);
+    const client = open();
+    await waitFor(() => expect(tab(/技能库/)).toHaveTextContent("1"));
+    spies.library.mockRejectedValue(new Error("index.sqlite 打不开"));
+    await act(() => client.refetchQueries({ queryKey: ["library-overview"] }));
+    expect(
+      await within(tab(/技能库/)).findByRole("img", { name: "这次没读到" }),
+    ).toBeInTheDocument();
+    expect(tab(/技能库/)).toHaveTextContent("1");
+  });
+});
+
+describe("技能库：种类", () => {
+  it("指令文件标「指令」，不标成 Skill", async () => {
+    setup([], [libraryRow("AGENTS.md", { kind: "instruction" })]);
+    open("library");
+    const item = await libraryItem("AGENTS.md");
+    expect(within(item).getByText("指令")).toBeInTheDocument();
+    expect(within(item).queryByText("Skill")).toBeNull();
   });
 });

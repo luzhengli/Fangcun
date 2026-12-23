@@ -83,6 +83,9 @@ interface UiState {
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
   toggleSettings: () => void;
+  /** 本次运行里主动「重新体检」成功的次数。收件箱据此清掉处理过的行。 */
+  rescanCount: number;
+  noteRescan: () => void;
   /** ⌘K 快捷命令面板。 */
   paletteOpen: boolean;
   setPaletteOpen: (open: boolean) => void;
@@ -125,6 +128,8 @@ export const useUi = create<UiState>((set) => ({
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   toggleSettings: () => set((s) => ({ settingsOpen: !s.settingsOpen })),
   paletteOpen: false,
+  rescanCount: 0,
+  noteRescan: () => set((s) => ({ rescanCount: s.rescanCount + 1 })),
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
   togglePalette: () => set((s) => ({ paletteOpen: !s.paletteOpen })),
 }));

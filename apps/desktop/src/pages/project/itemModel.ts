@@ -138,7 +138,22 @@ function concerns(f: Finding, item: ProjectItem): boolean {
   if (f.category === "invalid-rule") {
     return item.ruleTrigger === "invalid" && item.scope === "project";
   }
-  return f.asset === item.name && (!f.kind || f.kind === item.kind);
+  if (f.asset !== item.name || (f.kind && f.kind !== item.kind)) return false;
+  switch (f.category) {
+    case "conflict":
+      // 项目层那一份没盖过全局、或两份都加载才算。项目优先的工具（Antigravity）下不是冲突。
+      if (item.scope === "global") return false;
+      return item.peerId ? !item.peerOverridden : item.state === "overridden";
+    case "truncated":
+      // 带项目的发现说的是项目里那一份，同名没截断的和全局的不算。
+      return item.truncated && item.scope !== "global";
+    case "drift":
+      return Boolean(item.drift);
+    case "update":
+      return Boolean(item.update);
+    default:
+      return true;
+  }
 }
 
 /** 「待处理」的口径和收件箱、侧栏角标一致：内核没列出来的不算。 */
@@ -345,11 +360,13 @@ export function itemActions(item: ProjectItem, ctx: ActionContext): ItemAction[]
   } else if (item.state === "overridden" && tool !== "antigravity" && item.overriddenBy) {
     out.push({ key: "peer", label: "查看覆盖项", openItemId: item.overriddenBy });
   }
-  if (out.length > 0) return out;
+  // 只是查看另一份的话，这一项自己的收录、移除还要给。
+  if (out.some((a) => a.key !== "peer")) return out;
 
   const managedKind = item.kind === "skill" || item.kind === "mcp";
   if (item.state === "unknown-source" && managedKind && !isAdopted(item) && !item.aboveRoot) {
     return [
+      ...out,
       {
         key: "adopt",
         label: "收录",
@@ -366,6 +383,7 @@ export function itemActions(item: ProjectItem, ctx: ActionContext): ItemAction[]
   }
   if (item.scope === "project" && managedKind) {
     return [
+      ...out,
       {
         key: "remove",
         label: "移除",
@@ -381,7 +399,7 @@ export function itemActions(item: ProjectItem, ctx: ActionContext): ItemAction[]
       },
     ];
   }
-  return [];
+  return out;
 }
 
 /** 要处理的问题（不含收录、移除这类日常动作）。 */

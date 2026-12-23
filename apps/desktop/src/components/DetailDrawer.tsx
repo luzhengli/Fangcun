@@ -6,7 +6,12 @@ import { CardBox } from "@/components/ui/Card";
 import { cn } from "@/components/ui/cn";
 import { QueryState } from "@/components/ui/QueryState";
 import { Sheet } from "@/components/ui/Sheet";
-import { useEffectiveContext, useObservedInspection, useReadOnly } from "@/ipc/queries";
+import {
+  useEffectiveContext,
+  useObservedInspection,
+  useReadOnly,
+  useReadOnlyReason,
+} from "@/ipc/queries";
 import { copyAndReport } from "@/lib/copy";
 import { errorText, fmtK } from "@/lib/format";
 import { ItemActionButtons } from "@/pages/project/ItemActions";
@@ -20,7 +25,7 @@ import {
   statusToneTextClass,
 } from "@/pages/project/itemModel";
 import { VersionPolicyDialog } from "@/pages/project/VersionPolicyDialog";
-import { useProjectDraft } from "@/state/drafts";
+import { draftToggleFor, useProjectDraft } from "@/state/drafts";
 import { useModals } from "@/state/modals";
 
 function kindLabel(kind: string): string {
@@ -35,6 +40,7 @@ export function DetailDrawer() {
   const closeDrawer = useModals((s) => s.closeDrawer);
   const openDrawer = useModals((s) => s.openDrawer);
   const readOnly = useReadOnly();
+  const readOnlyReason = useReadOnlyReason(READ_ONLY_REASON);
   const draft = useProjectDraft(drawer?.projectRoot);
 
   /** 正在改哪一项的版本策略；换一项看时弹窗跟着关。 */
@@ -133,7 +139,7 @@ export function DetailDrawer() {
       (a) => a.key === "conflict",
     ),
   ];
-  const state = describeItemState(subject, tool, draft?.disables[subject.id]);
+  const state = describeItemState(subject, tool, draftToggleFor(draft, subject));
   // 迁不了的明文：自己这一层按内核给的原因，合进来的全局那一份看它自己的。
   const peer = card?.peerId ? context.items.find((i) => i.id === card.peerId) : undefined;
   const unmigratable = [item, ...(peer ? [peer] : [])].flatMap((i) =>
@@ -296,7 +302,7 @@ export function DetailDrawer() {
               <Button
                 size="sm"
                 disabled={readOnly}
-                title={readOnly ? READ_ONLY_REASON : undefined}
+                title={readOnly ? readOnlyReason : undefined}
                 onClick={() => setPolicyItemId(item.id)}
               >
                 切换固定 / 跟随策略

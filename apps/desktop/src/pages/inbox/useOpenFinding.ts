@@ -103,11 +103,16 @@ export function useOpenFinding() {
       if (modal === "conflict") {
         if (f.tool) useUi.getState().setTool(f.tool);
         else {
-          await switchTool(async (tool) =>
-            (await readGlobal(tool)).rows.some(
-              (r) => r.kind === "skill" && (r.name === asset || r.members.includes(asset)),
-            ),
-          );
+          // 要停在真的冲突的工具上：全局那一份没被项目层盖过（生效或两份都加载）。
+          await switchTool(async (tool) => {
+            const copies = (await readContext(project, tool)).items.filter(
+              (i) => i.kind === "skill" && i.name === asset,
+            );
+            return (
+              copies.some((i) => i.scope === "global" && i.state !== "overridden") &&
+              copies.some((i) => i.scope !== "global")
+            );
+          });
         }
       } else {
         await switchTool(async (tool) =>

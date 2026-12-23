@@ -87,7 +87,10 @@ describe("时光机（V1-34）", () => {
     page();
     await screen.findByText("记录 a");
     expect(screen.queryByRole("button", { name: "一键回滚" })).not.toBeInTheDocument();
-    fireEvent.click(within(card("a")).getByRole("button", { name: "预览回滚" }));
+    const preview = within(card("a")).getByRole("button", { name: "预览回滚" });
+    // 能不能写要等设置和启动时的设置状态都读到。
+    await waitFor(() => expect(preview).toBeEnabled());
+    fireEvent.click(preview);
     expect(useModals.getState().modal).toMatchObject({ kind: "rollback-preview", recordId: "a" });
     expect(planRollback).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
