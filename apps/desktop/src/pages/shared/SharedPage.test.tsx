@@ -1,0 +1,260 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IpcError } from "@/ipc/client";
+import { kernel } from "@/ipc/commands";
+import type { GlobalRow, LibraryRow } from "@/ipc/types";
+import { useModals } from "@/state/modals";
+import { useUi } from "@/state/ui";
+import { SharedPage } from "./SharedPage";
+import {
+  DEMO,
+  globalOverview,
+  globalRow,
+  libraryOverview,
+  libraryRow,
+  project,
+  SETTINGS,
+} from "./testData";
+
+function setup(global: GlobalRow[] = [], library: LibraryRow[] = []) {
+  vi.spyOn(kernel, "tools").mockResolvedValue([]);
+  vi.spyOn(kernel, "settings").mockResolvedValue(SETTINGS);
+  vi.spyOn(kernel, "projects").mockResolvedValue([project(DEMO, "demo")]);
+  return {
+    global: vi
+      .spyOn(kernel, "globalOverview")
+      .mockImplementation(async (tool) => globalOverview(tool, global)),
+    library: vi.spyOn(kernel, "libraryOverview").mockResolvedValue(libraryOverview(library)),
+  };
+}
+
+function open(tab: "global" | "library" = "global") {
+  useUi.setState({ sharedTab: tab, globalTool: "claude-code" });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/shared"]}>
+        <SharedPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+const globalItem = async (name: string) => {
+  await screen.findAllByText(name);
+  return document.querySelector(`[data-global-row="${name}"]`) as HTMLElement;
+};
+const libraryItem = async (name: string, index = 0) => {
+  await screen.findAllByText(name);
+  return document.querySelectorAll(`[data-library-asset="${name}"]`)[index] as HTMLElement;
+};
+const modal = () => useModals.getState().modal;
+
+beforeEach(() => {
+  useModals.setState({ drawer: null, modal: null });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("全局与技能库：四种状态（J-05）", () => {
+  it("读取中不下结论，不写 0", async () => {
+    setup();
+    vi.spyOn(kernel, "globalOverview").mockReturnValue(new Promise(() => {}));
+    vi.spyOn(kernel, "libraryOverview").mockReturnValue(new Promise(() => {}));
+    open();
+    await act(async () => {});
+    const panel = screen.getByRole("tabpanel");
+    expect(panel).not.toHaveTextContent(/很干净|没有|还是空的/);
+    for (const tab of screen.getAllByRole("tab")) expect(tab.textContent).not.toMatch(/\d/);
+  });
+
+  it("全局层读取失败写原因、带重试，页签计数写「—」", async () => {
+    setup();
+    const spy = vi
+      .spyOn(kernel, "globalOverview")
+      .mockRejectedValue(new IpcError({ code: "internal", message: "~/.claude.json 解析失败" }));
+    open();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("读取全局层失败：~/.claude.json 解析失败");
+    expect(screen.getByRole("tabpanel")).not.toHaveTextContent(/很干净|没有资产/);
+    expect(screen.getByRole("tab", { name: /全局默认/ })).toHaveTextContent("—");
+    spy.mockResolvedValue(globalOverview("claude-code", [globalRow("pdf")]));
+    fireEvent.click(within(alert).getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("pdf")).toBeInTheDocument();
+  });
+
+  it("技能库读取失败写原因、带重试", async () => {
+    setup();
+    vi.spyOn(kernel, "libraryOverview").mockRejectedValue(
+      new IpcError({ code: "internal", message: "index.sqlite 打不开" }),
+    );
+    open("library");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("读取技能库失败：index.sqlite 打不开");
+    expect(screen.getByRole("tabpanel")).not.toHaveTextContent(/还是空的|没有资产/);
+    expect(within(alert).getByRole("button", { name: "重试" })).toBeInTheDocument();
+  });
+
+  it("读到了、确实为空，才写没有", async () => {
+    setup();
+    open();
+    expect(await screen.findByText("Claude Code 的全局层没有资产")).toBeInTheDocument();
+  });
+
+  it("筛选后为空给「清除筛选」", async () => {
+    setup([globalRow("pdf")], [libraryRow("tdd")]);
+    open();
+    await globalItem("pdf");
+    fireEvent.change(screen.getByLabelText("搜索全局技能与 MCP…"), { target: { value: "zzz" } });
+    expect(screen.getByText("没有匹配「zzz」的全局项")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(screen.getByText("pdf")).toBeInTheDocument();
+  });
+
+  it("切换工具时不拿上一个工具的结果当这一个的", async () => {
+    const spies = setup([globalRow("pdf")]);
+    spies.global.mockImplementation((tool) =>
+      tool === "claude-code"
+        ? Promise.resolve(globalOverview(tool, [globalRow("pdf")]))
+        : new Promise(() => {}),
+    );
+    open();
+    await globalItem("pdf");
+    act(() => useUi.getState().setGlobalTool("codex"));
+    expect(screen.queryByText("pdf")).not.toBeInTheDocument();
+    expect(screen.queryByText(/没有资产/)).not.toBeInTheDocument();
+  });
+});
+
+describe("全局默认：动作", () => {
+  it("MCP 的收录带 assetKind", async () => {
+    setup([
+      globalRow("github", {
+        kind: "mcp",
+        status: "most-projects",
+        usedBy: 3,
+        location: "~/.claude.json · mcpServers.github",
+        command: "npx -y github-mcp",
+        resident: null,
+      }),
+    ]);
+    open();
+    const row = await globalItem("github");
+    fireEvent.click(within(row).getByRole("button", { name: "收录" }));
+    expect(modal()).toMatchObject({ kind: "backup-keep", asset: "github", assetKind: "mcp" });
+  });
+
+  it("远程 MCP、内置、指令写原因，不能勾选", async () => {
+    setup([
+      globalRow("figma", { kind: "mcp", command: "https://mcp.figma.com/mcp", resident: null }),
+      globalRow("imagegen", { source: "builtin:codex" }),
+      globalRow("CLAUDE.md", {
+        kind: "instruction",
+        members: [],
+        status: "always-loaded",
+        usedBy: null,
+      }),
+    ]);
+    open();
+    for (const [name, reason] of [
+      ["figma", "远程服务 · 不可移出"],
+      ["imagegen", "工具内置 · 只读"],
+      ["CLAUDE.md", "全局指令 · 常驻"],
+    ] as const) {
+      const row = await globalItem(name);
+      expect(within(row).getByText(reason)).toBeInTheDocument();
+      expect(within(row).getByRole("checkbox")).toBeDisabled();
+      expect(within(row).getByRole("checkbox")).toHaveAttribute("title", reason);
+      expect(within(row).queryByRole("button", { name: /移出|收录/ })).not.toBeInTheDocument();
+    }
+    // 指令文件不统计触发次数，不写「0 个项目」
+    expect(await globalItem("CLAUDE.md")).not.toHaveTextContent("0 个项目");
+  });
+
+  it("认不得的状态只显示，不给移出，也不能勾选", async () => {
+    // 体检那一包合并后内核会多给 `no-usage-data`：没有会话记录，说不出有没有用到。
+    const status = "no-usage-data" as GlobalRow["status"];
+    setup([
+      globalRow("kept", { status, inLibrary: true, usedBy: null }),
+      globalRow("loose", { status, inLibrary: false, usedBy: null }),
+    ]);
+    open();
+    for (const name of ["kept", "loose"]) {
+      const row = await globalItem(name);
+      expect(within(row).queryByRole("button", { name: /移出/ })).not.toBeInTheDocument();
+      expect(within(row).getByRole("checkbox")).toBeDisabled();
+      expect(row).not.toHaveTextContent("0 个项目");
+    }
+    expect(screen.getByRole("button", { name: /选从未使用/ })).toBeDisabled();
+  });
+
+  it("状态变成不能移出后，之前勾的不进移出清单", async () => {
+    const spies = setup([globalRow("pdf", { inLibrary: true })]);
+    open();
+    fireEvent.click(within(await globalItem("pdf")).getByRole("checkbox"));
+    expect(screen.getByRole("button", { name: "预览并移出 (1)" })).toBeInTheDocument();
+    spies.global.mockResolvedValue(
+      globalOverview("claude-code", [
+        globalRow("pdf", { inLibrary: true, status: "every-project", usedBy: 1 }),
+      ]),
+    );
+    act(() => useUi.getState().setGlobalTool("codex"));
+    act(() => useUi.getState().setGlobalTool("claude-code"));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /预览并移出/ })).not.toBeInTheDocument(),
+    );
+  });
+});
+
+describe("技能库：动作", () => {
+  it("「添加到项目」带上这一项的名字", async () => {
+    setup([], [libraryRow("project-harness"), libraryRow("tdd")]);
+    open("library");
+    const button = within(await libraryItem("tdd")).getByRole("button", { name: "添加到项目" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(modal()).toMatchObject({ kind: "add-asset", asset: "tdd", defaultTab: "local" });
+  });
+
+  it("收录带 assetKind；不能收录、不能添加的写原因", async () => {
+    setup(
+      [],
+      [
+        libraryRow("ctx", {
+          kind: "mcp",
+          source: "npx -y ctx",
+          group: "unknown",
+          status: "unknown-source",
+          adoptable: true,
+          resident: null,
+        }),
+        libraryRow("figma", {
+          kind: "mcp",
+          source: "https://mcp.figma.com/mcp",
+          group: "unknown",
+          status: "unknown-source",
+          adoptBlocked: "远程地址型 MCP 暂不支持备份入本地技能库，请在全局默认视图直接管理",
+        }),
+        libraryRow("dup"),
+        libraryRow("dup", { kind: "mcp", source: "npx -y dup", resident: null }),
+        libraryRow("AGENTS.md", { kind: "instruction", group: "local" }),
+      ],
+    );
+    open("library");
+    fireEvent.click(within(await libraryItem("ctx")).getByRole("button", { name: "收录" }));
+    expect(modal()).toMatchObject({ kind: "backup-keep", asset: "ctx", assetKind: "mcp" });
+    expect(await libraryItem("figma")).toHaveTextContent("暂不支持备份入本地技能库");
+    for (const [name, index, reason] of [
+      ["dup", 1, /同名的 Skill/],
+      ["AGENTS.md", 0, /指令文件不能从这里加入项目/],
+    ] as const) {
+      const card = await libraryItem(name, index);
+      expect(card).toHaveTextContent(reason);
+      expect(within(card).queryByRole("button", { name: "添加到项目" })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole("button", { name: /纳入管理/ })).not.toBeInTheDocument();
+  });
+});
