@@ -9,9 +9,12 @@ cask "fangcun" do
   desc "Agent 上下文的包管理器与环境管理器"
   homepage "https://github.com/luzhengli/Fangcun"
 
-  depends_on macos: ">= :ventura"
+  depends_on macos: :ventura
 
   app "Fangcun.app"
+
+  # 关窗后应用留在菜单栏，卸载前先退出。
+  uninstall quit: "io.github.luzhengli.fangcun"
 
   # 不清 ~/.fangcun：项目里的链接指向那里的正本，删了项目会断。要彻底清掉，自己删这个目录。
   zap trash: [

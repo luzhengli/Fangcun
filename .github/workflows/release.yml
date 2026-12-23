@@ -10,6 +10,8 @@ name: 发布
 on:
   push:
     tags: ["v*"]
+  # 手动跑：和 PR 一样只构建、传附件，不建 Release。
+  workflow_dispatch:
   # 改了发布相关的文件时，PR 上完整构建一遍、产物传成附件，不建 Release，免得第一次跑就在正式发版时。
   pull_request:
     paths:
@@ -33,6 +35,17 @@ jobs:
       HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 标签在 main 上
+        if: github.ref_type == 'tag'
+        run: |
+          git fetch -q origin main
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+            echo "::error::标签 ${GITHUB_REF_NAME} 指的提交不在 main 上"
+            exit 1
+          fi
 
       - uses: pnpm/action-setup@v4
 
@@ -41,7 +54,7 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
@@ -49,17 +62,18 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # 标签、桌面应用、命令行三处的版本号要一样（R-01）。PR 上没有标签，只比后两处。
+      # 标签、桌面应用、前端包、命令行的版本号要一样（R-01）。没有标签时只比后三处。
       - name: 版本号和标签一致
         id: version
         run: |
           app=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
           cli=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          web=$(node -p "require('./apps/desktop/package.json').version")
           tag="v${app}"
           [ "${GITHUB_REF_TYPE}" = "tag" ] && tag="${GITHUB_REF_NAME}"
-          echo "标签 ${tag}，桌面应用 ${app}，命令行 ${cli}"
-          if [ "${tag}" != "v${app}" ] || [ "${app}" != "${cli}" ]; then
-            echo "::error::版本号对不上：标签 ${tag}、tauri.conf.json ${app}、Cargo.toml ${cli}"
+          echo "标签 ${tag}，桌面应用 ${app}，前端包 ${web}，命令行 ${cli}"
+          if [ "${tag}" != "v${app}" ] || [ "${app}" != "${cli}" ] || [ "${app}" != "${web}" ]; then
+            echo "::error::版本号对不上：标签 ${tag}、tauri.conf.json ${app}、package.json ${web}、Cargo.toml ${cli}"
             exit 1
           fi
           echo "version=${app}" >> "$GITHUB_OUTPUT"
@@ -96,6 +110,15 @@ jobs:
           codesign --force --sign - dist/cli/fangcun
           dist/cli/fangcun --version
 
+      # 签名坏了的包，用户看到的是「已损坏」，没有「仍要打开」可点。
+      - name: 核对签名和架构
+        run: |
+          app=target/universal-apple-darwin/release/bundle/macos/Fangcun.app
+          codesign --verify --deep --strict --verbose=2 "${app}"
+          codesign --verify --strict --verbose=2 dist/cli/fangcun
+          lipo "${app}/Contents/MacOS/"* -verify_arch arm64 x86_64
+          lipo dist/cli/fangcun -verify_arch arm64 x86_64
+
       - name: 打包与校验和
         run: |
           v="${{ steps.version.outputs.version }}"
@@ -106,8 +129,8 @@ jobs:
           tar -C dist/cli -czf "dist/out/fangcun-${v}-macos-universal.tar.gz" fangcun LICENSE-MIT LICENSE-APACHE
           (cd dist/out && shasum -a 256 *.dmg *.tar.gz > SHA256SUMS && cat SHA256SUMS)
 
-      - name: PR 上只传附件
-        if: github.event_name == 'pull_request'
+      - name: 不是标签时只传附件
+        if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v4
         with:
           name: fangcun-${{ steps.version.outputs.version }}-macos-universal

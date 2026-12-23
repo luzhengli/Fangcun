@@ -1530,12 +1530,14 @@ impl Kernel {
             many => {
                 let list: Vec<String> = many
                     .iter()
+                    .take(5)
                     .map(|h| format!("{}@{}", h.source.0.trim_start_matches("github:"), h.name))
                     .collect();
                 Err(Error::Source(format!(
-                    "skills.sh 上有 {} 个叫 {asset} 的 skill，写成 <来源>@<名字> 指定一个：{}",
+                    "skills.sh 上有 {} 个叫 {asset} 的 skill，写成 <来源>@<名称> 指定一个：{}{}",
                     many.len(),
-                    list.join("、")
+                    list.join("、"),
+                    if many.len() > list.len() { " 等" } else { "" }
                 )))
             }
         }

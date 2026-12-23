@@ -38,6 +38,30 @@ fn scrub(stderr: &[u8]) -> String {
     crate::secrets::redact_text(&out, &[]).0
 }
 
+/// 常见的两种失败先说人能做什么，git 的原文留在后面。
+fn explain(stderr: &str) -> String {
+    let has = |needles: &[&str]| needles.iter().any(|n| stderr.contains(n));
+    let hint = if has(&[
+        "could not read Username",
+        "Repository not found",
+        "Authentication failed",
+        "Permission denied (publickey",
+    ]) {
+        "找不到这个仓库，或没有权限读它。核对名称；私有仓库先在终端里用 git 登录"
+    } else if has(&[
+        "Could not resolve host",
+        "Failed to connect",
+        "Couldn't connect",
+        "Connection timed out",
+        "Operation timed out",
+    ]) {
+        "连不上网络，检查网络或代理后再试"
+    } else {
+        return stderr.to_owned();
+    };
+    format!("{hint}（git：{stderr}）")
+}
+
 /// 跑一条 git 命令，返回标准输出。失败时把 git 的报错带出来。
 pub(super) fn run(dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
     let output = command(dir)
@@ -50,7 +74,7 @@ pub(super) fn run(dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
         Err(Error::Source(format!(
             "git {} 失败：{}",
             args.first().copied().unwrap_or_default(),
-            scrub(&output.stderr)
+            explain(&scrub(&output.stderr))
         )))
     }
 }
@@ -71,7 +95,7 @@ pub(super) fn run_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result
         Err(Error::Source(format!(
             "git {} 失败：{}",
             args.first().copied().unwrap_or_default(),
-            scrub(&output.stderr)
+            explain(&scrub(&output.stderr))
         )))
     }
 }
@@ -195,7 +219,7 @@ pub(super) fn cat_batch(repo: &Path, specs: &[String]) -> Result<Vec<Option<Vec<
 
 #[cfg(test)]
 mod tests {
-    use super::scrub;
+    use super::{explain, scrub};
 
     #[test]
     fn errors_never_carry_the_credentials_in_a_url() {
@@ -203,5 +227,18 @@ mod tests {
             scrub(b"fatal: unable to access 'https://bob:s3cr3t-pw@example.com/a.git/': no\n");
         assert!(!text.contains("s3cr3t-pw") && !text.contains("bob"));
         assert!(text.contains("https://example.com/a.git/"));
+    }
+
+    #[test]
+    fn missing_repos_and_no_network_say_what_to_do() {
+        let missing = explain(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        );
+        assert!(missing.starts_with("找不到这个仓库"), "{missing}");
+        let offline = explain(
+            "fatal: unable to access 'https://github.com/a/b.git/': Could not resolve host: github.com",
+        );
+        assert!(offline.starts_with("连不上网络"), "{offline}");
+        assert_eq!(explain("fatal: bad object"), "fatal: bad object");
     }
 }
