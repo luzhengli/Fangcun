@@ -157,7 +157,8 @@ impl Kernel {
                 .links
                 .into_iter()
                 .filter(|l| l.kept)
-                .map(|l| (l.path, l.hash))
+                // 按实际位置认：同一个目录经软链读到时写法不一样。
+                .map(|l| (canonical(&l.path), l.hash))
                 .collect();
         }
         for project in crate::registry::load(&self.home).unwrap_or_default() {
@@ -183,7 +184,7 @@ impl Kernel {
         // 扫描之后目录没了的项目不再算数；只和它有关的发现整条去掉。
         report
             .findings
-            .retain_mut(crate::scanner::forget_missing_projects);
+            .retain_mut(|f| crate::scanner::forget_missing_projects(f, &self.user_home));
         for finding in &mut report.findings {
             // 一键收录不了的重复，入口是资产库。
             if finding.category == FindingCategory::Duplicate && !finding.ready {

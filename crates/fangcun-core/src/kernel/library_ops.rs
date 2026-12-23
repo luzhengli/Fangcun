@@ -226,10 +226,7 @@ impl Kernel {
                     .values()
                     .any(|c| crate::materializer::adopt::keeps_files(c).unwrap_or(false));
                 if keeps {
-                    finding.intro = finding.intro.replace(
-                        "原位置自动换为软链",
-                        "拷入仓库的项目保留实体文件，其余位置换为软链",
-                    );
+                    finding.say_files_are_kept();
                     finding.foot =
                         "拷入仓库的项目保留实体文件，其余位置换为受管软链，事前自动备份。"
                             .to_owned();
@@ -906,46 +903,50 @@ impl Kernel {
             ledgers.insert(project.path.clone(), ledger);
         }
 
-        // 按范围分组：`None` 是全局层。
-        let scope = self.write_scope()?;
-        let mut groups: BTreeMap<Option<PathBuf>, Vec<(PathBuf, PathBuf)>> = BTreeMap::new();
-        let mut skipped = Vec::new();
-        let mut seen = BTreeSet::new();
+        // 按实际位置归并：同一处可能有几种写法（经别名目录读到的），只换一次。
+        let mut places: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
         for (path, name) in candidates {
             if asset.is_some_and(|wanted| wanted != name) {
                 continue;
             }
-            let Some(object) = library_target(&path, &library_dir) else {
-                continue;
-            };
-            let Some(real) = real_location(&path) else {
-                continue;
-            };
-            if !seen.insert(real.clone()) {
+            if library_target(&path, &library_dir).is_none() {
                 continue;
             }
+            if let Some(real) = real_location(&path) {
+                places.entry(real).or_default().push(path);
+            }
+        }
+
+        // 按范围分组：`None` 是全局层。
+        let scope = self.write_scope()?;
+        let mut groups: BTreeMap<Option<PathBuf>, Vec<(PathBuf, PathBuf)>> = BTreeMap::new();
+        let mut skipped = Vec::new();
+        for (real, mut spellings) in places {
             let project = registered
                 .iter()
                 .filter(|p| real.starts_with(canonical(&p.path)))
                 .max_by_key(|p| canonical(&p.path).components().count())
                 .map(|p| p.path.clone());
-            let writable = if project.is_some() {
-                scope.check(&path).is_ok()
-            } else {
-                scope.check_global(&path).is_ok()
-            };
-            if !writable {
-                skipped.push(format!(
-                    "{}（不在写入范围里）",
-                    display_path(&path, &self.user_home)
-                ));
-            } else if !object.is_dir() {
-                skipped.push(format!(
-                    "{}（资产库里的正本不在了）",
-                    display_path(&path, &self.user_home)
-                ));
-            } else {
-                groups.entry(project).or_default().push((path, object));
+            // 有一种写法写得了就用它；全都写不了才算没换回。
+            spellings.push(real);
+            let chosen = spellings.iter().find(|path| {
+                if project.is_some() {
+                    scope.check(path).is_ok()
+                } else {
+                    scope.check_global(path).is_ok()
+                }
+            });
+            let shown = display_path(chosen.unwrap_or(&spellings[0]), &self.user_home);
+            let object = chosen.and_then(|path| library_target(path, &library_dir));
+            match (chosen, object) {
+                (Some(path), Some(object)) if object.is_dir() => {
+                    groups
+                        .entry(project)
+                        .or_default()
+                        .push((path.clone(), object));
+                }
+                (Some(_), _) => skipped.push(format!("{shown}（资产库里的正本不在了）")),
+                (None, _) => skipped.push(format!("{shown}（不在写入范围里）")),
             }
         }
         if groups.is_empty() {

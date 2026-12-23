@@ -259,6 +259,24 @@ fn version_diff(library: &Library, from: &str, to: &str) -> Vec<diff::FileDiff> 
         .unwrap_or_default()
 }
 
+/// 同一资产、同一起点和终点的几个项目合成一项。
+fn updatable(library: &Library, entries: &[&UpstreamEntry]) -> Updatable {
+    let first = entries[0];
+    let files = version_diff(library, &first.from_hash, &first.to_hash);
+    Updatable {
+        asset: first.asset.clone(),
+        source: first.source.clone(),
+        from: first.from_commit.as_deref().map(short).unwrap_or_default(),
+        to: short(&first.to_commit),
+        projects: entries
+            .iter()
+            .map(|e| crate::scanner::project_name(&e.project))
+            .collect(),
+        scripts: files.iter().any(|f| f.script),
+        files,
+    }
+}
+
 /// 这个项目的这一项升不升得了。`dev` 是开发模式的项，`drifted` 是有本地改动的项。
 fn update_block(
     project: &Project,
@@ -443,26 +461,12 @@ impl Kernel {
             let mut any_scripts = false;
             let all: Vec<&UpstreamEntry> = starts.values().flatten().copied().collect();
             for entries in starts.into_values() {
-                let first = entries[0];
-                let files = version_diff(&library, &first.from_hash, &first.to_hash);
-                let scripts = files.iter().any(|f| f.script);
-                let from = first.from_commit.as_deref().map(short).unwrap_or_default();
-                any_scripts |= scripts;
-                if !froms.contains(&from) {
-                    froms.push(from.clone());
+                let item = updatable(&library, &entries);
+                any_scripts |= item.scripts;
+                if !froms.contains(&item.from) {
+                    froms.push(item.from.clone());
                 }
-                out.push(Updatable {
-                    asset: asset.clone(),
-                    source: first.source.clone(),
-                    from,
-                    to: short(&to),
-                    projects: entries
-                        .iter()
-                        .map(|e| crate::scanner::project_name(&e.project))
-                        .collect(),
-                    scripts,
-                    files,
-                });
+                out.push(item);
             }
             let known = old
                 .entries
@@ -479,6 +483,39 @@ impl Kernel {
             items: out,
             errors: state.errors.clone(),
         })
+    }
+
+    /// 这几个项目目录里现在可更新的项，读上次上游检查的结果。来源、起始版本、目标版本都相同的
+    /// 项目合成一项；别的项目不算。项目可能重名，按目录认。只给命令行用。
+    pub fn updatable_in(&self, roots: &[PathBuf]) -> Result<Vec<Updatable>> {
+        let state = UpstreamState::load(&self.home)?;
+        let library = Library::open(&self.home)?;
+        let mut locks = LockCache::default();
+        let wanted: BTreeSet<PathBuf> = roots.iter().map(|r| locks.canonical(r)).collect();
+        let mut seen = BTreeSet::new();
+        let mut groups: BTreeMap<[&str; 6], Vec<&UpstreamEntry>> = BTreeMap::new();
+        for entry in &state.entries {
+            let root = locks.canonical(&entry.project);
+            if !wanted.contains(&root)
+                || !locks.still_behind(entry)
+                || !seen.insert((root, entry.asset.as_str()))
+            {
+                continue;
+            }
+            let key = [
+                &entry.asset,
+                &entry.to_commit,
+                &entry.source,
+                &entry.from_hash,
+                &entry.to_hash,
+                entry.from_commit.as_deref().unwrap_or_default(),
+            ];
+            groups.entry(key).or_default().push(entry);
+        }
+        Ok(groups
+            .values()
+            .map(|entries| updatable(&library, entries))
+            .collect())
     }
 
     /// 另一个项目的这一项为什么不能一起升，能升时为空。
