@@ -384,3 +384,33 @@ fn migrating_one_server_at_a_time_keeps_a_single_secret_finding() {
     assert_eq!(found[0].status, FindingStatus::Pending);
     assert_eq!(progress.handled, 0);
 }
+
+// ───────────── 7：保留的实体副本经软链读到 ─────────────
+
+#[test]
+fn a_kept_copy_read_through_a_link_still_counts_as_managed() {
+    let f = c::Fixture::new("f2-kept-alias");
+    let root = f.project("demo", CLAUDE, SyncMode::Vendor);
+    for dir in [
+        f.home.join(".claude/skills/tdd"),
+        root.join(".claude/skills/tdd"),
+    ] {
+        c::skill(&dir, "tdd", "body");
+    }
+    let k = f.kernel(&[&root]);
+    k.apply(&k.plan_adopt("tdd").unwrap()).unwrap();
+    assert!(!c::is_symlink(&root.join(".claude/skills/tdd")));
+    // `.agents/skills` 在扫描里排在前面，读到的是这条软链。
+    fs::create_dir_all(root.join(".agents/skills")).unwrap();
+    symlink("../../.claude/skills/tdd", root.join(".agents/skills/tdd")).unwrap();
+
+    let report = k.rescan().unwrap();
+    assert_eq!(report.duplicate_copies, 0);
+    let pending: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|x| x.id == "duplicate:tdd" && x.status == FindingStatus::Pending)
+        .map(|x| x.title.as_str())
+        .collect();
+    assert!(pending.is_empty(), "{pending:?}");
+}

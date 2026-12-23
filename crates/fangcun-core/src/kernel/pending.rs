@@ -157,7 +157,8 @@ impl Kernel {
                 .links
                 .into_iter()
                 .filter(|l| l.kept)
-                .map(|l| (l.path, l.hash))
+                // 按实际位置认：同一个目录经软链读到时写法不一样。
+                .map(|l| (canonical(&l.path), l.hash))
                 .collect();
         }
         for project in crate::registry::load(&self.home).unwrap_or_default() {

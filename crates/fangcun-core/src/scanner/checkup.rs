@@ -211,7 +211,7 @@ pub struct Facts {
     pub detected: BTreeSet<ToolId>,
     /// 资产库正本目录（规范路径）。链到这里的副本是受管的。
     pub objects: Option<PathBuf>,
-    /// 收录时保留实体文件的位置 → 当时的内容哈希（收录台账 `kept`）。
+    /// 收录时保留实体文件的位置（规范路径）→ 当时的内容哈希（收录台账 `kept`）。
     pub kept: BTreeMap<PathBuf, String>,
     /// 方寸在项目里写的实体 skill 目录（项目台账，规范路径）。
     pub synced: BTreeSet<PathBuf>,
@@ -587,7 +587,7 @@ fn is_managed(copy: &SkillCopy, facts: &Facts) -> bool {
         .as_ref()
         .is_some_and(|objects| copy.real_dir.starts_with(objects))
         || facts.synced.contains(&copy.real_dir)
-        || (facts.kept.get(&copy.dir) == Some(&copy.hash.0)
+        || (facts.kept.get(&copy.real_dir) == Some(&copy.hash.0)
             && crate::materializer::adopt::keeps_files(copy).unwrap_or(false))
 }
 
