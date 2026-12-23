@@ -1,16 +1,21 @@
-import { useQueries } from "@tanstack/react-query";
 import { useState } from "react";
 import { NoticeRow } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ChoiceCard } from "@/components/ui/Card";
 import { ModalDialog } from "@/components/ui/Dialog";
 import { combineQueries, QueryState } from "@/components/ui/QueryState";
-import type { ProjectUse } from "@/ipc/bindings/ProjectUse";
 import { kernel } from "@/ipc/commands";
-import { keys, useProjects, useTools } from "@/ipc/queries";
-import { agentDisplayName, errorText } from "@/lib/format";
+import { useProjects } from "@/ipc/queries";
+import type { GlobalRowExt } from "@/ipc/types";
 import type { WriteResult } from "@/state/modals";
 import { useUi } from "@/state/ui";
+import {
+  settled,
+  USAGE_UNREAD_REASON,
+  UsageUnreadNotice,
+  usageBasis,
+  useCrossToolUsage,
+} from "./crossToolUsage";
 import { PlanSection, usePlanWrite } from "./planWrite";
 import { showWritten } from "./success";
 
@@ -35,48 +40,23 @@ export function ConflictModal({
   onApplied,
 }: ConflictModalProps) {
   const tool = useUi((s) => s.tool);
-  const toolsQuery = useTools();
   const projectsQuery = useProjects();
   const [pick, setPick] = useState<"move" | "drop-project">("move");
 
-  // 移出全局影响所有工具，在用项目名单要合并每个检测到的工具的记录。第一个是当前工具。
-  const toolIds = [
-    ...new Set([tool, ...(toolsQuery.data ?? []).filter((t) => t.detected).map((t) => t.id)]),
-  ];
-  const overviews = useQueries({
-    queries: toolIds.map((id) => ({
-      queryKey: keys.globalOverview(id),
-      queryFn: () => kernel.globalOverview(id),
-    })),
-  });
-  const globalQuery = overviews[0] as (typeof overviews)[number];
+  const isNamed = (r: GlobalRowExt) => r.name === asset || r.members.includes(asset);
+  // 移出全局影响所有工具，在用项目名单要合并每个检测到的工具的记录。
+  const usage = useCrossToolUsage(tool, (r) => r.kind === "skill" && isNamed(r));
+  const globalQuery = usage.current;
 
-  const overview = globalQuery.data;
   const projects = projectsQuery.data;
-  const matching = (data: typeof overview) =>
-    data?.rows.filter((r) => r.name === asset || r.members.includes(asset)) ?? [];
-  const named = matching(overview);
+  const named = globalQuery.data?.rows.filter(isNamed) ?? [];
   const row = named.find((r) => r.kind === "skill");
   const isMcp = !row && named.some((r) => r.kind === "mcp");
-  // 读的过程中、读失败时都不出计划。
-  const settled = (q: { data: unknown; isError: boolean; isFetching: boolean }) =>
-    q.data !== undefined && !q.isError && !q.isFetching;
   const known = settled(globalQuery) && settled(projectsQuery);
-  // 名单决定移出时写进谁的清单：少读一个工具就可能让它用过的项目丢掉这个 skill。
-  const usageKnown = known && settled(toolsQuery) && overviews.every(settled);
-  const unread = toolIds.filter((_, i) => overviews[i]?.isError);
-  const unreadError = overviews.find((q) => q.isError)?.error ?? toolsQuery.error;
-  const blocked = toolsQuery.isError || unread.length > 0;
-  const noRecords = toolIds.filter((_, i) => overviews[i]?.data?.hasUsage === false);
+  const usageKnown = known && usage.complete;
 
-  // 在用全局这一份的项目（同一项目只算一次）：接入了的写进它们的清单，其余写不进去。
-  const used = new Map<string, ProjectUse>();
-  for (const q of overviews) {
-    for (const r of matching(q.data).filter((r) => r.kind === "skill")) {
-      for (const u of r.usage) if (u.mark === "used") used.set(u.path, u);
-    }
-  }
-  const others = [...used.values()]
+  // 在用全局这一份的项目：接入了的写进它们的清单，其余写不进去。
+  const others = usage.used
     .map((u) => ({ usage: u, project: projects?.find((p) => p.path === u.path) }))
     .filter((u) => u.project?.id !== projectRoot);
   const moveTo = others.flatMap((u) =>
@@ -138,8 +118,8 @@ export function ConflictModal({
         "确认解决",
         isMcp
           ? "这里不处理 MCP 服务"
-          : pick === "move" && blocked
-            ? "有工具的使用记录读不到，不能移出全局"
+          : pick === "move" && usage.blocked
+            ? USAGE_UNREAD_REASON
             : null,
       )}
       error={flow.error}
@@ -156,29 +136,7 @@ export function ConflictModal({
             </NoticeRow>
           ) : (
             <>
-              {blocked ? (
-                <NoticeRow
-                  tone="danger"
-                  role="alert"
-                  action={
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        if (toolsQuery.isError) void toolsQuery.refetch();
-                        for (const q of overviews) if (q.isError) void q.refetch();
-                      }}
-                    >
-                      重试
-                    </Button>
-                  }
-                >
-                  读不到
-                  {toolsQuery.isError
-                    ? "本机工具列表"
-                    : ` ${unread.map(agentDisplayName).join("、")} 的使用记录`}
-                  （{errorText(unreadError)}）。不知道还有哪些项目在用它，现在不能移出全局。
-                </NoticeRow>
-              ) : null}
+              <UsageUnreadNotice usage={usage} />
               <fieldset
                 disabled={flow.submitting}
                 className="m-0 flex flex-col gap-[7px] border-0 p-0"
@@ -207,14 +165,7 @@ export function ConflictModal({
                         目录已不存在，不写入：{gone.join("、")}
                       </div>
                     ) : null}
-                    <div className="mt-0.5 text-[11.5px] text-tx-3">
-                      {toolIds.length > 1
-                        ? `用到它的项目按 ${toolIds.map(agentDisplayName).join("、")} 的记录合起来判断。`
-                        : `用到它的项目按 ${agentDisplayName(tool)} 的记录判断。`}
-                      {noRecords.length > 0
-                        ? `${noRecords.map(agentDisplayName).join("、")} 没有近 30 天的使用记录，查不到哪些项目用到它。`
-                        : ""}
-                    </div>
+                    <div className="mt-0.5 text-[11.5px] text-tx-3">{usageBasis(usage)}</div>
                   </div>
                 </ChoiceCard>
                 <ChoiceCard

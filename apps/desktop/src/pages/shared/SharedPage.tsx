@@ -446,9 +446,6 @@ export function SharedPage() {
                                 kind: "demote",
                                 assets: r.members.length > 0 ? r.members : [r.name],
                                 title: r.name,
-                                usedByProjects: r.usage
-                                  .filter((u) => u.mark === "used")
-                                  .map(({ name, path }) => ({ name, path })),
                               })
                             }
                           >

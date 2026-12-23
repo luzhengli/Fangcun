@@ -57,12 +57,7 @@ export type ActiveModalState =
       usedByProjects?: string[];
     } & Reports)
   | ({ kind: "secret-migrate"; findingId: string; title: string; projectRoot?: string } & Reports)
-  | {
-      kind: "demote";
-      assets: string[];
-      title: string;
-      usedByProjects: { name: string; path: string }[];
-    }
+  | { kind: "demote"; assets: string[]; title: string }
   | { kind: "global-remove"; tool: ToolId; items: GlobalRemoveSelection[] }
   | ({
       kind: "backup-keep";
