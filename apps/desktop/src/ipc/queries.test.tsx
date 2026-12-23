@@ -2,13 +2,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useWriteBlock } from "@/components/modals/workflow/planWrite";
+import { IpcError } from "./client";
 import { kernel } from "./commands";
 import {
   invalidateAfterWrite,
   invalidateForKernelEvent,
   invalidateForKernelEvents,
   keys,
+  SETTINGS_ISSUE_REASON,
   useReadOnly,
+  useReadOnlyReason,
   useSaveSettings,
 } from "./queries";
 
@@ -216,5 +220,70 @@ describe("查询精准失效策略（P0-1）", () => {
     });
     await waitFor(() => expect(result.current.readOnly).toBe(false));
     expect(isInvalidated(client, keys.projects)).toBe(true);
+  });
+});
+
+describe("只读按钮上的原因和写入弹窗是同一套（7.8）", () => {
+  const FORM = { readOnly: false, snapshotDays: 30, snapshotKeep: 20, notifyDrift: false };
+  const pending = (): Promise<never> => new Promise(() => {});
+  const boom = (message: string) => async () => {
+    throw new IpcError({ code: "io", message });
+  };
+
+  async function reasons(
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  ) {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const view = renderHook(
+      () => ({
+        button: useReadOnlyReason("这里写调用处的那句"),
+        dialog: useWriteBlock(),
+        readOnly: useReadOnly(),
+      }),
+      { wrapper },
+    );
+    await act(async () => {});
+    return view.result;
+  }
+
+  it.each([
+    [
+      "设置里开了只读",
+      { settings: async () => ({ ...FORM, readOnly: true }) },
+      "这里写调用处的那句",
+    ],
+    ["正在读取设置", { settings: pending }, "正在读取设置"],
+    ["读取设置失败", { settings: boom("格式坏了") }, "读取设置失败：格式坏了"],
+    ["启动状态还没读到", { issue: pending }, "正在读取设置"],
+    ["启动状态读失败", { issue: boom("命令超时") }, "读取设置状态失败：命令超时"],
+    [
+      "启动时没读出设置文件",
+      { issue: async (): Promise<string> => "解析失败" },
+      SETTINGS_ISSUE_REASON,
+    ],
+  ] as const)("%s", async (_name, mocks, expected) => {
+    const { settings, issue } = mocks as {
+      settings?: typeof kernel.settings;
+      issue?: typeof kernel.settingsIssue;
+    };
+    vi.spyOn(kernel, "settings").mockImplementation(settings ?? (async () => FORM));
+    vi.spyOn(kernel, "settingsIssue").mockImplementation(issue ?? (async () => null));
+    const result = await reasons();
+    await waitFor(() => expect(result.current.button).toBe(expected));
+    expect(result.current.readOnly).toBe(true);
+    expect(result.current.dialog).not.toBeNull();
+  });
+
+  it("读到过设置、这次重取失败：说读取失败，不说只读模式", async () => {
+    vi.spyOn(kernel, "settings").mockImplementation(boom("格式坏了"));
+    vi.spyOn(kernel, "settingsIssue").mockResolvedValue(null);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(keys.settings, FORM);
+    const result = await reasons(client);
+    await waitFor(() => expect(result.current.button).toBe("读取设置失败：格式坏了"));
+    expect(result.current.dialog).toBe("读取设置失败：格式坏了");
+    expect(result.current.readOnly).toBe(true);
   });
 });

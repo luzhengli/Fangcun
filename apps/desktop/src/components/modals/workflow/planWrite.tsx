@@ -12,13 +12,7 @@ import { ChangeSummary } from "@/components/ui/ChangeSummary";
 import type { DialogError, DialogPrimaryAction } from "@/components/ui/Dialog";
 import { IpcError } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
-import {
-  invalidateAfterWrite,
-  SETTINGS_ISSUE_REASON,
-  useSettings,
-  useSettingsIssue,
-  type WriteInvalidationScope,
-} from "@/ipc/queries";
+import { invalidateAfterWrite, useBlockReason, type WriteInvalidationScope } from "@/ipc/queries";
 import type { Applied, ChangePlanExt, PlanNote } from "@/ipc/types";
 import { describeWriteFailure, errorText } from "@/lib/format";
 import { useToast } from "@/state/toast";
@@ -29,14 +23,7 @@ let nextInstance = 1;
 
 /** 只读、设置还没读到、读失败、启动时没读出设置文件时不能写入。能写时为 `null`。 */
 export function useWriteBlock(): string | null {
-  const settings = useSettings();
-  const issue = useSettingsIssue();
-  if (settings.data?.readOnly) return "只读模式，不写入任何文件";
-  if (settings.isError) return `读取设置失败：${errorText(settings.error)}`;
-  if (!settings.data) return "正在读取设置";
-  if (issue.data) return SETTINGS_ISSUE_REASON;
-  if (issue.data === null) return null;
-  return issue.isError ? `读取设置状态失败：${errorText(issue.error)}` : "正在读取设置";
+  return useBlockReason("只读模式，不写入任何文件");
 }
 
 export interface PlanWriteOptions {

@@ -384,6 +384,31 @@ describe("添加资产：读取状态、计划与写入", () => {
     expect(spies.planAdd).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      "读取设置失败",
+      () =>
+        vi
+          .spyOn(kernel, "settings")
+          .mockRejectedValue(new IpcError({ code: "io", message: "格式坏了" })),
+      "读取设置失败：格式坏了",
+    ],
+    [
+      "设置状态还在读",
+      () => vi.spyOn(kernel, "settingsIssue").mockReturnValue(new Promise(() => {})),
+      "正在读取设置",
+    ],
+  ])("搜索页：%s时写实际原因，不说成只读模式", async (_name, arrange, reason) => {
+    setup();
+    arrange();
+    open({ defaultTab: "market" });
+    // 等设置读完再看，免得停在还没读到的那一刻。
+    await act(async () => {});
+    await waitFor(() => expect(screen.getByTestId("search-blocked")).toHaveTextContent(reason));
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("只读模式");
+    expect(screen.getByRole("button", { name: "搜索" })).toBeDisabled();
+  });
+
   it("列出全部路径和提示；blocked 时禁用并写原因", async () => {
     const spies = setup();
     spies.planAdd.mockResolvedValue(
