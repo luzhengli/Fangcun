@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::ledger::{Ledger, PathKind};
-use super::{PlanBuilder, State};
+use super::{After, Change, ChangeOp, PlanBuilder, State};
 use crate::Result;
+use crate::journal::FileOp;
 use crate::library::content::{DirHashCache, hash_dir, hashed_files};
 use crate::model::ContentHash;
 
@@ -130,7 +131,7 @@ fn detect_with(
 }
 
 /// 把 `dest` 目录改成和 `from` 一样：多出来的文件删掉，不同的改写，一样的不动。
-/// 只列一行 `detail`，里面的文件不单列。返回改了几个文件。
+/// 每个动到的文件单独一行；`detail` 挂在第一个改写的文件上。返回改了几个文件。
 pub fn replace_dir(
     builder: &mut PlanBuilder,
     dest: &Path,
@@ -141,22 +142,13 @@ pub fn replace_dir(
     let wanted: BTreeSet<PathBuf> = files.iter().map(|f| dest.join(&f.rel)).collect();
     let current = State::read(dest)?;
     let mut changed = 0;
-    builder.set_quiet(true);
-    let result = (|| -> Result<()> {
-        if current == State::Dir {
-            remove_extra(builder, dest, &wanted, &mut changed)?;
-        }
-        Ok(())
-    })();
-    builder.set_quiet(false);
-    result?;
-    // 目录这一行：原来是软链时换成目录，原来就是目录时不另加动作，把说明挂在第一个文件上。
-    let as_dir = current != State::Dir;
-    if as_dir {
-        builder.dir(dest, detail.clone())?;
+    // 原来是软链或文件时换成目录，说明挂在目录这一行上。
+    let mut detail = Some(detail);
+    if current == State::Dir {
+        remove_extra(builder, dest, &wanted, &mut changed)?;
+    } else {
+        builder.dir(dest, detail.take().unwrap_or_default())?;
     }
-    let mut first = !as_dir;
-    builder.set_quiet(!first);
     for file in &files {
         let target = dest.join(&file.rel);
         let same = current == State::Dir
@@ -168,54 +160,138 @@ pub fn replace_dir(
             continue;
         }
         let mode = super::snapshot::file_mode(&file.source);
-        let line = if first { detail.clone() } else { String::new() };
+        let line = detail.take().unwrap_or_default();
         builder.write_file_mode(&target, file.bytes.clone(), mode, line)?;
         changed += 1;
-        if first {
-            first = false;
-            builder.set_quiet(true);
-        }
     }
-    builder.set_quiet(false);
     Ok(changed)
 }
 
+/// 删掉 `dir` 里不在 `keep` 里的东西。返回删完之后这个目录是不是空的。
 fn remove_extra(
     builder: &mut PlanBuilder,
     dir: &Path,
     keep: &BTreeSet<PathBuf>,
     changed: &mut usize,
-) -> Result<()> {
+) -> Result<bool> {
     // 不参与内容哈希的东西（`.git`、`__pycache__`、`metadata.json`）不算漂移，留着。
     const KEPT: &[&str] = &[".git", "__pycache__", "__pypackages__", "metadata.json"];
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|e| e.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
     entries.sort();
+    let mut empty = true;
     for entry in entries {
         if entry
             .file_name()
             .is_some_and(|n| KEPT.contains(&n.to_string_lossy().as_ref()))
         {
+            empty = false;
             continue;
         }
+        let wanted = keep.contains(&entry);
+        let wanted_below = keep.iter().any(|k| k != &entry && k.starts_with(&entry));
         match State::read(&entry)? {
             State::Dir => {
-                remove_extra(builder, &entry, keep, changed)?;
-                if !keep.iter().any(|k| k.starts_with(&entry)) {
+                let emptied = remove_extra(builder, &entry, keep, changed)?;
+                if emptied && !wanted_below {
                     builder.remove(&entry, String::new())?;
+                }
+                // 还留着东西，或者这个位置要放别的：目录不算空。
+                if !emptied || wanted_below || wanted {
+                    empty = false;
                 }
             }
             State::Absent => {}
+            // 这里该是目录（它下面有要写的文件）：先换成目录，免得顺着软链写到别处。
+            _ if wanted_below => {
+                builder.dir(&entry, String::new())?;
+                empty = false;
+            }
+            _ if wanted => empty = false,
             _ => {
-                if !keep.contains(&entry) {
-                    builder.remove(&entry, String::new())?;
-                    *changed += 1;
-                }
+                builder.remove(&entry, String::new())?;
+                *changed += 1;
             }
         }
     }
-    Ok(())
+    Ok(empty)
+}
+
+/// 让计划的行和要做的动作一一对应：每个会改变磁盘的动作一行（补目录、同步里整目录替换的文件
+/// 也单列），不改变什么的动作不列。不带动作的行（钥匙串、源仓库提交）原样留着。
+pub(crate) fn itemize(builder: &mut PlanBuilder) {
+    let acted: BTreeSet<&Path> = builder
+        .body
+        .actions
+        .iter()
+        .map(|a| a.path.as_path())
+        .collect();
+    let (mut rows, other): (Vec<Change>, Vec<Change>) = std::mem::take(&mut builder.changes)
+        .into_iter()
+        .partition(|c| acted.contains(c.path.as_path()));
+    let mut listed = Vec::with_capacity(builder.body.actions.len() + other.len());
+    for action in &builder.body.actions {
+        let Some((op, generic)) = effect(&action.before, &action.after, &action.path) else {
+            continue;
+        };
+        let detail = rows
+            .iter()
+            .position(|c| c.path == action.path)
+            .map(|at| rows.swap_remove(at).detail)
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| generic.to_owned());
+        listed.push(Change {
+            op,
+            path: action.path.clone(),
+            detail,
+            diff: None,
+        });
+    }
+    listed.extend(other);
+    builder.changes = listed;
+}
+
+/// 一个动作对磁盘的实际效果，什么都不变时为空。
+fn effect(before: &State, after: &After, path: &Path) -> Option<(ChangeOp, &'static str)> {
+    match (before, after) {
+        (State::Absent, After::Absent) | (State::Dir, After::Dir) => None,
+        (State::Absent, After::Dir) => Some((ChangeOp::Add, "新建目录")),
+        (State::Absent, After::Symlink(_)) => Some((ChangeOp::Add, "新建链接")),
+        (State::Absent, After::File { .. }) => Some((ChangeOp::Add, "新增文件")),
+        (State::Dir, After::Absent) => Some((ChangeOp::Remove, "删除空目录")),
+        (_, After::Absent) => Some((ChangeOp::Remove, "删除文件")),
+        (State::Symlink(now), After::Symlink(next)) if now == next => None,
+        (State::File(hash), After::File { bytes, mode })
+            if *hash == crate::library::content::hash_bytes(bytes)
+                && mode.is_none_or(|m| m == super::snapshot::file_mode(path)) =>
+        {
+            None
+        }
+        (_, After::File { .. }) => Some((ChangeOp::Modify, "改写文件")),
+        (_, After::Dir) => Some((ChangeOp::Modify, "换成目录")),
+        (_, After::Symlink(_)) => Some((ChangeOp::Modify, "换成链接")),
+    }
+}
+
+/// 回流的提交改了、但工作目录里不用动的文件（例如来源里已经是这个内容、还没提交）也要列出来。
+pub(crate) fn add_commit_rows(builder: &mut PlanBuilder, dir: &Path, files: &[(String, FileOp)]) {
+    for (rel, op) in files {
+        let path = dir.join(rel);
+        if builder.changes.iter().any(|c| c.path == path) {
+            continue;
+        }
+        builder.changes.push(Change {
+            op: match op {
+                FileOp::Add => ChangeOp::Add,
+                FileOp::Remove => ChangeOp::Remove,
+                FileOp::Modify | FileOp::Read => ChangeOp::Modify,
+            },
+            path,
+            detail: "工作区不用改，写进提交".to_owned(),
+            diff: None,
+        });
+    }
 }
 
 #[cfg(all(test, unix))]

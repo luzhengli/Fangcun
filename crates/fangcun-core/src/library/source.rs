@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use super::content::{frontmatter_value, hash_dir};
+use super::content::{frontmatter_value, hash_dir, hashed_files};
 use super::{Library, Origin, git};
+use crate::journal::FileOp;
 use crate::model::{AssetKind, ContentHash, SourceRef, Version, VersionPolicy};
 use crate::paths::FangcunHome;
 use crate::{Error, Result};
@@ -96,6 +97,19 @@ pub struct Sources {
     /// 打开 [`Sources::deferring_ingests`] 后（QA-02 干跑模式），解析出的资产不直接写
     /// `library/objects` 与 `index.sqlite`，而是暂存到这里由 `PlanBuilder` 延后到 `apply` 落盘。
     deferred: Option<Arc<Mutex<Vec<crate::library::PendingIngest>>>>,
+    /// 解析时要告诉用户的话（例如本地来源有未提交的改动），由 [`Sources::take_notes`] 取走。
+    notes: Arc<Mutex<BTreeSet<String>>>,
+}
+
+/// 本地来源工作目录里一个 skill 现在的样子。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkingTree {
+    /// 相对来源根目录。
+    pub path: String,
+    pub hash: ContentHash,
+    /// 内容和来源仓库当前提交里的一样时才有。
+    pub commit: Option<String>,
+    pub tag: Option<String>,
 }
 
 /// 本机已经装着的一份 skill，要找它对应上游的哪个提交（`fangcun init --from-existing`）。
@@ -134,6 +148,8 @@ pub struct Promotion {
     pub commit: String,
     /// skill 在仓库里的目录。
     pub path: String,
+    /// 这次提交改动的文件，相对 `repo`。挪分支后只有它们的索引条目跟着更新。
+    pub files: Vec<String>,
 }
 
 /// 干跑阶段校验完的待回流信息（QA-02）：出计划时不写 `.git/objects`，直到 `apply` 才真正构造并推进提交。
@@ -154,6 +170,9 @@ pub const PROMOTE_SHORT_PLACEHOLDER: &str = "«fangcun-promote-short»";
 /// 往回找多少个改过这个目录的提交。
 const HISTORY_DEPTH: &str = "200";
 
+/// 找原版时往回看多少个改过这个目录的提交。漂移检查在读路径上，不能太深。
+const ORIGINAL_DEPTH: &str = "50";
+
 impl Sources {
     pub fn open(home: &FangcunHome) -> Self {
         Self {
@@ -163,6 +182,7 @@ impl Sources {
             user_home: None,
             fetched: None,
             deferred: None,
+            notes: Arc::default(),
         }
     }
 
@@ -218,6 +238,148 @@ impl Sources {
                 ..
             } if expected_hash == hash => Some(files.clone()),
             _ => None,
+        })
+    }
+
+    /// 取走解析期间攒下的提示。
+    pub fn take_notes(&self) -> Vec<String> {
+        self.notes
+            .lock()
+            .map(|mut n| std::mem::take(&mut *n).into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn note(&self, text: String) {
+        if let Ok(mut notes) = self.notes.lock() {
+            notes.insert(text);
+        }
+    }
+
+    /// 本地来源的工作目录里这一项现在的内容。清单写了 `declared` 时就用它；否则先看上次锁的目录
+    /// `last`，那里没有 `SKILL.md` 了再按名字找。只读。
+    pub(crate) fn working_tree(
+        &self,
+        source: &SourceRef,
+        name: &str,
+        declared: Option<&str>,
+        last: Option<&str>,
+    ) -> Result<WorkingTree> {
+        let Source::Local { name: local } = Source::parse(source)? else {
+            return Err(Error::Source(format!("{} 不是本地来源", source.0)));
+        };
+        let root = self.local_dir(&local)?;
+        if !root.is_dir() {
+            return Err(Error::Source(format!(
+                "来源 {local} 的目录 {} 不存在",
+                root.display()
+            )));
+        }
+        let path = match (declared, last) {
+            (Some(path), _) => checked_path(path)?,
+            (None, Some(path)) if root.join(path).join("SKILL.md").is_file() => checked_path(path)?,
+            _ => find_in_working_tree(&root, name)?,
+        };
+        let from = root.join(&path);
+        if !from.join("SKILL.md").is_file() {
+            return Err(Error::Source(format!(
+                "来源 {local} 的 {path} 里没有 SKILL.md"
+            )));
+        }
+        let hash = hash_dir(&from);
+        let (commit, tag) = match commit_matching(&root, &path, &hash) {
+            Some((commit, tag)) => (Some(commit), tag),
+            None => (None, None),
+        };
+        Ok(WorkingTree {
+            path,
+            hash,
+            commit,
+            tag,
+        })
+    }
+
+    /// 按内容哈希找回锁定的那一版原样（漂移处理、差异用）：本地来源先看工作目录，再看锁里记的
+    /// 提交，最后沿着改过这个目录的提交往回找。返回目录和它是不是临时导出的（用完要删）。
+    /// 找不回时返回原因。只读来源，导出只落在系统临时目录。
+    pub(crate) fn find_original(
+        &self,
+        source: &SourceRef,
+        path: &str,
+        commit: Option<&str>,
+        hash: &ContentHash,
+    ) -> std::result::Result<(PathBuf, bool), String> {
+        let parsed = Source::parse(source).map_err(|e| e.to_string())?;
+        let path = checked_path(path).map_err(|e| e.to_string())?;
+        let local = match &parsed {
+            Source::Local { name } => {
+                let root = self.local_dir(name).map_err(|e| e.to_string())?;
+                if !root.is_dir() {
+                    return Err(format!("来源 {name} 的目录 {} 不存在", root.display()));
+                }
+                let dir = root.join(&path);
+                if dir.is_dir() && hash_dir(&dir) == *hash {
+                    return Ok((dir, false));
+                }
+                Some(root)
+            }
+            Source::Github { .. } => None,
+        };
+        if self.read_only {
+            return Err("只读模式下不从来源导出原版".to_owned());
+        }
+        let repo = match local {
+            Some(root) => root,
+            None => self.repo_of(source, false).map_err(|e| e.to_string())?,
+        };
+        let prefix = git::run_text(Some(&repo), &["rev-parse", "--show-prefix"])
+            .map_err(|_| "来源目录不是 git 仓库，现在的内容也和锁定版不同".to_owned())?;
+        let tree = format!("{prefix}{path}").trim_end_matches('/').to_owned();
+        let staging = os_staging().map_err(|e| e.to_string())?;
+        let matches = |repo: &Path, commit: &str| {
+            let _ = fs::remove_dir_all(&staging);
+            fs::create_dir_all(&staging).is_ok()
+                && git::export(repo, commit, &tree, &staging).is_ok()
+                && hash_dir(&staging) == *hash
+        };
+        if let Some(commit) = commit {
+            let mut from = repo.clone();
+            if git::commit_of(&from, commit).is_none() && matches!(parsed, Source::Github { .. }) {
+                match self.repo_of(source, true) {
+                    Ok(fetched) => from = fetched,
+                    Err(e) => {
+                        let _ = fs::remove_dir_all(&staging);
+                        return Err(e.to_string());
+                    }
+                }
+            }
+            if matches(&from, commit) {
+                return Ok((staging, true));
+            }
+        }
+        let pathspec = if path.is_empty() { "." } else { &path };
+        let log = git::run_text(
+            Some(&repo),
+            &[
+                "log",
+                "--all",
+                "--format=%H",
+                "-n",
+                ORIGINAL_DEPTH,
+                "--",
+                pathspec,
+            ],
+        );
+        if let Ok(log) = &log {
+            for candidate in log.lines() {
+                if matches(&repo, candidate) {
+                    return Ok((staging, true));
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&staging);
+        Err(match log {
+            Ok(_) => "来源的 git 历史里找不到内容和锁定版一样的提交".to_owned(),
+            Err(e) => e.to_string(),
         })
     }
 
@@ -498,23 +660,38 @@ impl Sources {
         let Source::Local { name } = Source::parse(source)? else {
             return Err(Error::Source("只有本地来源才能写回源仓库".to_owned()));
         };
-        let repo = self.local_dir(&name)?;
+        const UNTOUCHED: &str = "源仓库和项目都没有改动";
+        let repo = self
+            .local_dir(&name)
+            .map_err(|e| Error::Source(format!("写回源仓库：{e}。{UNTOUCHED}")))?;
         let path = checked_path(path)?;
+        if !repo.is_dir() {
+            return Err(Error::Source(format!(
+                "写回源仓库：来源 {name} 的目录 {} 不存在。{UNTOUCHED}",
+                repo.display()
+            )));
+        }
+        git::run(Some(&repo), &["rev-parse", "--git-dir"]).map_err(|e| {
+            Error::Source(format!(
+                "写回源仓库：读取来源 {name}（{}）的 git 仓库失败（{e}）。{UNTOUCHED}",
+                repo.display()
+            ))
+        })?;
         let branch = git::run_text(Some(&repo), &["symbolic-ref", "--quiet", "--short", "HEAD"])
             .map_err(|_| {
                 Error::Source(format!(
-                    "来源 {name} 不在任何分支上（detached HEAD），无法写回源仓库"
+                    "来源 {name} 不在任何分支上（detached HEAD），无法写回源仓库。{UNTOUCHED}"
                 ))
             })?;
         let parent = git::commit_of(&repo, "HEAD")
-            .ok_or_else(|| Error::Source(format!("来源 {name} 还没有提交")))?;
+            .ok_or_else(|| Error::Source(format!("来源 {name} 还没有提交。{UNTOUCHED}")))?;
         for key in ["user.name", "user.email"] {
             if git::run_text(Some(&repo), &["config", key])
                 .unwrap_or_default()
                 .is_empty()
             {
                 return Err(Error::Source(format!(
-                    "来源 {name} 的 git 没设 {key}，写回源仓库的提交没有作者。先运行 git config {key} …"
+                    "来源 {name} 的 git 没设 {key}，写回源仓库的提交没有作者。先运行 git config {key} …。{UNTOUCHED}"
                 )));
             }
         }
@@ -528,34 +705,127 @@ impl Sources {
         })
     }
 
+    /// 来源仓库里这一项的目录是不是干净的（没有未提交、没跟踪的改动）。只读。
+    pub(crate) fn is_clean(pending: &PendingPromotion) -> Result<bool> {
+        let path = if pending.path.is_empty() {
+            "."
+        } else {
+            pending.path.as_str()
+        };
+        Ok(git::run(
+            Some(&pending.repo),
+            &["--no-optional-locks", "status", "--porcelain", "--", path],
+        )?
+        .is_empty())
+    }
+
+    /// 回流的提交会改哪些文件（相对 skill 目录）：和父提交里这个目录比。计划里的行和应用时写的
+    /// 提交都用这一份。不参与内容哈希的文件（`metadata.json` 等）和指向别处的软链留在提交里不动。
+    /// 只读。
+    pub(crate) fn promote_changes(pending: &PendingPromotion) -> Result<Vec<(String, FileOp)>> {
+        let repo = &pending.repo;
+        let top = repo_path(repo, &pending.path)?;
+        let mut args = vec!["ls-tree", "-r", "-z", "--full-tree", &pending.parent];
+        if !top.is_empty() {
+            args.extend(["--", top.as_str()]);
+        }
+        let listing = git::run(Some(repo), &args)?;
+        let prefix = if top.is_empty() {
+            String::new()
+        } else {
+            format!("{top}/")
+        };
+        // 相对路径 → （权限，blob）。
+        let mut before: BTreeMap<String, (String, String)> = listing
+            .split(|b| *b == 0)
+            .filter_map(|entry| {
+                let entry = String::from_utf8_lossy(entry);
+                let (meta, path) = entry.split_once('\t')?;
+                let mut meta = meta.split(' ');
+                let (mode, _, sha) = (meta.next()?, meta.next()?, meta.next()?);
+                let rel = path.strip_prefix(&prefix)?;
+                Some((rel.to_owned(), (mode.to_owned(), sha.to_owned())))
+            })
+            .filter(|(rel, _)| !unhashed(rel))
+            .collect();
+        let mut out = Vec::new();
+        for file in hashed_files(&pending.from) {
+            let full = format!("{prefix}{}", file.rel);
+            let blob = git::run_env(
+                repo,
+                &[
+                    "hash-object",
+                    "--path",
+                    &full,
+                    "--",
+                    &file.source.to_string_lossy(),
+                ],
+                &[],
+            )?;
+            match before.remove(&file.rel) {
+                None => out.push((file.rel, FileOp::Add)),
+                Some((mode, sha)) => {
+                    if sha != blob || mode != git_mode(&file.source) {
+                        out.push((file.rel, FileOp::Modify));
+                    }
+                }
+            }
+        }
+        out.extend(
+            before
+                .into_iter()
+                // 软链和子模块不由这里增删。
+                .filter(|(_, (mode, _))| mode.starts_with("100"))
+                .map(|(rel, _)| (rel, FileOp::Remove)),
+        );
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
     /// 在 `apply` 阶段把干跑校验好的 [`PendingPromotion`] 真正写进源仓库 git 对象，返回包含真实 commit SHA 的 [`Promotion`]。
     pub fn execute_prepare_promote(pending: &PendingPromotion) -> Result<Promotion> {
+        Self::build_promotion(pending).map_err(|e| {
+            Error::Source(format!(
+                "写回源仓库：在 {} 生成提交失败（{e}）。源仓库的分支和工作区没有改动，项目文件没有改动",
+                pending.repo.display()
+            ))
+        })
+    }
+
+    fn build_promotion(pending: &PendingPromotion) -> Result<Promotion> {
         let repo = &pending.repo;
-        let path = &pending.path;
         let parent = &pending.parent;
+        let changes = Self::promote_changes(pending)?;
+        let top = repo_path(repo, &pending.path)?;
+        let join = |base: &str, rel: &str| {
+            if base.is_empty() {
+                rel.to_owned()
+            } else {
+                format!("{base}/{rel}")
+            }
+        };
+        // 序号让同一进程里两个父提交相同的仓库也各用各的临时索引。
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let index = std::env::temp_dir().join(format!(
-            "fangcun-promote-{}-{}.index",
+            "fangcun-promote-{}-{}-{parent}.index",
             std::process::id(),
-            parent
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let index_s = index.to_string_lossy().into_owned();
         let env = [("GIT_INDEX_FILE", index_s.as_str())];
         let result = (|| {
             git::run_env(repo, &["read-tree", parent], &env)?;
-            let prefix = if path.is_empty() {
-                String::new()
-            } else {
-                format!("{path}/")
-            };
-            if !path.is_empty() {
+            // 先删后加：文件换成目录（或反过来）时不会撞在一起。
+            for (rel, _) in changes.iter().filter(|(_, op)| *op == FileOp::Remove) {
                 git::run_env(
                     repo,
-                    &["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", path],
+                    &["update-index", "--force-remove", "--", &join(&top, rel)],
                     &env,
                 )?;
             }
-            for file in super::content::hashed_files(&pending.from) {
-                let full = format!("{prefix}{}", file.rel);
+            for (rel, _) in changes.iter().filter(|(_, op)| *op != FileOp::Remove) {
+                let full = join(&top, rel);
+                let source = pending.from.join(rel);
                 let blob = git::run_env(
                     repo,
                     &[
@@ -564,22 +834,18 @@ impl Sources {
                         "--path",
                         &full,
                         "--",
-                        &file.source.to_string_lossy(),
+                        &source.to_string_lossy(),
                     ],
                     &env,
                 )?;
-                let mode = if super::diff_executable(&file.source) {
-                    "100755"
-                } else {
-                    "100644"
-                };
                 git::run_env(
                     repo,
                     &[
                         "update-index",
                         "--add",
+                        "--replace",
                         "--cacheinfo",
-                        &format!("{mode},{blob},{full}"),
+                        &format!("{},{blob},{full}", git_mode(&source)),
                     ],
                     &env,
                 )?;
@@ -605,6 +871,10 @@ impl Sources {
             parent: pending.parent.clone(),
             commit,
             path: pending.path.clone(),
+            files: changes
+                .into_iter()
+                .map(|(rel, _)| join(&pending.path, &rel))
+                .collect(),
         })
     }
 
@@ -624,23 +894,46 @@ impl Sources {
     /// 跟上新提交，工作目录这时已经是新内容。
     pub fn finish_promote(promotion: &Promotion) -> Result<()> {
         let refname = format!("refs/heads/{}", promotion.branch);
-        git::run(
-            Some(&promotion.repo),
-            &[
-                "update-ref",
-                "-m",
-                "fangcun: 写回源仓库",
-                &refname,
-                &promotion.commit,
-                &promotion.parent,
-            ],
-        )?;
-        let path = if promotion.path.is_empty() {
-            "."
-        } else {
-            promotion.path.as_str()
+        let move_ref = |to: &str, from: &str| {
+            git::run(
+                Some(&promotion.repo),
+                &[
+                    "update-ref",
+                    "-m",
+                    "fangcun: 写回源仓库",
+                    &refname,
+                    to,
+                    from,
+                ],
+            )
         };
-        git::run(Some(&promotion.repo), &["reset", "-q", "--", path])?;
+        move_ref(&promotion.commit, &promotion.parent).map_err(|e| {
+            Error::Source(format!(
+                "写回源仓库：{} 的分支 {} 没有挪到新提交，预览之后可能有了别的提交（{e}）。\
+                 分支停在原处；这次写过的文件按快照还原",
+                promotion.repo.display(),
+                promotion.branch
+            ))
+        })?;
+        // 只让这次提交的文件跟上，别的暂存内容不动。没有改动时不能跑 `reset`：不带路径会重置整个索引。
+        if promotion.files.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec!["reset", "-q", "--"];
+        args.extend(promotion.files.iter().map(String::as_str));
+        git::run(Some(&promotion.repo), &args).map_err(|e| {
+            let state = match move_ref(&promotion.parent, &promotion.commit) {
+                Ok(_) => "分支已挪回原处；这次写过的文件按快照还原".to_owned(),
+                Err(back) => format!(
+                    "分支 {} 停在新提交 {}，挪回原处也失败（{back}）；这次写过的文件按快照还原",
+                    promotion.branch, promotion.commit
+                ),
+            };
+            Error::Source(format!(
+                "写回源仓库：更新 {} 的 git 索引失败（{e}）。{state}",
+                promotion.repo.display()
+            ))
+        })?;
         Ok(())
     }
 
@@ -916,29 +1209,38 @@ fn resolve_working_tree(
 ) -> Result<Resolved> {
     let dir = match path {
         Some(path) => checked_path(path)?,
-        None => {
-            let mut files = Vec::new();
-            crate::library::content::walk_skill_files(root, &mut files);
-            let found = files
-                .iter()
-                .filter_map(|rel| {
-                    let dir = skill_dir_of(rel)?;
-                    let text = fs::read_to_string(root.join(rel)).ok()?;
-                    (declared_name(&text, dir) == name).then(|| dir.to_owned())
-                })
-                .collect();
-            pick(found, name)?
-        }
+        None => find_in_working_tree(root, name)?,
     };
     let from = if dir.is_empty() {
         root.to_path_buf()
     } else {
         root.join(&dir)
     };
+    if !from.join("SKILL.md").is_file() {
+        return Err(Error::Source(format!(
+            "{} 的 {dir} 里没有 SKILL.md",
+            source.0
+        )));
+    }
+    let hash = hash_dir(&from);
+    let (commit, tag) = match commit_matching(root, &dir, &hash) {
+        Some((commit, tag)) => (Some(commit), tag),
+        None => {
+            if git::run_text(Some(root), &["rev-parse", "--show-prefix"])
+                .is_ok_and(|p| p.is_empty())
+                && git::commit_of(root, "HEAD").is_some()
+            {
+                sources.note(format!(
+                    "{name}：来源目录和最新提交内容不一致（有未提交或没纳入 git 的文件），按内容哈希锁定，没有记提交"
+                ));
+            }
+            (None, None)
+        }
+    };
     let origin = Origin {
         source: Some(source.clone()),
-        commit: None,
-        tag: None,
+        commit: commit.clone(),
+        tag: tag.clone(),
     };
     let version = if sources.deferred.is_some() {
         let (hash, has_scripts, files) = crate::library::snapshot_dir_files(&from)?;
@@ -951,18 +1253,74 @@ fn resolve_working_tree(
         });
         Version {
             hash,
-            commit: None,
-            tag: None,
+            commit: commit.clone(),
+            tag: tag.clone(),
         }
     } else {
         library.ingest(name, AssetKind::Skill, &from, &origin)?
     };
     Ok(Resolved {
-        commit: None,
-        tag: None,
+        commit,
+        tag,
         path: dir,
         version,
     })
+}
+
+/// 工作目录里名字是 `name` 的 skill 目录。
+fn find_in_working_tree(root: &Path, name: &str) -> Result<String> {
+    let mut files = Vec::new();
+    crate::library::content::walk_skill_files(root, &mut files);
+    let found = files
+        .iter()
+        .filter_map(|rel| {
+            let dir = skill_dir_of(rel)?;
+            let text = fs::read_to_string(root.join(rel)).ok()?;
+            (declared_name(&text, dir) == name).then(|| dir.to_owned())
+        })
+        .collect();
+    pick(found, name)
+}
+
+/// 来源仓库当前提交里的这个目录和内容哈希一样时，返回那个提交和它的标签。
+/// 来源目录不是 git 仓库的根目录时没有：锁里的 `path` 是相对来源目录的。
+fn commit_matching(root: &Path, dir: &str, hash: &ContentHash) -> Option<(String, Option<String>)> {
+    let prefix = git::run_text(Some(root), &["rev-parse", "--show-prefix"]).ok()?;
+    if !prefix.is_empty() {
+        return None;
+    }
+    let commit = git::commit_of(root, "HEAD")?;
+    let staging = os_staging().ok()?;
+    let same = git::export(root, &commit, dir, &staging).is_ok() && hash_dir(&staging) == *hash;
+    let _ = fs::remove_dir_all(&staging);
+    if !same {
+        return None;
+    }
+    let tag = git::run_text(Some(root), &["tag", "--points-at", &commit])
+        .ok()
+        .and_then(|t| t.lines().next().map(str::to_owned));
+    Some((commit, tag))
+}
+
+/// 相对路径 `path`（相对来源目录）换成相对仓库根目录的写法。
+fn repo_path(repo: &Path, path: &str) -> Result<String> {
+    let prefix = git::run_text(Some(repo), &["rev-parse", "--show-prefix"])?;
+    Ok(format!("{prefix}{path}").trim_end_matches('/').to_owned())
+}
+
+fn git_mode(path: &Path) -> &'static str {
+    if super::diff_executable(path) {
+        "100755"
+    } else {
+        "100644"
+    }
+}
+
+/// 不参与内容哈希的路径（和 [`super::content::hash_dir`] 同口径）。
+fn unhashed(rel: &str) -> bool {
+    let mut parts = rel.split('/').rev();
+    parts.next() == Some("metadata.json")
+        || parts.any(|p| matches!(p, ".git" | "__pycache__" | "__pypackages__"))
 }
 
 /// 系统临时目录下的隔离导出目录：干跑模式使用它，绝不创建 `~/.fangcun/library`。
