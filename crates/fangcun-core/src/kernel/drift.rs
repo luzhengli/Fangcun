@@ -97,41 +97,32 @@ impl Kernel {
         guard.by_project.clear();
     }
 
-    /// 锁定的那一版原样在哪。取不回时为空（本地来源没有提交、来源里已经没有这个提交）。
+    /// 锁定的那一版原样在哪：资产库里的正本，或者按内容哈希从来源找回（工作目录、锁里的提交、
+    /// git 历史）。都没有时返回原因。
     pub(super) fn original(
         &self,
         library: &Library,
         sources: &Sources,
         drifted: &Drifted,
         locked: Option<&LockedSkill>,
-    ) -> Option<Original> {
-        if drifted.object.is_none() {
-            let object = library.locate(&drifted.locked).ok()??;
-            return (hash_dir(&object) == drifted.locked).then_some(Original {
+    ) -> std::result::Result<Original, String> {
+        // 链接模式下正本本身可能就是被改的那份，核对哈希。
+        if let Ok(Some(object)) = library.locate(&drifted.locked)
+            && hash_dir(&object) == drifted.locked
+        {
+            return Ok(Original {
                 dir: object,
                 temp: false,
             });
         }
-        // B17：只读模式严禁创建 `library.staging()` 或触发 `sources.export_version()`（可能拉网/写盘）。
-        if self.access == crate::kernel::Access::ReadOnly {
-            return None;
-        }
-        let locked = locked?;
-        let commit = locked.commit.as_deref()?;
-        let staging = library.staging().ok()?;
-        let original = Original {
-            dir: staging,
-            temp: true,
-        };
-        sources
-            .export_version(
-                &SourceRef(locked.source.clone()),
-                commit,
-                &locked.path,
-                &original.dir,
-            )
-            .ok()?;
-        (hash_dir(&original.dir) == drifted.locked).then_some(original)
+        let locked = locked.ok_or_else(|| "锁里没有这一项".to_owned())?;
+        let (dir, temp) = sources.find_original(
+            &SourceRef(locked.source.clone()),
+            &locked.path,
+            locked.commit.as_deref(),
+            &drifted.locked,
+        )?;
+        Ok(Original { dir, temp })
     }
 
     /// 同样用这一项（同名、同来源）的其他已登记项目。
@@ -221,17 +212,18 @@ impl Kernel {
                 owned_library.as_ref()
             }
         };
-        let (files, original) = match library {
+        let (files, unavailable) = match library {
             Some(library) => {
                 let original = self.original(library, &sources, drifted, locked);
                 let files = diff::diff_dirs(
-                    original.as_ref().map(|o| o.dir.as_path()),
+                    original.as_ref().ok().map(|o| o.dir.as_path()),
                     &drifted.modified_dir(root),
                 );
-                (files, original.is_some())
+                (files, original.err())
             }
-            None => (Vec::new(), false),
+            None => (Vec::new(), Some("打不开资产库".to_owned())),
         };
+        let original = unavailable.is_none();
         let names: Vec<&str> = files.iter().map(|f| f.path.as_str()).take(3).collect();
         let what = if names.is_empty() {
             "副本".to_owned()
@@ -245,8 +237,17 @@ impl Kernel {
         if drifted.object.is_some() {
             summary.push_str("改的是资产库里的正本，链到它的项目都跟着变了。");
         }
-        if !original {
-            summary.push_str("原版无法取回，只能写回源仓库或转为项目独立文件。");
+        if let Some(why) = &unavailable {
+            let local = locked.is_some_and(|l| {
+                matches!(
+                    Source::parse(&SourceRef(l.source.clone())),
+                    Ok(Source::Local { .. })
+                )
+            });
+            summary.push_str(&format!(
+                "原版无法取回（{why}），{}。",
+                without_original(local)
+            ));
         }
         let promote_blocked = match locked.map(|l| Source::parse(&SourceRef(l.source.clone()))) {
             Some(Ok(Source::Local { .. })) => None,
@@ -301,6 +302,10 @@ impl Kernel {
         let label = version_label(Some(&locked), &locked.hash.0);
         let name = crate::scanner::project_name(root);
         let original = self.original(&library, &sources, &drifted, Some(&locked));
+        let local_source = matches!(
+            Source::parse(&SourceRef(locked.source.clone())),
+            Ok(Source::Local { .. })
+        );
         let modified = drifted.modified_dir(root);
         let title = match choice {
             DriftChoice::Discard => format!("还原 {asset} 为锁定版"),
@@ -323,14 +328,16 @@ impl Kernel {
         let in_manifest = project.manifest.skills.contains_key(asset);
         let manifest_file = root.join(crate::paths::MANIFEST_FILE);
         let lock_file = root.join(crate::paths::LOCK_FILE);
+        // 写回源仓库时：来源里这一项的目录和提交会改的文件。
+        let mut promoted_files = None;
 
         match choice {
             DriftChoice::Discard => {
-                let original = original.ok_or_else(|| {
-                    Error::Blocked(
-                        "原版无法取回（本地来源没有提交），只能写回源仓库或转为项目独立文件"
-                            .to_owned(),
-                    )
+                let original = original.map_err(|why| {
+                    Error::Blocked(format!(
+                        "原版无法取回（{why}），{}。没有改动任何文件",
+                        without_original(local_source)
+                    ))
                 })?;
                 let detail = if drifted.object.is_some() {
                     format!("恢复资产库里的正本 {label}，链到它的项目一起还原；本地改动已存进快照")
@@ -377,7 +384,7 @@ impl Kernel {
                         "转为本项目独立实体文件，随 Git 提交".to_owned(),
                     )?;
                     match &original {
-                        Some(original) => {
+                        Ok(original) => {
                             drift::replace_dir(
                                 &mut builder,
                                 object,
@@ -385,9 +392,9 @@ impl Kernel {
                                 format!("资产库正本恢复为 {label}，其他项目不受影响"),
                             )?;
                         }
-                        None => builder.note(PlanNote::warning(
-                            "原版无法取回，资产库正本保留修改后的状态，其他软链项目也会看到",
-                        )),
+                        Err(why) => builder.note(PlanNote::warning(format!(
+                            "原版无法取回（{why}），资产库正本保留修改后的状态，其他软链项目也会看到"
+                        ))),
                     }
                 }
                 self.sync_into(
@@ -418,13 +425,34 @@ impl Kernel {
                     &modified,
                     &format!("fangcun: 从 {name} 写回 {asset}"),
                 )?;
+                Sources::guard_uncommitted(&pending_promo)?;
                 let src_dir = sources.local_dir(&local)?.join(&locked.path);
+                let committed = Sources::promote_changes(&pending_promo).map_err(|e| {
+                    Error::Source(format!(
+                        "写回源仓库：对比 {} 当前提交里的内容失败（{e}）。源仓库和项目都没有改动",
+                        pending_promo.repo.display()
+                    ))
+                })?;
                 drift::replace_dir(
                     &mut builder,
                     &src_dir,
                     &modified,
                     format!("把 {asset} 的改动写回源仓库（应用时生成新提交）"),
                 )?;
+                builder.note(PlanNote::info(format!(
+                    "会在源仓库提交：{} 的 {} 分支，{} 个文件",
+                    crate::scanner::fsutil::display_path(&pending_promo.repo, &self.user_home),
+                    pending_promo.branch,
+                    committed.len()
+                )));
+                if !committed.is_empty()
+                    && Sources::committed_hash(&pending_promo).as_ref() != Some(&locked.hash)
+                {
+                    builder.note(PlanNote::warning(
+                        "源仓库当前提交里这一项和锁定版不同（例如有人提交过更新的版本），写回会覆盖它；原内容仍在源仓库的 git 历史里",
+                    ));
+                }
+                promoted_files = Some((src_dir, committed));
                 builder.defer_promote(pending_promo);
                 let new_hash = hash_dir(&modified);
                 builder.defer_ingest(crate::library::PendingIngest::SkillDir {
@@ -474,7 +502,7 @@ impl Kernel {
                 )?;
                 if let Some(object) = &drifted.object {
                     match &original {
-                        Some(original) => {
+                        Ok(original) => {
                             drift::replace_dir(
                                 &mut builder,
                                 object,
@@ -482,9 +510,9 @@ impl Kernel {
                                 format!("资产库里的旧正本恢复为 {label}"),
                             )?;
                         }
-                        None => builder.note(PlanNote::warning(
-                            "原版取不回，资产库里的旧正本保持改过的样子",
-                        )),
+                        Err(why) => builder.note(PlanNote::warning(format!(
+                            "原版取不回（{why}），资产库里的旧正本保持改过的样子"
+                        ))),
                     }
                 }
                 self.sync_into(&mut builder, &project, &new_lock, &library, &sources, &[])?;
@@ -507,6 +535,11 @@ impl Kernel {
         }
         builder.defer_ingests(sources.take_deferred());
         builder.set_title(title);
+        // 计划列出的就是会动的：同步里整目录替换的文件也逐个列出。
+        drift::itemize(&mut builder);
+        if let Some((dir, files)) = &promoted_files {
+            drift::add_commit_rows(&mut builder, dir, files);
+        }
         Ok(self.issue(builder))
     }
 
@@ -1044,6 +1077,15 @@ impl Kernel {
             }
         }
         count
+    }
+}
+
+/// 原版取不回时还能做什么。写回源仓库只有本地来源能用。
+fn without_original(local_source: bool) -> &'static str {
+    if local_source {
+        "只能写回源仓库或转为项目独立文件"
+    } else {
+        "只能转为项目独立文件"
     }
 }
 
