@@ -269,24 +269,25 @@ MVP 的范围是六项能力。每项都直接对应第 2 节的痛点。
 
 ```bash
 fangcun doctor                # 只读体检
-fangcun init --from-existing  # 登记项目，从目录现状反推清单与锁
-fangcun status                # 当前项目的同步状态与本地改动
+fangcun init --from-existing  # 登记项目，从目录现状反推清单与锁。--mode link|vendor 指定同步方式
+fangcun status                # 本地改动、待同步、可更新。不联网，不读钥匙串；清单或锁写坏时失败
 fangcun drift [资产] [promote|discard|fork]  # 本地改动：不写资产列出全部，只写资产看差异，写动作出计划（写回源仓库 / 还原锁定版 / 转为独立文件）
 fangcun add <资产>             # 加入清单，同一份计划里更新锁并同步。<资产> 写 <来源>@<名字> 或资产库里的名字，都不是时搜 skills.sh
 fangcun remove <资产>… --global [--move-to <项目>…]  # 从全局层移除（只对已收录的）；--tool 指定工具，名字可带 *；加 --move-to 同步写入指定项目清单并移出全局（D-43）
 fangcun disable <资产> [--project <目录>]  # 在指定项目清单里停用全局资产并同步（D-44）
 fangcun enable <资产> [--project <目录>]   # 在指定项目清单里恢复已停用资产并同步（D-44）
-fangcun adopt <资产>           # 收录进本机资产库
+fangcun adopt <资产>           # 收录进本机资产库。--project 只收一个项目里的，--global 只收全局层的
+fangcun eject [资产]           # 把指向资产库的软链换回实体文件，卸载方寸后照常可用（命令名待人确认）
 fangcun lock                  # 重新解析清单，更新锁
 fangcun export skills-lock    # 把锁导出成 skills-lock.json，与 skills 命令行互通
 fangcun sync                  # 按清单与锁同步写入工具配置
-fangcun sync --frozen         # CI 用：锁与清单不一致就失败
+fangcun sync --frozen         # CI 用：锁与清单不一致，或有项还原不了，就失败
 fangcun update [资产]          # 检查并升级。--dry-run 只看差异，--projects 指定项目
 fangcun rollback <快照>        # 撤销快照 #N 对应的那次写入。--global 撤销全局层的
 fangcun log                   # 查看活动记录
 fangcun why <资产>             # 解释它为何生效、来自哪一层。--global 看全局层
 fangcun secret set <名称>      # 存入或替换钥匙串里的密钥，终端里输入不回显。rm 删除，ls 列出谁在用
-fangcun --json <命令>          # 机器可读 JSON 输出，直接序列化内核数据（D-44）
+fangcun --json <命令>          # 机器可读 JSON 输出，直接序列化内核数据；出错时也输出 JSON（D-44）
 fangcun --read-only <命令>     # 只读模式：拒绝一切写入（7.5）
 fangcun --yes <命令>           # 不问，直接应用变更计划
 ```
