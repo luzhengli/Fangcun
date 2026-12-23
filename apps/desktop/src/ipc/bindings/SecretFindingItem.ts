@@ -32,4 +32,8 @@ alreadyStoredSame: boolean,
 /**
  * 当前工具的迁移方式说明。
  */
-toolNote: string, };
+toolNote: string, 
+/**
+ * 方寸不能自动迁、要手动处理。
+ */
+manual?: boolean, };

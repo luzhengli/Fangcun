@@ -215,6 +215,8 @@ pub enum UpdateBlock {
     NoUpdate,
     /// 版本固定在套装里，要改套装。
     Bundle,
+    /// 新版本在资产库里取不到：看不到差异和脚本，不升。
+    Unavailable,
 }
 
 impl UpdateBlock {
@@ -233,8 +235,27 @@ impl UpdateBlock {
             Self::Bundle => PlanNote::warning(format!(
                 "{project}：{asset} 固定在套装里的版本，升级要改套装，这次没有升"
             )),
+            Self::Unavailable => PlanNote::warning(format!(
+                "{project}：{asset} 取不到新版本内容，这次没有升。重新检查上游后再试"
+            )),
         }
     }
+}
+
+/// 资产库里某个版本的正本目录；取不回时为空。
+fn object_of(library: &Library, hash: &str) -> Option<PathBuf> {
+    library
+        .locate(&crate::model::ContentHash(hash.to_owned()))
+        .ok()
+        .flatten()
+}
+
+/// 两个版本的差异。旧版本取不回时按「全部新增」算，里面的脚本照样标出来；
+/// 新版本也取不到时为空（这一项升级会被拦下）。
+fn version_diff(library: &Library, from: &str, to: &str) -> Vec<diff::FileDiff> {
+    object_of(library, to)
+        .map(|new| diff::diff_dirs(object_of(library, from).as_deref(), &new))
+        .unwrap_or_default()
 }
 
 /// 这个项目的这一项升不升得了。`dev` 是开发模式的项，`drifted` 是有本地改动的项。
@@ -242,6 +263,7 @@ fn update_block(
     project: &Project,
     asset: &str,
     entry: Option<&UpstreamEntry>,
+    library: &Library,
     locked: Option<&LockedSkill>,
     dev: &[String],
     drifted: &BTreeSet<String>,
@@ -252,9 +274,12 @@ fn update_block(
     if dev.iter().any(|d| d == asset) {
         return Some(UpdateBlock::DevMode);
     }
-    let (Some(_), Some(locked)) = (entry, locked) else {
+    let (Some(entry), Some(locked)) = (entry, locked) else {
         return Some(UpdateBlock::NoUpdate);
     };
+    if object_of(library, &entry.to_hash).is_none() {
+        return Some(UpdateBlock::Unavailable);
+    }
     (locked.pin.is_some() && !project.manifest.skills.contains_key(asset))
         .then_some(UpdateBlock::Bundle)
 }
@@ -408,18 +433,7 @@ impl Kernel {
         let mut out = Vec::new();
         for ((asset, to), entries) in groups {
             let first = entries[0];
-            let files = library
-                .locate(&crate::model::ContentHash(first.from_hash.clone()))
-                .ok()
-                .flatten()
-                .zip(
-                    library
-                        .locate(&crate::model::ContentHash(first.to_hash.clone()))
-                        .ok()
-                        .flatten(),
-                )
-                .map(|(a, b)| diff::diff_dirs(Some(&a), &b))
-                .unwrap_or_default();
+            let files = version_diff(&library, &first.from_hash, &first.to_hash);
             let scripts = files.iter().any(|f| f.script);
             let projects: Vec<String> = entries
                 .iter()
@@ -456,6 +470,7 @@ impl Kernel {
         &self,
         asset: &str,
         entry: &UpstreamEntry,
+        library: &Library,
         locks: &mut LockCache,
     ) -> Option<UpdateBlock> {
         let root = entry.project.as_path();
@@ -470,7 +485,15 @@ impl Kernel {
             .collect();
         let dev = project.local_declarations().dev;
         let locked = locks.get(root).and_then(|l| l.skills.get(asset));
-        update_block(&project, asset, Some(entry), locked, &dev, &drifted)
+        update_block(
+            &project,
+            asset,
+            Some(entry),
+            library,
+            locked,
+            &dev,
+            &drifted,
+        )
     }
 
     /// 检查器可更新块的数据（复用已加载的上游状态、资产库与锁缓存）。
@@ -491,19 +514,7 @@ impl Kernel {
                 &owned_library
             }
         };
-        let files = match (
-            library
-                .locate(&crate::model::ContentHash(entry.from_hash.clone()))
-                .ok()
-                .flatten(),
-            library
-                .locate(&crate::model::ContentHash(entry.to_hash.clone()))
-                .ok()
-                .flatten(),
-        ) {
-            (Some(a), Some(b)) => diff::diff_dirs(Some(&a), &b),
-            _ => Vec::new(),
-        };
+        let files = version_diff(library, &entry.from_hash, &entry.to_hash);
         let wanted = locks.canonical(root);
         let live: Vec<&UpstreamEntry> = state
             .live_cached(asset, &entry.to_commit, locks)
@@ -534,7 +545,7 @@ impl Kernel {
                     project: ProjectId(e.project.to_string_lossy().into_owned()),
                     name: crate::scanner::project_name(&e.project),
                     note: format!("{policy} · {mode}"),
-                    blocked: self.blocked_elsewhere(asset, e, locks),
+                    blocked: self.blocked_elsewhere(asset, e, library, locks),
                 }
             })
             .collect();
@@ -576,10 +587,12 @@ impl Kernel {
         let name = crate::scanner::project_name(root);
         let mut locks = LockCache::default();
         locks.insert(root, Some(lock.clone()));
+        let library = Library::open(&self.home)?;
         for asset in assets {
             let entry = state.for_project_cached(root, asset, &mut locks);
             let locked = lock.skills.get(asset);
-            if let Some(why) = update_block(project, asset, entry, locked, &dev, &drifted) {
+            if let Some(why) = update_block(project, asset, entry, &library, locked, &dev, &drifted)
+            {
                 let note = why.note(&name, asset);
                 out.skipped.push(note.text.clone());
                 builder.note(note);

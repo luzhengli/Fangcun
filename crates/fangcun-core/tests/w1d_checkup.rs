@@ -446,3 +446,192 @@ fn same_name_conflicts_and_truncation_are_reported_when_the_kernel_can_tell() {
     assert_eq!(truncated[0]["asset"], "AGENTS.md");
     assert!(truncated[0]["id"].as_str().unwrap().starts_with("trunc:"));
 }
+
+#[test]
+fn cross_project_findings_count_on_every_affected_project() {
+    let f = Fixture::new("w1d-cross");
+    let one = f.project("one", CLAUDE, SyncMode::Link);
+    let two = f.project("two", CLAUDE, SyncMode::Link);
+    for root in [&one, &two] {
+        write(
+            &root.join(".mcp.json"),
+            r#"{"mcpServers":{"api":{"command":"x","env":{"API_KEY":"sk-test-0123456789abcdefghij"}}}}"#,
+        );
+        write(&root.join(".agents/rules/broken.md"), "no frontmatter\n");
+        fs::create_dir_all(root.join(".claude/skills")).unwrap();
+        symlink("/nowhere/at/all", root.join(".claude/skills/gone")).unwrap();
+    }
+    let k = kernel(&f, &[&one, &two]);
+    let both = [one.to_str().unwrap(), two.to_str().unwrap()];
+    let ids = ["secret:mcp", "invalid-rule:antigravity", "unreadable:files"];
+
+    let first = report(&k);
+    for id in ids {
+        let finding = by_id(&first, id).unwrap_or_else(|| panic!("{id}: {first:#}"));
+        assert!(finding["project"].is_null(), "{id}");
+        assert_eq!(finding["projects"], serde_json::json!(both), "{id}");
+    }
+    for project in k.projects().unwrap() {
+        assert_eq!(project.pending, 3, "{}", project.name);
+    }
+    assert_eq!(k.overview().unwrap().pending, 3);
+
+    // 没了的项目从 `projects` 里剔掉；剔空了整条才去掉。
+    fs::remove_dir_all(&two).unwrap();
+    let after = report(&k);
+    for id in ids {
+        assert_eq!(
+            by_id(&after, id).unwrap()["projects"],
+            serde_json::json!([both[0]]),
+            "{id}"
+        );
+    }
+    fs::remove_dir_all(&one).unwrap();
+    let none = report(&k);
+    for id in ids {
+        assert!(by_id(&none, id).is_none(), "{id}");
+    }
+}
+
+#[test]
+fn repo_sources_do_not_keep_an_adopted_skill_pending() {
+    let f = Fixture::new("w1d-reposrc");
+    let one = f.project("one", CLAUDE, SyncMode::Link);
+    let repo = f.project_dir("repo");
+    skill(&f.home.join(".claude/skills/tdd"), "tdd", "body");
+    skill(&one.join(".claude/skills/tdd"), "tdd", "body");
+    skill(&repo.join("skills/tdd"), "tdd", "body");
+    let k = kernel(&f, &[&one, &repo]);
+
+    // 源目录不会被收录，不算进合并的份数。
+    let before = report(&k);
+    let finding = by_id(&before, "duplicate:tdd").unwrap();
+    assert_eq!(finding["metric"], "2", "{finding:#}");
+    assert_eq!(finding["impact"], "2 份 → 1 份");
+    assert!(finding["intro"].as_str().unwrap().contains("2 份副本"));
+
+    k.apply(&k.plan_finding("duplicate:tdd").unwrap()).unwrap();
+    for report in [report(&k), report(&kernel(&f, &[&one, &repo]))] {
+        assert!(
+            !pending(&report).iter().any(|x| x["id"] == "duplicate:tdd"),
+            "{:#}",
+            report["findings"]
+        );
+    }
+}
+
+#[test]
+fn one_installed_copy_of_a_repo_source_reads_sensibly() {
+    let f = Fixture::new("w1d-reposrc-one");
+    let repo = f.project_dir("repo");
+    skill(&f.home.join(".claude/skills/tdd"), "tdd", "body");
+    skill(&repo.join("skills/tdd"), "tdd", "body");
+    let report = report(&kernel(&f, &[&repo]));
+    let finding = by_id(&report, "duplicate:tdd").unwrap();
+    assert_eq!(finding["ready"], true);
+    assert_eq!(finding["metricNote"], "份安装副本可收录", "{finding:#}");
+    assert_eq!(finding["impact"], "收录 1 份");
+}
+
+#[test]
+fn without_sessions_the_project_page_claims_nothing_about_usage() {
+    let f = Fixture::new("w1d-resolver");
+    let root = f.project("demo", "\"claude-code\", \"codex\"", SyncMode::Link);
+    skill(&f.home.join(".claude/skills/loose"), "loose", "body");
+    skill(&f.home.join(".agents/skills/locked"), "locked", "body");
+    write(
+        &f.home.join(".agents/.skill-lock.json"),
+        r#"{"version":3,"skills":{"locked":{"source":"a/b","sourceType":"github","skillFolderHash":"x"}}}"#,
+    );
+    skill(&root.join(".claude/skills/mine"), "mine", "body");
+    write(
+        &root.join(".mcp.json"),
+        r#"{"mcpServers":{"api":{"command":"x"}}}"#,
+    );
+    let page = |tool: &str| {
+        let context = kernel(&f, &[&root])
+            .effective_context(&root, &ToolId::from(tool))
+            .unwrap();
+        serde_json::to_string(&context.items).unwrap()
+    };
+    for tool in ["claude-code", "codex"] {
+        let text = page(tool);
+        for claim in ["从未使用", "从未调用", "未触发", "没有触发"] {
+            assert!(!text.contains(claim), "{tool}: {claim}: {text}");
+        }
+        assert!(text.contains("没有近 30 天的使用数据"), "{tool}: {text}");
+    }
+
+    // 有会话记录的工具照常下结论；没有的那个仍然不下。
+    claude_session(&f, &root);
+    assert!(page("claude-code").contains("没有触发过"));
+    assert!(!page("codex").contains("本项目从未使用"));
+}
+
+#[test]
+fn project_rows_mark_inline_secrets_apart_from_migratable_ones() {
+    const ENV: &str = "sk-envv-0123456789abcdefghij";
+    const ARG: &str = "sk-args-0123456789abcdefghij";
+    const PASS: &str = "hunter2hunter2hunter2";
+    let f = Fixture::new("w1d-rows");
+    let root = f.project("demo", CLAUDE, SyncMode::Link);
+    write(
+        &root.join(".mcp.json"),
+        &format!(
+            r#"{{"mcpServers":{{"env":{{"command":"x","env":{{"API_KEY":"{ENV}"}}}},"cli":{{"command":"x","args":["--api-key","{ARG}"]}},"db":{{"url":"https://me:{PASS}@example.invalid/mcp"}}}}}}"#
+        ),
+    );
+    let context = kernel(&f, &[&root])
+        .effective_context(&root, &ToolId::from("claude-code"))
+        .unwrap();
+    let items = serde_json::to_value(&context.items).unwrap();
+    let row = |name: &str| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == name)
+            .unwrap()
+    };
+    // `hasPlaintextSecret` 仍然只指能一键迁移的。
+    assert_eq!(row("env")["hasPlaintextSecret"], true);
+    assert_eq!(row("env")["manualSecretFields"], serde_json::json!([]));
+    for (name, field) in [("cli", "args[1]"), ("db", "url")] {
+        assert_eq!(row(name)["hasPlaintextSecret"], false, "{name}");
+        assert_eq!(
+            row(name)["manualSecretFields"],
+            serde_json::json!([field]),
+            "{name}"
+        );
+        assert_eq!(row(name)["label"], "参数或地址里有明文凭据", "{name}");
+    }
+    let text = items.to_string();
+    for value in [ENV, ARG, PASS] {
+        assert!(!text.contains(value), "项目页数据里带了值");
+    }
+}
+
+#[test]
+fn secret_items_say_which_ones_need_manual_handling() {
+    let f = Fixture::new("w1d-manual");
+    let root = f.project("demo", CLAUDE, SyncMode::Link);
+    write(
+        &root.join(".mcp.json"),
+        r#"{"mcpServers":{"gh":{"command":"x","env":{"GITHUB_TOKEN":"ghp_w1d_env_0123456789abcdef"},"oauth":{"clientSecret":"w1d-oauth-secret-0123456789"}}}}"#,
+    );
+    let items = kernel(&f, &[&root])
+        .secret_finding_status("secret:mcp")
+        .unwrap();
+    let items = serde_json::to_value(items).unwrap();
+    let manual = |field: &str| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["field"] == field)
+            .unwrap()["manual"]
+            .clone()
+    };
+    assert_eq!(manual("env.GITHUB_TOKEN"), false);
+    assert_eq!(manual("oauth.clientSecret"), true);
+}

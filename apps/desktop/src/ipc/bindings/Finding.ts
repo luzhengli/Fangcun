@@ -57,6 +57,10 @@ asset?: string, kind?: AssetKind,
  */
 project?: ProjectId, 
 /**
+ * 受影响的全部项目（只属于一个的也在里面）；只和全局层有关的为空。项目角标按它数。
+ */
+projects?: Array<ProjectId>, 
+/**
  * 只和一个工具有关时是那个工具。
  */
 tool?: ToolId, 

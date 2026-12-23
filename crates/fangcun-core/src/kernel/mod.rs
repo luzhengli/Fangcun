@@ -880,7 +880,7 @@ impl Kernel {
                 let id = ProjectId(p.root.display().to_string());
                 let pending = pending::count_u32(
                     pending::pending_of(&report)
-                        .filter(|f| f.project.as_ref() == Some(&id))
+                        .filter(|f| f.projects.contains(&id))
                         .count(),
                 );
                 let state = if is_registered && !missing {

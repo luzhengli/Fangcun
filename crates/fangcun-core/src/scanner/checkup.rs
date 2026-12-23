@@ -144,6 +144,10 @@ pub struct Finding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub project: Option<ProjectId>,
+    /// 受影响的全部项目（只属于一个的也在里面）；只和全局层有关的为空。项目角标按它数。
+    #[serde(default)]
+    #[ts(optional, as = "Option<Vec<ProjectId>>")]
+    pub projects: Vec<ProjectId>,
     /// 只和一个工具有关时是那个工具。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -175,9 +179,23 @@ impl Finding {
             asset: None,
             kind: None,
             project: None,
+            projects: Vec::new(),
             tool: None,
             target: Some(target),
         }
+    }
+
+    /// 按涉及的每一项在哪里填 `project` 和 `projects`；全局层的传 `None`。
+    pub(crate) fn set_projects<'a>(&mut self, places: impl IntoIterator<Item = Option<&'a Path>>) {
+        let places: BTreeSet<Option<&Path>> = places.into_iter().collect();
+        self.projects = places
+            .iter()
+            .flatten()
+            .map(|root| ProjectId(root.display().to_string()))
+            .collect();
+        self.project = (places.len() == 1)
+            .then(|| self.projects.first().cloned())
+            .flatten();
     }
 }
 
@@ -371,17 +389,6 @@ fn location_label(path: &Path, project: Option<&Path>, home: &Path) -> String {
     display_path(path, home)
 }
 
-/// 所有条目都在同一个项目里时是那个项目；有全局层的、跨项目的为空。
-fn only_project<'a>(projects: impl IntoIterator<Item = Option<&'a Path>>) -> Option<ProjectId> {
-    let mut all: BTreeSet<Option<&Path>> = projects.into_iter().collect();
-    if all.len() != 1 {
-        return None;
-    }
-    all.pop_first()
-        .flatten()
-        .map(|root| ProjectId(root.display().to_string()))
-}
-
 /// 都是同一个工具时是那个工具。
 pub(crate) fn only_tool<'a>(tools: impl IntoIterator<Item = &'a ToolId>) -> Option<ToolId> {
     let mut all: BTreeSet<&ToolId> = tools.into_iter().collect();
@@ -435,10 +442,15 @@ fn duplicates(scan: &Scan, facts: &Facts, findings: &mut Vec<Finding>, extra: &m
     for (name, copies) in groups {
         let (repo, installed): (Vec<&SkillCopy>, Vec<&SkillCopy>) =
             copies.iter().partition(|c| sources.contains(&c.dir));
-        let managed: Vec<bool> = installed.iter().map(|c| is_managed(c, facts)).collect();
-        let unmanaged = managed.iter().filter(|m| !**m).count();
-        // 受管的几份背后是资产库里的正本，合起来只算一份。
-        let count = unmanaged + usize::from(unmanaged < installed.len()) + repo.len();
+        // 只有仓库源目录、没有安装的副本：不是能处理的重复，多个仓库的情况另有一条。
+        if installed.is_empty() {
+            continue;
+        }
+        let unmanaged = installed.iter().filter(|c| !is_managed(c, facts)).count();
+        // 能合并的份数：受管的几份背后是资产库里的正本，合起来只算一份；
+        // 仓库源目录不会被收录，不算。
+        let mergeable = unmanaged + usize::from(unmanaged < installed.len());
+        let count = mergeable + repo.len();
 
         let mut finding = Finding::new(
             format!("duplicate:{name}"),
@@ -447,8 +459,9 @@ fn duplicates(scan: &Scan, facts: &Facts, findings: &mut Vec<Finding>, extra: &m
         );
         finding.asset = Some(name.to_owned());
         finding.kind = Some(AssetKind::Skill);
-        finding.project = only_project(installed.iter().map(|c| c.project.as_deref()));
-        if count < 2 {
+        finding.set_projects(installed.iter().map(|c| c.project.as_deref()));
+        // 安装的副本全部受管：收录过了，剩下的仓库源目录不算重复。
+        if unmanaged == 0 {
             // 都已收录：不算重复。占位留给「已处理」和撤销，读的时候没处理记录就去掉。
             finding.title = format!("{name} 的副本都已收录");
             finding.intro = "扫到的副本都已收录。".to_owned();
@@ -467,20 +480,23 @@ fn duplicates(scan: &Scan, facts: &Facts, findings: &mut Vec<Finding>, extra: &m
             .unwrap_or_else(|| copies[0].hash.0.as_str());
         let same = copies.iter().filter(|c| c.hash.0 == majority).count();
         let forked = copies.len() - same;
-        *extra += count_u32(count - 1);
+        let same_installed = installed.iter().filter(|c| c.hash.0 == majority).count();
+        *extra += count_u32(mergeable.saturating_sub(1));
 
         finding.title = if forked > 0 {
             format!("{name} 有 {count} 份副本，{forked} 份内容已分化")
         } else {
             format!("{name} 有 {count} 份副本")
         };
-        finding.intro = if forked > 0 {
+        finding.intro = if mergeable < 2 {
+            "存入本机资产库统一管理，原位置自动换为软链。".to_owned()
+        } else if same_installed < installed.len() {
             format!(
-                "存入本机资产库统一管理。{same} 份相同的副本合并为同一版本，内容不同的另存为独立版本，原位置自动换为软链。"
+                "存入本机资产库统一管理。{same_installed} 份相同的副本合并为同一版本，内容不同的另存为独立版本，原位置自动换为软链。"
             )
         } else {
             format!(
-                "存入本机资产库统一管理。{count} 份副本内容完全一致，合并为同一份正本，原位置自动换为软链。"
+                "存入本机资产库统一管理。{mergeable} 份副本内容完全一致，合并为同一份正本，原位置自动换为软链。"
             )
         };
         if !repo.is_empty() {
@@ -510,9 +526,18 @@ fn duplicates(scan: &Scan, facts: &Facts, findings: &mut Vec<Finding>, extra: &m
                 }
             })
             .collect();
-        finding.metric = Some(count.to_string());
-        finding.metric_note = Some("份可合并为 1 份正本".to_owned());
-        finding.impact = Some(format!("{count} 份 → 1 份"));
+        finding.metric = Some(mergeable.to_string());
+        (finding.metric_note, finding.impact) = if mergeable < 2 {
+            (
+                Some("份安装副本可收录".to_owned()),
+                Some(format!("收录 {mergeable} 份")),
+            )
+        } else {
+            (
+                Some("份可合并为 1 份正本".to_owned()),
+                Some(format!("{mergeable} 份 → 1 份")),
+            )
+        };
         finding.brief = format!("{same} 份内容相同");
         finding.action = "收录到资产库".to_owned();
         finding.foot = "原位置换为受管软链，Agent 读取不变，事前自动备份。".to_owned();
@@ -561,6 +586,7 @@ fn repos(scan: &Scan, findings: &mut Vec<Finding>) {
         FindingCategory::Duplicate,
         FindingTarget::Library,
     );
+    finding.set_projects(shared.iter().map(|(repo, _)| Some(*repo)));
     finding.kind = Some(AssetKind::Skill);
     finding.metric = Some(shared.len().to_string());
     finding.metric_note = Some("个仓库存着相同的 skill".to_owned());
@@ -961,13 +987,13 @@ fn committed(file: &Path) -> bool {
 fn secret_locations(
     scan: &Scan,
     fields: impl Fn(&McpEntry) -> Vec<String>,
-) -> (Vec<FindingLocation>, usize, Option<ProjectId>) {
+) -> (Vec<FindingLocation>, usize, BTreeSet<PathBuf>) {
     // 按 (canonical_path, entry.key, field_path) 去重（QA-11），防止同一 `.mcp.json` 被多个适配器重复计数。
     let mut seen: BTreeSet<(PathBuf, String, String)> = BTreeSet::new();
     let mut in_head: BTreeMap<PathBuf, bool> = BTreeMap::new();
     let mut locations = Vec::new();
     let mut committed_count = 0;
-    let mut roots: BTreeSet<&Path> = BTreeSet::new();
+    let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
     for (root, per_tool) in &scan.project_items {
         for collected in per_tool.values() {
             for entry in collected.mcp.iter().filter(|m| m.scope == Scope::Project) {
@@ -983,7 +1009,7 @@ fn secret_locations(
                         .entry(canon_file.clone())
                         .or_insert_with(|| committed(&entry.file));
                     committed_count += usize::from(tracked);
-                    roots.insert(root);
+                    roots.insert(root.clone());
                     locations.push(FindingLocation {
                         path: location_label(&entry.file, entry.project.as_deref(), &scan.home),
                         detail: format!("{}.{field_path}", entry.key),
@@ -999,13 +1025,12 @@ fn secret_locations(
             }
         }
     }
-    let project = only_project(roots.into_iter().map(Some));
-    (locations, committed_count, project)
+    (locations, committed_count, roots)
 }
 
 fn secrets(scan: &Scan, findings: &mut Vec<Finding>) {
     // `env`、请求头与 `oauth.clientSecret`（G2 / 规则 9）：能迁进钥匙串的。
-    let (locations, tracked, project) = secret_locations(scan, |entry| {
+    let (locations, tracked, roots) = secret_locations(scan, |entry| {
         entry
             .plaintext_secret_fields()
             .into_iter()
@@ -1019,7 +1044,7 @@ fn secrets(scan: &Scan, findings: &mut Vec<Finding>) {
             FindingCategory::Secret,
             FindingTarget::SecretMigrate,
         );
-        finding.project = project;
+        finding.set_projects(roots.iter().map(|r| Some(r.as_path())));
         finding.kind = Some(AssetKind::Mcp);
         finding.metric = Some(count.to_string());
         finding.impact = Some(format!("{count} 处"));
@@ -1049,7 +1074,7 @@ fn secrets(scan: &Scan, findings: &mut Vec<Finding>) {
     }
 
     // 启动参数和地址里的凭据迁移动不了，单列，不给一键动作。
-    let (locations, _, project) = secret_locations(scan, McpEntry::inline_secret_fields);
+    let (locations, _, roots) = secret_locations(scan, McpEntry::inline_secret_fields);
     if locations.is_empty() {
         return;
     }
@@ -1059,7 +1084,7 @@ fn secrets(scan: &Scan, findings: &mut Vec<Finding>) {
         FindingCategory::Secret,
         FindingTarget::Project,
     );
-    finding.project = project;
+    finding.set_projects(roots.iter().map(|r| Some(r.as_path())));
     finding.kind = Some(AssetKind::Mcp);
     finding.metric = Some(count.to_string());
     finding.metric_note = Some("处明文凭据".to_owned());
@@ -1099,18 +1124,15 @@ fn invalid_rules(scan: &Scan, findings: &mut Vec<Finding>) {
         })
         .collect();
     let count = locations.len();
-    let project = only_project(broken.iter().map(|f| f.project.as_deref()));
-    let target = if project.is_some() {
-        FindingTarget::Project
-    } else {
-        FindingTarget::Global
-    };
     let mut finding = Finding::new(
         "invalid-rule:antigravity".to_owned(),
         FindingCategory::InvalidRule,
-        target,
+        FindingTarget::Global,
     );
-    finding.project = project;
+    finding.set_projects(broken.iter().map(|f| f.project.as_deref()));
+    if finding.project.is_some() {
+        finding.target = Some(FindingTarget::Project);
+    }
     finding.tool = only_tool(broken.iter().map(|f| &f.tool));
     finding.kind = Some(AssetKind::Instruction);
     finding.metric = Some(count.to_string());
@@ -1146,21 +1168,18 @@ fn truncated(scan: &Scan, facts: &Facts, findings: &mut Vec<Finding>) {
     }
     for (real_path, readers) in by_file {
         let file = readers[0];
-        let project = only_project(readers.iter().map(|f| f.project.as_deref()));
-        let target = if project.is_some() {
-            FindingTarget::Project
-        } else {
-            FindingTarget::Global
-        };
         let tools: BTreeSet<&str> = readers.iter().map(|f| scan.tool_name(&f.tool)).collect();
         let tools = tools.into_iter().collect::<Vec<_>>().join("、");
         let hash = crate::scanner::fsutil::hash_bytes(real_path.to_string_lossy().as_bytes());
         let mut finding = Finding::new(
             format!("trunc:{}:{}", short_hash(&hash.0), file.name),
             FindingCategory::Truncated,
-            target,
+            FindingTarget::Global,
         );
-        finding.project = project;
+        finding.set_projects(readers.iter().map(|f| f.project.as_deref()));
+        if finding.project.is_some() {
+            finding.target = Some(FindingTarget::Project);
+        }
         finding.tool = only_tool(readers.iter().map(|f| &f.tool));
         finding.asset = Some(file.name.clone());
         finding.kind = Some(AssetKind::Instruction);
@@ -1193,18 +1212,15 @@ fn unreadable(scan: &Scan, findings: &mut Vec<Finding>) {
             .max_by_key(|root| root.as_os_str().len())
     };
     let count = scan.unreadable.len();
-    let project = only_project(scan.unreadable.keys().map(|path| project_of(path)));
-    let target = if project.is_some() {
-        FindingTarget::Project
-    } else {
-        FindingTarget::Global
-    };
     let mut finding = Finding::new(
         "unreadable:files".to_owned(),
         FindingCategory::Unreadable,
-        target,
+        FindingTarget::Global,
     );
-    finding.project = project;
+    finding.set_projects(scan.unreadable.keys().map(|path| project_of(path)));
+    if finding.project.is_some() {
+        finding.target = Some(FindingTarget::Project);
+    }
     finding.metric = Some(count.to_string());
     finding.metric_note = Some("个文件读不出来".to_owned());
     finding.impact = Some(format!("{count} 个"));

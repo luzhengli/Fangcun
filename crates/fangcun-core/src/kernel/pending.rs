@@ -11,7 +11,7 @@ use super::Kernel;
 use super::upstream::{LockCache, UpstreamState};
 use crate::manifest::Lock;
 use crate::materializer::ledger::{Adopted, Ledger, PathKind};
-use crate::model::{AssetKind, ProjectId, Scope, ToolId};
+use crate::model::{AssetKind, Scope, ToolId};
 use crate::registry::RegisteredProject;
 use crate::scanner::fsutil::{canonical, hash_bytes};
 use crate::scanner::{
@@ -144,10 +144,14 @@ impl Kernel {
     /// 缓存的报告加上处理进度和现查的几类。所有「待处理数」都从它的结果里数。
     pub(super) fn live_report(&self, scan: &Scan, cached: &CheckupReport) -> CheckupReport {
         let mut report = self.with_progress(cached.clone());
-        // 扫描之后目录没了的项目不再算数。
-        report
-            .findings
-            .retain(|f| f.project.as_ref().is_none_or(|p| Path::new(&p.0).is_dir()));
+        // 扫描之后目录没了的项目不再算数；涉及的项目剔空了，整条才去掉。
+        report.findings.retain_mut(|f| {
+            if f.projects.is_empty() {
+                return true;
+            }
+            f.projects.retain(|p| Path::new(&p.0).is_dir());
+            !f.projects.is_empty()
+        });
         for finding in &mut report.findings {
             // 一键收录不了的重复，入口是资产库。
             if finding.category == FindingCategory::Duplicate && !finding.ready {
@@ -197,7 +201,7 @@ impl Kernel {
                 );
                 finding.asset = Some(asset.clone());
                 finding.kind = Some(AssetKind::Skill);
-                finding.project = Some(ProjectId(root.clone()));
+                finding.set_projects([Some(project.root.as_path())]);
                 finding.title = format!("{asset} 的本地文件被修改");
                 finding.intro =
                     format!("{} 里的 {} 与锁定版本不一致。", project.name, drifted.path);
@@ -253,8 +257,8 @@ impl Kernel {
                     FindingTarget::Upgrade,
                 );
                 let names: Vec<&str> = behind.iter().map(|(p, ..)| p.name.as_str()).collect();
+                finding.set_projects(behind.iter().map(|(p, ..)| Some(p.root.as_path())));
                 if let [(only, ..)] = behind.as_slice() {
-                    finding.project = Some(ProjectId(only.root.display().to_string()));
                     finding.title = format!("{asset} 有新版本");
                     finding.brief = only.name.clone();
                 } else {
@@ -331,7 +335,7 @@ impl Kernel {
                 );
                 finding.asset = Some(asset.to_owned());
                 finding.kind = Some(AssetKind::Skill);
-                finding.project = Some(ProjectId(root.clone()));
+                finding.set_projects([Some(project.root.as_path())]);
                 finding.tool = only_tool(tools.keys().copied());
                 finding.title = format!("{asset} 同名冲突：全局与 {}", project.name);
                 finding.intro = tools

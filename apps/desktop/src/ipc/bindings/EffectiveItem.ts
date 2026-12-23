@@ -127,4 +127,9 @@ lazy: boolean,
 /**
  * MCP 配置中含有疑似明文密钥（覆盖 `env`/`headers`/`oauth.clientSecret`，绝不暴露值）。
  */
-hasPlaintextSecret: boolean, };
+hasPlaintextSecret: boolean, 
+/**
+ * 只能手动改的明文凭据在哪些字段（`args[1]`、`url`），不带值。密钥迁移动不了它们，
+ * 所以不计入 `has_plaintext_secret`。
+ */
+manualSecretFields?: Array<string>, };

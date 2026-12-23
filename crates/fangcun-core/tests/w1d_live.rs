@@ -16,6 +16,12 @@ fn pending(report: &Value) -> Vec<&Value> {
         .collect()
 }
 
+fn affects(finding: &Value, project: &str) -> bool {
+    finding["projects"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|p| p == project))
+}
+
 fn of<'a>(report: &'a Value, category: &str) -> Vec<&'a Value> {
     pending(report)
         .into_iter()
@@ -58,24 +64,16 @@ fn drift_and_update_are_live_findings_and_every_count_agrees() {
     assert!(update[0]["project"].is_null());
     assert_eq!(update[0]["locations"].as_array().unwrap().len(), 2);
 
-    // 三处同一个数。
+    // 三处同一个数：总数按发现条数，项目角标按 `projects` 里有没有它。
     let total = pending(&report).len();
     assert_eq!(k.overview().unwrap().pending as usize, total);
-    let projects = k.projects().unwrap();
-    for project in &projects {
+    for project in &k.projects().unwrap() {
         let own = pending(&report)
             .iter()
-            .filter(|f| f["project"] == project.id.0.as_str())
+            .filter(|f| affects(f, &project.id.0))
             .count();
         assert_eq!(project.pending as usize, own, "{}", project.name);
     }
-    let outside = pending(&report)
-        .iter()
-        .filter(|f| f["project"].is_null())
-        .count();
-    let by_project: usize = projects.iter().map(|p| p.pending as usize).sum();
-    assert_eq!(by_project + outside, total);
-    assert!(by_project >= 1);
 
     // 实时结果不进扫描缓存：改回去就没了。
     write(&edited, &original);
@@ -94,4 +92,28 @@ fn drift_and_update_are_live_findings_and_every_count_agrees() {
     let gone = projects.iter().find(|p| p.name == "second").unwrap();
     assert!(gone.missing);
     assert_eq!(gone.pending, 0);
+}
+
+#[test]
+fn an_update_shared_by_two_projects_counts_on_both_badges() {
+    let f = fixture("w1d-shared-update");
+    let second = f.user_home.join("second");
+    fs::create_dir_all(second.join(".git")).unwrap();
+    register(&f, &[f.proj.clone(), second.clone()]);
+    let k = kernel(&f).with_command_dirs(Vec::new());
+    lock_and_sync(&k, &f.proj, &manifest("vendor", HARNESS));
+    lock_and_sync(&k, &second, &manifest("vendor", HARNESS));
+    write(&f.mine.join("harness/SKILL.md"), &format!("{SKILL}v2\n"));
+    commit_all(&f.mine, "two");
+    k.check_upstream().unwrap();
+
+    let report = serde_json::to_value(k.doctor().unwrap()).unwrap();
+    assert_eq!(of(&report, "update").len(), 1);
+    assert_eq!(k.overview().unwrap().pending, 1, "{report:#}");
+    let projects = k.projects().unwrap();
+    assert_eq!(projects.len(), 2);
+    for project in &projects {
+        assert_eq!(project.pending, 1, "{}", project.name);
+        assert!(affects(of(&report, "update")[0], &project.id.0));
+    }
 }

@@ -58,6 +58,10 @@ pub struct SecretFindingItem {
     pub already_stored_same: bool,
     /// 当前工具的迁移方式说明。
     pub tool_note: String,
+    /// 方寸不能自动迁、要手动处理。
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
+    pub manual: bool,
 }
 
 /// 用户针对某一条明文密钥指定的自定义引用名或覆写确认（过 IPC，绝不含明文值！）。
@@ -537,6 +541,7 @@ pub fn inspect_status(
             collision,
             already_stored_same,
             tool_note,
+            manual,
         });
     }
     Ok(out)
