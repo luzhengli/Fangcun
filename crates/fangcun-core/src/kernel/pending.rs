@@ -183,7 +183,7 @@ impl Kernel {
         // 扫描之后目录没了的项目不再算数；只和它有关的发现整条去掉。
         report
             .findings
-            .retain_mut(crate::scanner::forget_missing_projects);
+            .retain_mut(|f| crate::scanner::forget_missing_projects(f, &self.user_home));
         for finding in &mut report.findings {
             // 一键收录不了的重复，入口是资产库。
             if finding.category == FindingCategory::Duplicate && !finding.ready {

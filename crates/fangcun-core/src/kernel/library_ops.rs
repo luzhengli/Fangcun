@@ -226,10 +226,7 @@ impl Kernel {
                     .values()
                     .any(|c| crate::materializer::adopt::keeps_files(c).unwrap_or(false));
                 if keeps {
-                    finding.intro = finding.intro.replace(
-                        "原位置自动换为软链",
-                        "拷入仓库的项目保留实体文件，其余位置换为软链",
-                    );
+                    finding.say_files_are_kept();
                     finding.foot =
                         "拷入仓库的项目保留实体文件，其余位置换为受管软链，事前自动备份。"
                             .to_owned();

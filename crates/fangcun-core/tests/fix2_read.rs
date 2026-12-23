@@ -1,10 +1,17 @@
 //! 第二轮审查修复（读取一侧）。
 
+mod w1c_common;
+
+use std::fs;
 use std::path::PathBuf;
 
-use fangcun_core::model::{ContentHash, Scope, ToolId};
+use fangcun_core::Kernel;
+use fangcun_core::model::{ContentHash, Scope, SyncMode, ToolId};
 use fangcun_core::resolver::mcp_command;
-use fangcun_core::scanner::McpEntry;
+use fangcun_core::scanner::{Finding, McpEntry};
+use w1c_common as c;
+
+const CLAUDE: &str = "\"claude-code\"";
 
 /// 带 `sk-` 前缀、够长的假密钥，不是任何真实 token 的形状。
 const FAKE: &str = "sk-test-fake-value-for-unit-test";
@@ -167,4 +174,122 @@ fn ordinary_addresses_and_arguments_are_shown_as_written() {
         assert_eq!(shown_arg(arg), format!("npx {arg}"));
         assert_eq!(shown_url(arg), arg);
     }
+}
+
+// ───────────── 4：项目目录没了以后的发现 ─────────────
+
+fn found(k: &Kernel, id: &str) -> Option<Finding> {
+    k.doctor()
+        .unwrap()
+        .findings
+        .into_iter()
+        .find(|f| f.id == id)
+}
+
+#[test]
+fn a_duplicate_left_with_one_copy_is_dropped() {
+    let f = c::Fixture::new("f2-single-copy");
+    let one = f.project("one", CLAUDE, SyncMode::Link);
+    let two = f.project("two", CLAUDE, SyncMode::Link);
+    for root in [&one, &two] {
+        c::skill(&root.join(".claude/skills/tdd"), "tdd", "body");
+    }
+    let k = f.kernel(&[&one, &two]);
+    assert!(found(&k, "duplicate:tdd").is_some());
+    fs::remove_dir_all(&two).unwrap();
+    assert!(found(&k, "duplicate:tdd").is_none(), "只剩一份，不算重复");
+}
+
+#[test]
+fn a_kept_duplicate_is_counted_from_what_is_left() {
+    let f = c::Fixture::new("f2-recount");
+    let one = f.project("one", CLAUDE, SyncMode::Link);
+    let two = f.project("two", CLAUDE, SyncMode::Link);
+    let three = f.project("three", CLAUDE, SyncMode::Link);
+    c::skill(&f.home.join(".claude/skills/tdd"), "tdd", "new");
+    c::skill(&one.join(".claude/skills/tdd"), "tdd", "new");
+    // 分化的两份占多数，删掉以后多数换边。
+    for root in [&two, &three] {
+        c::skill(&root.join(".claude/skills/tdd"), "tdd", "old");
+    }
+    c::skill(&f.home.join(".agents/skills/tdd"), "tdd", "old");
+    let k = f.kernel(&[&one, &two, &three]);
+    let before = found(&k, "duplicate:tdd").unwrap();
+    assert_eq!(before.title, "tdd 有 5 份副本，2 份内容已分化");
+    fs::remove_dir_all(&two).unwrap();
+    fs::remove_dir_all(&three).unwrap();
+    let after = found(&k, "duplicate:tdd").unwrap();
+    assert_eq!(after.locations.len(), 3);
+    assert_eq!(after.title, "tdd 有 3 份副本，1 份内容已分化");
+    assert_eq!(after.metric.as_deref(), Some("3"));
+    assert_eq!(after.impact.as_deref(), Some("3 份 → 1 份"));
+    assert_eq!(after.brief, "2 份内容相同");
+    assert!(after.intro.contains("2 份相同的副本"), "{}", after.intro);
+    let notes: Vec<&str> = after.locations.iter().map(|l| l.note.as_str()).collect();
+    assert_eq!(
+        notes.iter().filter(|n| **n == "相同").count(),
+        2,
+        "{notes:?}"
+    );
+    assert_eq!(
+        notes.iter().filter(|n| **n == "内容分化").count(),
+        1,
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_deleted_repo_leaves_the_shared_repo_finding() {
+    let f = c::Fixture::new("f2-repos");
+    let repos = ["alpha", "beta", "gamma"].map(|name| {
+        let root = f.project_dir(name);
+        c::skill(&root.join("skills/tdd"), "tdd", "body");
+        root
+    });
+    let [alpha, beta, gamma] = &repos;
+    let k = f.kernel(&[alpha, beta, gamma]);
+    assert_eq!(found(&k, "duplicate:repos").unwrap().locations.len(), 3);
+
+    fs::remove_dir_all(gamma).unwrap();
+    let two = found(&k, "duplicate:repos").unwrap();
+    let paths: Vec<&str> = two.locations.iter().map(|l| l.path.as_str()).collect();
+    assert_eq!(paths, ["~/code/alpha", "~/code/beta"]);
+    assert_eq!(two.title, "2 个仓库存放着相同的 skill");
+    assert_eq!(two.intro, "同一批 skill 出现在 2 个仓库里。");
+    assert_eq!(two.metric.as_deref(), Some("2"));
+    assert_eq!(two.impact.as_deref(), Some("2 个仓库"));
+
+    fs::remove_dir_all(beta).unwrap();
+    assert!(found(&k, "duplicate:repos").is_none(), "只剩一个仓库");
+}
+
+#[test]
+fn secret_counts_follow_the_projects_that_are_left() {
+    let f = c::Fixture::new("f2-secret-count");
+    let one = f.project("one", CLAUDE, SyncMode::Link);
+    let two = f.project("two", CLAUDE, SyncMode::Link);
+    for root in [&one, &two] {
+        c::write(
+            &root.join(".mcp.json"),
+            &format!(
+                "{{\"mcpServers\":{{\"api\":{{\"command\":\"npx\",\"args\":[\"--token={FAKE}\"],\
+                 \"env\":{{\"API_TOKEN\":\"{FAKE}\"}}}}}}}}"
+            ),
+        );
+    }
+    let k = f.kernel(&[&one, &two]);
+    assert_eq!(
+        found(&k, "secret:mcp").unwrap().metric.as_deref(),
+        Some("2")
+    );
+    fs::remove_dir_all(&two).unwrap();
+
+    let secret = found(&k, "secret:mcp").unwrap();
+    assert_eq!(secret.title, "1 处项目 MCP 配置里有明文密钥，尚未提交");
+    assert_eq!(secret.metric.as_deref(), Some("1"));
+    assert_eq!(secret.impact.as_deref(), Some("1 处"));
+    let inline = found(&k, "secret-inline:mcp").unwrap();
+    assert_eq!(inline.title, "1 处 MCP 启动参数或地址里有明文凭据");
+    assert_eq!(inline.metric.as_deref(), Some("1"));
+    assert_eq!(inline.impact.as_deref(), Some("1 处"));
 }
