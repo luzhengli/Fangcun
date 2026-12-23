@@ -161,18 +161,29 @@ export function errorText(error: unknown): string {
 }
 
 /** 内核文案里已经写明磁盘现状的说法。 */
-const DISK_STATE_RE = /磁盘没有变化|请检查当前状态|补偿恢复|未执行任何写入|没有写入/;
+const DISK_STATE_RE = /磁盘没有变化|没有改动|请检查当前状态|补偿恢复|未执行任何写入|没有写入/;
+
+/** 内核在动磁盘之前就拒绝的错误。只有这些能由界面说「磁盘没有变化」。 */
+const REFUSED_BEFORE_WRITE = new Set([
+  "read-only",
+  "out-of-scope",
+  "stale-plan",
+  "plan-not-found",
+  "blocked",
+  "frozen",
+  "busy",
+]);
 
 /**
  * 写入（`applyPlan`）失败时的一句话：失败的对象、原因、磁盘现在的样子（7.8）。
- * 内核应用失败会按快照还原，还原不了时它自己会写明；只有非内核错误说不准磁盘状态。
+ * 以内核写的为准；内核没写时，只有写入前就拒绝的错误能说「没有变化」，其余写「未知」。
  *
  * 用法：`showError(describeWriteFailure("写入 demo 的改动失败", err))`。
  */
 export function describeWriteFailure(subject: string, error: unknown): string {
   const reason = errorText(error).replace(/。$/, "");
   if (DISK_STATE_RE.test(reason)) return `${subject}：${reason}`;
-  const fromKernel = error instanceof IpcError && error.code !== "internal";
-  const disk = fromKernel ? "磁盘没有变化" : "磁盘是否已改动未知，请到时光机核对";
+  const refused = error instanceof IpcError && REFUSED_BEFORE_WRITE.has(error.code);
+  const disk = refused ? "磁盘没有变化" : "磁盘是否已改动未知，请到时光机核对";
   return `${subject}：${reason}。${disk}`;
 }

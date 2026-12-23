@@ -252,7 +252,7 @@ function detectScenarioFromEnv(): "daily" | "empty" | "readonly" {
 function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureState {
   if (scenario === "empty") {
     return {
-      settings: { readOnly: false, snapshotDays: 30, snapshotKeep: 20, notifyDrift: true },
+      settings: { readOnly: false, snapshotDays: 30, snapshotKeep: 20, notifyDrift: false },
       projects: [],
       globalItems: [],
       libraryRows: [],
@@ -273,7 +273,7 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
       readOnly: scenario === "readonly",
       snapshotDays: 30,
       snapshotKeep: 20,
-      notifyDrift: true,
+      notifyDrift: false,
     },
     projects: [
       {

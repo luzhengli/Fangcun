@@ -37,6 +37,18 @@ const handlers: Partial<Commands> = {
   plan_drift: ({ projectRoot, asset, choice }) =>
     fixtureStore.planDrift(projectRoot, asset, choice),
   check_upstream: () => fixtureStore.checkUpstream(),
+  last_upstream_check: () => null,
+  upstream_errors: () => [],
+  settings_issue: () => null,
+  unregistered_targets: ({ targets }) => {
+    const known = new Set(
+      fixtureStore
+        .projects()
+        .filter((p) => p.registered)
+        .map((p) => p.id),
+    );
+    return targets.filter((t) => !known.has(t));
+  },
   plan_remove_global: ({ tool, items }) =>
     fixtureStore.planAdoptAndRemoveGlobal({ type: "single-tool", tool }, items),
   plan_demote_global: ({ assets, projects }) => fixtureStore.planDemoteGlobal(assets, projects),

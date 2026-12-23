@@ -15,7 +15,10 @@ function createQueryClient() {
         gcTime: SESSION_GC_MS,
         retry: false,
         refetchOnWindowFocus: false,
+        // 查的是本机内核，断网时也照常查。默认值会在离线时暂停，页面一直停在读取中。
+        networkMode: "always",
       },
+      mutations: { networkMode: "always" },
     },
   });
 }

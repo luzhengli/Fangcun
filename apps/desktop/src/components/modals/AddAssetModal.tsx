@@ -30,6 +30,8 @@ export interface AddAssetModalProps {
   defaultProjectRoot: string | null;
   defaultTab?: "local" | "market" | "custom-mcp";
   onClose: () => void;
+  /** 从某一项点进来时预选它。 */
+  asset?: string;
 }
 
 /**

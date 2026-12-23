@@ -33,15 +33,16 @@ export function ModalHost() {
         <AddAssetModal
           defaultProjectRoot={modal.defaultProjectRoot}
           defaultTab={modal.defaultTab}
+          asset={modal.asset}
           onClose={closeModal}
         />
       );
     case "onboard":
       return (
         <OnboardModal
-          projectRoot={modal.projectRoot ?? "/Users/dev/code/fresh-app"}
+          projectRoot={modal.projectRoot}
           projectName={modal.projectName ?? "新项目"}
-          projectPathDisplay={modal.projectPath ?? modal.projectRoot ?? ""}
+          projectPathDisplay={modal.projectPath ?? modal.projectRoot}
           onClose={closeModal}
         />
       );
@@ -98,6 +99,8 @@ export function ModalHost() {
           location={modal.location}
           sharedDir={modal.sharedDir}
           findingId={modal.findingId}
+          assetKind={modal.assetKind}
+          projectRoot={modal.projectRoot}
           onClose={closeModal}
         />
       );

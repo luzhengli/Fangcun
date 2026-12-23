@@ -27,6 +27,8 @@ export function BackupKeepModal({
   location: string;
   sharedDir?: string | null;
   findingId?: string | null;
+  assetKind?: AssetKind;
+  projectRoot?: string | null;
   onClose: () => void;
 }) {
   const client = useQueryClient();

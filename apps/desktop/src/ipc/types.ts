@@ -48,6 +48,7 @@ import type { SecretRefOverride } from "./bindings/SecretRefOverride";
 import type { SettingsForm } from "./bindings/SettingsForm";
 import type { SnapshotId } from "./bindings/SnapshotId";
 import type { SyncMode } from "./bindings/SyncMode";
+import type { Timestamp } from "./bindings/Timestamp";
 import type { ToolId } from "./bindings/ToolId";
 import type { ToolInfo } from "./bindings/ToolInfo";
 import type { ToolUsage } from "./bindings/ToolUsage";
@@ -102,6 +103,7 @@ export type {
   SettingsForm,
   SnapshotId,
   SyncMode,
+  Timestamp,
   ToolId,
   ToolInfo,
   ToolUsage,

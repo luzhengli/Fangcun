@@ -29,8 +29,10 @@ export type ActiveModalState =
       kind: "add-asset";
       defaultProjectRoot: string | null;
       defaultTab?: "local" | "market" | "custom-mcp";
+      /** 从某一项点进来时预选它。 */
+      asset?: string;
     }
-  | { kind: "onboard"; projectRoot: string | null; projectName?: string; projectPath?: string }
+  | { kind: "onboard"; projectRoot: string; projectName?: string; projectPath?: string }
   | { kind: "drift"; projectRoot: string; asset: string; itemName: string }
   | { kind: "upgrade"; projectRoot: string; asset: string; itemName: string }
   | {
@@ -58,6 +60,10 @@ export type ActiveModalState =
       location: string;
       sharedDir?: string | null;
       findingId?: string | null;
+      /** 缺省按 skill 说明；MCP 改的是配置条目，不换软链。 */
+      assetKind?: AssetKind;
+      /** 只收这个项目里的那一份。 */
+      projectRoot?: string | null;
     }
   | { kind: "bind-source"; asset: string; assetKind: AssetKind; currentSource?: string | null }
   | { kind: "mode-switch"; projectRoot: string; projectName: string; currentMode: SyncMode }
