@@ -490,12 +490,7 @@ impl Kernel {
                 (None, AssetKind::Mcp) => {
                     let command = latest
                         .and_then(|v| library.read_mcp(&v.hash).ok().flatten())
-                        .map(|spec| {
-                            std::iter::once(spec.command)
-                                .chain(spec.args)
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
+                        .map(|spec| crate::resolver::command_text(&spec.command, &spec.args))
                         .unwrap_or_default();
                     let group = if command.starts_with("npx ") {
                         SourceGroup::Npm
@@ -694,15 +689,7 @@ impl Kernel {
             let local = mcp_entries.iter().copied().find(|e| e.command.is_some());
             let (adoptable, adopt_blocked, source, summary, has_scripts) = match local {
                 Some(entry) => {
-                    let cmd = entry
-                        .command
-                        .as_deref()
-                        .map(|c| {
-                            std::iter::once(c)
-                                .chain(entry.args.iter().map(String::as_str))
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
+                    let cmd = crate::resolver::mcp_command(entry)
                         .unwrap_or_else(|| display_path(&entry.file, &home));
                     (
                         true,
@@ -714,9 +701,7 @@ impl Kernel {
                     )
                 }
                 None => {
-                    let url = first
-                        .url
-                        .clone()
+                    let url = crate::resolver::mcp_command(first)
                         .unwrap_or_else(|| display_path(&first.file, &home));
                     (
                         false,
