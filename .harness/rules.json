@@ -215,7 +215,7 @@
     },
     {
       "id": "P-09",
-      "text": "Codex 固定 gpt-6.1-terra、思考 max，命令接 < /dev/null，只写证据目录",
+      "text": "操控桌面用 agy，型号固定 gemini-4-neon-high，命令接 < /dev/null，只写证据目录",
       "source": "AGENTS.md#Computer use",
       "level": 5,
       "guard": "AGENTS.md 常驻",
@@ -229,11 +229,11 @@
           "ref": "Codex 越界改了五份文档"
         }
       ],
-      "next": "包装脚本 `pnpm codex <任务书> <证据目录>`，参数写死（第 1 档）"
+      "next": "R-06 走通后做包装脚本，参数写死（第 1 档）"
     },
     {
       "id": "P-10",
-      "text": "派子代理、Codex 的任务书写明能改哪些文件、结果放哪",
+      "text": "派子代理、agy 的任务书写明能改哪些文件、结果放哪",
       "source": "docs/WORKFLOW.md#任务书",
       "level": 6,
       "guard": "只有文字",
