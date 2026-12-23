@@ -1377,7 +1377,7 @@ function computeFindings(): FindingExt[] {
       if (it.drift?.active) {
         list.push({
           id: `drift:${p.id}:${it.name}`,
-          category: "detached",
+          category: "drift",
           title: `${it.name} 本地有修改${it.drift.concurrentUpstream ? "（上游另有新版）" : ""}`,
           status: "pending",
           intro: `改动 +${it.drift.add} −${it.drift.del} 行 · 共享正本波及 ${it.drift.sharedAffected.length} 个项目`,
@@ -1390,13 +1390,18 @@ function computeFindings(): FindingExt[] {
           metricNote: null,
           impact: `+${it.drift.add} −${it.drift.del}`,
           brief: `${p.name} · 共享正本波及 ${it.drift.sharedAffected.length} 个项目`,
+          target: "drift",
+          asset: it.name,
+          kind: "skill",
+          project: p.id,
+          projects: [p.id],
           projectRoot: p.id,
         });
       }
       if (it.update?.active) {
         list.push({
           id: `update:${p.id}:${it.name}`,
-          category: "inconsistent",
+          category: "update",
           title: `${it.name} 上游发布新版 ${it.update.to}${it.update.hasScripts ? "（含脚本变更）" : ""}`,
           status: "pending",
           intro: "可按各项目版本策略逐一勾选升级，绝不误动其他未处理的本地改动。",
@@ -1416,13 +1421,18 @@ function computeFindings(): FindingExt[] {
           metricNote: null,
           impact: `${it.update.from} → ${it.update.to}`,
           brief: `${p.name} · 可按项目逐一勾选`,
+          target: "upgrade",
+          asset: it.name,
+          kind: "skill",
+          project: p.id,
+          projects: [p.id],
           projectRoot: p.id,
         });
       }
       if (it.isConflict) {
         list.push({
           id: `conflict:${p.id}:${it.name}`,
-          category: "duplicate",
+          category: "conflict",
           title: `${it.name} 同名冲突（全局 ${it.conflictGlobalVer} vs 项目 ${it.conflictProjectVer}）`,
           status: "pending",
           intro: "Claude Code 全局盖项目；Codex 双份加载；Antigravity 项目优先。",
@@ -1435,6 +1445,11 @@ function computeFindings(): FindingExt[] {
           metricNote: null,
           impact: "同名双份",
           brief: `${p.name} · 三工具覆盖顺序不同`,
+          target: "conflict",
+          asset: it.name,
+          kind: "skill",
+          project: p.id,
+          projects: [p.id],
           projectRoot: p.id,
         });
       }
@@ -1454,13 +1469,18 @@ function computeFindings(): FindingExt[] {
           metricNote: null,
           impact: "未加载",
           brief: `${p.name} · 缺少合法 trigger 声明`,
+          target: "project",
+          kind: "instruction",
+          tool: "antigravity",
+          project: p.id,
+          projects: [p.id],
           projectRoot: p.id,
         });
       }
       if (it.truncated) {
         list.push({
           id: `trunc:${p.id}:${it.name}`,
-          category: "inconsistent",
+          category: "truncated",
           title: `${it.name} 超过指令大小上限将被截断`,
           status: "pending",
           intro: `当前 ${it.byteSizeLabel ?? "38.4 KiB"}（Codex 上限 32 KiB · Antigravity 单文件上限 24 KB）`,
@@ -1473,6 +1493,11 @@ function computeFindings(): FindingExt[] {
           metricNote: null,
           impact: "尾部截断",
           brief: `${p.name} · 建议拆分为按需规则或技能`,
+          target: "project",
+          asset: it.name,
+          kind: "instruction",
+          project: p.id,
+          projects: [p.id],
           projectRoot: p.id,
         });
       }
@@ -1494,6 +1519,10 @@ function computeFindings(): FindingExt[] {
           metricNote: null,
           impact: "明文风险",
           brief: `${p.name} · 可一键安全迁入钥匙串`,
+          target: "secret-migrate",
+          kind: "mcp",
+          project: p.id,
+          projects: [p.id],
           projectRoot: p.id,
         });
       }
@@ -1683,9 +1712,9 @@ function registerPlan(
 export const fixtureStore = {
   tools(): ToolInfo[] {
     return [
-      { id: "claude-code", name: "Claude Code", support: "full" },
-      { id: "codex", name: "Codex", support: "full" },
-      { id: "antigravity", name: "Antigravity", support: "full" },
+      { id: "claude-code", name: "Claude Code", support: "full", detected: true },
+      { id: "codex", name: "Codex", support: "full", detected: true },
+      { id: "antigravity", name: "Antigravity", support: "full", detected: true },
     ];
   },
 

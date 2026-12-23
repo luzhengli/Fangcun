@@ -12,7 +12,7 @@ import {
   resetStores,
 } from "./testKit";
 
-const WELCOME = /接入第一个本地项目/;
+const WELCOME = /接入第一个项目/;
 
 describe("项目页：读取中、失败、空", () => {
   beforeEach(resetStores);

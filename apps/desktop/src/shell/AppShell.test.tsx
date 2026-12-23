@@ -157,10 +157,10 @@ describe("方案 B 窗口骨架与全局快捷键", () => {
     renderApp("/");
 
     expect(
-      await screen.findByText(/已检测到本机工具：Claude Code · Codex · Antigravity/),
+      await screen.findByText("本机检测到：Claude Code · Codex · Antigravity"),
     ).toBeInTheDocument();
-    expect(screen.getByText("接入第一个本地项目")).toBeInTheDocument();
-    expect(screen.getByText("安装第一个技能或 MCP")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "接入第一个项目" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "添加技能或 MCP" })).toBeInTheDocument();
   });
 
   it("侧栏为有待写入草稿的项目显示「待写 N」徽标，且按项目隔离", async () => {
