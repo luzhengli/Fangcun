@@ -44,7 +44,7 @@ mod library_ops;
 pub use crate::materializer::secret_migrate::{SecretFindingItem, SecretRefOverride};
 pub use library_ops::{AssetHit, CustomMcpInput, GlobalRemoveScope, HitOrigin, LocalSourceInfo};
 mod upstream;
-pub use upstream::{Updatable, UpstreamReport};
+pub use upstream::{Updatable, UpdateBlock, UpstreamReport};
 mod library_view;
 mod manifest_view;
 pub use library_view::{
@@ -1777,6 +1777,7 @@ impl Kernel {
             builder.depends_on(&manifest_file);
         }
         let _ = builder.planned_bytes(&lock_file);
+        let _ = builder.planned_bytes(&self.home.sources_file());
 
         let library = Library::open(&self.home)?;
         let sources = self.sources_preview();
@@ -1870,6 +1871,13 @@ impl Kernel {
                 None => lock_counts(&lock),
             };
             builder.write_file(&lock_file, lock_text.into_bytes(), detail)?;
+        }
+        if let Some((names, text)) = sources.take_bound()? {
+            builder.write_file(
+                &self.home.sources_file(),
+                text.into_bytes(),
+                format!("记下本机来源 {}", names.join("、")),
+            )?;
         }
         if !already {
             let _ = builder.planned_bytes(&self.home.projects_file());
@@ -2071,7 +2079,8 @@ impl Kernel {
         builder.depends_on(&file);
         let previous = Lock::load(project_root)?;
         let library = Library::open(&self.home)?;
-        let sources = self.sources_preview();
+        // 只有 `fangcun lock` 把本地来源的新内容带进锁。
+        let sources = self.sources_preview().refreshing_local();
         let lock = crate::resolver::resolve_lock(&project, previous.as_ref(), &sources, &library)?;
         let text = lock.to_toml()?;
         let name = project_root.file_name().map_or_else(
@@ -2092,6 +2101,9 @@ impl Kernel {
                 text.into_bytes(),
                 lock_summary(previous.as_ref(), &lock),
             )?;
+        }
+        for note in sources.take_notes() {
+            builder.note(crate::model::PlanNote::info(note));
         }
         builder.defer_ingests(sources.take_deferred());
         Ok(self.issue(builder))
@@ -2192,6 +2204,8 @@ impl Kernel {
                 _ => None,
             })
             .collect();
+        // 要升的项全部被跳过时返回错误，不出空计划。
+        let (mut upgraded, mut skipped) = (0usize, Vec::new());
         if !edits.is_empty() {
             let file = project_root.join(crate::paths::MANIFEST_FILE);
             let text = std::fs::read_to_string(&file).map_err(|source| Error::Io {
@@ -2203,7 +2217,7 @@ impl Kernel {
             let mut edited = crate::manifest::apply_edits(origin, &text, edits)?;
             // 升级（6.3「可更新」）：pin 的项改清单，锁换到上游那一版。
             let assets: Vec<String> = upgrades.iter().map(|(a, _)| (*a).clone()).collect();
-            let rows = self.apply_upgrades(
+            let outcome = self.upgrade_lock(
                 &mut builder,
                 project_root,
                 &project,
@@ -2211,6 +2225,9 @@ impl Kernel {
                 &mut lock,
                 &assets,
             )?;
+            upgraded += outcome.rows.len();
+            skipped.extend(outcome.skipped);
+            let rows = outcome.rows;
             if edited != text {
                 project.manifest = crate::manifest::parse_manifest(origin, &edited)?;
                 let detail = edits
@@ -2253,11 +2270,24 @@ impl Kernel {
                 if crate::scanner::fsutil::canonical(&root) == wanted {
                     continue;
                 }
-                self.upgrade_into(&mut builder, &root, &[(*asset).clone()], &library, &sources)?;
+                let assets = [(*asset).clone()];
+                let outcome =
+                    self.upgrade_project(&mut builder, &root, &assets, &library, &sources)?;
+                upgraded += outcome.rows.len();
+                skipped.extend(outcome.skipped);
             }
+        }
+        if upgraded == 0 && !upgrades.is_empty() && upgrades.len() == edits.len() {
+            return Err(Error::Blocked(format!(
+                "没有升级任何项。{}",
+                skipped.join("；")
+            )));
         }
         if let [(asset, _)] = upgrades.as_slice() {
             builder.subject((*asset).clone(), None);
+        }
+        for note in sources.take_notes() {
+            builder.note(crate::model::PlanNote::info(note));
         }
         builder.defer_ingests(sources.take_deferred());
         Ok(self.issue(builder))

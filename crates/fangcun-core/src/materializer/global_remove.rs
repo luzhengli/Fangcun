@@ -302,6 +302,7 @@ pub fn plan(input: &RemoveInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     }
 
     // 收编台账里这些位置不再是受管链接。
+    let _ = builder.planned_bytes(&Adopted::file(input.home));
     let mut ledger = Adopted::load(input.home)?;
     let before = ledger.links.len();
     ledger.links.retain(|l| !removed_dirs.contains(&l.path));

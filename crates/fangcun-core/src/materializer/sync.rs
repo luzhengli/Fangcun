@@ -92,6 +92,7 @@ pub fn plan(input: &SyncInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         )));
     }
     let mode = project.manifest.project.mode.unwrap_or(SyncMode::Link);
+    let _ = builder.planned_bytes(&Ledger::file(input.home, root));
     let old = Ledger::load(input.home, root)?;
     let mut state = Run {
         input,
@@ -1314,7 +1315,13 @@ impl Run<'_, '_> {
             return Ok(());
         }
         let path = root.join(".gitignore");
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = self.builder.planned_bytes(&path);
+        // 读不了（没权限、不是 UTF-8）时停下，不能当成空文件整份覆盖。
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(source) => return Err(Error::Io { path, source }),
+        };
         let mut block = vec![IGNORE_BEGIN.to_owned()];
         block.extend(self.ignored.iter().cloned());
         block.push(IGNORE_END.to_owned());
@@ -1379,13 +1386,23 @@ fn ensure_object(
         .commit
         .as_ref()
         .map(|c| VersionPolicy::Pin(c.clone()));
-    let resolved = sources.resolve_skill(
-        library,
-        name,
-        &SourceRef(locked.source.clone()),
-        policy.as_ref(),
-        Some(&locked.path),
-    )?;
+    let resolve = |policy: Option<&VersionPolicy>| {
+        sources.resolve_skill(
+            library,
+            name,
+            &SourceRef(locked.source.clone()),
+            policy,
+            Some(&locked.path),
+        )
+    };
+    // 跟着来源目录走的本地来源：记下的提交这台机器上没有（没拉到、历史改写过）时看目录现在的内容，
+    // 哈希照样要对上。
+    let follows_dir =
+        locked.pin.is_none() && locked.track.is_none() && locked.source.starts_with("local:");
+    let resolved = match resolve(policy.as_ref()) {
+        Err(_) if follows_dir && policy.is_some() => resolve(None)?,
+        other => other?,
+    };
     if resolved.version.hash != locked.hash {
         return Err(Error::Source(format!(
             "{name}：从 {} 取到的内容和锁里的哈希对不上（7.5），可能被改过",

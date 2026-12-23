@@ -391,7 +391,11 @@ impl Kernel {
             }
         }
         state.errors = errors.into_iter().collect();
-        state.save(&self.home)?;
+        {
+            // 联网查完才拿锁，不让别的进程等网络。
+            let _lock = self.write_lock()?;
+            state.save(&self.home)?;
+        }
 
         // 按资产和目标版本归组；新出现的记一条待处理。
         let mut groups: BTreeMap<(String, String), Vec<&UpstreamEntry>> = BTreeMap::new();
@@ -447,6 +451,28 @@ impl Kernel {
         })
     }
 
+    /// 另一个项目的这一项为什么不能一起升，能升时为空。
+    fn blocked_elsewhere(
+        &self,
+        asset: &str,
+        entry: &UpstreamEntry,
+        locks: &mut LockCache,
+    ) -> Option<UpdateBlock> {
+        let root = entry.project.as_path();
+        let project = crate::manifest::load_project(root, &self.home)
+            .ok()
+            .flatten()?;
+        let drifted: BTreeSet<String> = self
+            .drifts_for_read(root)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.asset)
+            .collect();
+        let dev = project.local_declarations().dev;
+        let locked = locks.get(root).and_then(|l| l.skills.get(asset));
+        update_block(&project, asset, Some(entry), locked, &dev, &drifted)
+    }
+
     /// 检查器可更新块的数据（复用已加载的上游状态、资产库与锁缓存）。
     pub(super) fn update_info_with(
         &self,
@@ -484,9 +510,12 @@ impl Kernel {
             .into_iter()
             .filter(|e| e.from_hash == entry.from_hash)
             .collect();
-        let others = live
+        let elsewhere: Vec<&UpstreamEntry> = live
             .into_iter()
             .filter(|e| locks.canonical(&e.project) != wanted)
+            .collect();
+        let others = elsewhere
+            .into_iter()
             .map(|e| {
                 let mode = crate::manifest::project_basics(&e.project)
                     .ok()
@@ -505,6 +534,7 @@ impl Kernel {
                     project: ProjectId(e.project.to_string_lossy().into_owned()),
                     name: crate::scanner::project_name(&e.project),
                     note: format!("{policy} · {mode}"),
+                    blocked: self.blocked_elsewhere(asset, e, locks),
                 }
             })
             .collect();
@@ -517,22 +547,7 @@ impl Kernel {
         })
     }
 
-    /// 改清单文本和锁：把这几项换到上游检查查到的那一版。返回计划里的写法，例如「tdd a1b2c3 → b7e9f0」。
-    pub(crate) fn apply_upgrades(
-        &self,
-        builder: &mut PlanBuilder,
-        root: &Path,
-        project: &Project,
-        text: &mut String,
-        lock: &mut Lock,
-        assets: &[String],
-    ) -> Result<Vec<String>> {
-        Ok(self
-            .upgrade_lock(builder, root, project, text, lock, assets)?
-            .rows)
-    }
-
-    /// [`Kernel::apply_upgrades`]，同时返回跳过了哪些。跳过的项在计划上方各写一条。
+    /// 改清单文本和锁：把这几项换到上游检查查到的那一版。跳过的项在计划上方各写一条。
     pub(crate) fn upgrade_lock(
         &self,
         builder: &mut PlanBuilder,
@@ -632,21 +647,6 @@ impl Kernel {
         )?;
         self.sync_into(builder, &project, &lock, library, sources, &[])?;
         Ok(upgraded)
-    }
-
-    /// [`Kernel::upgrade_project`]，只问升没升。
-    pub(crate) fn upgrade_into(
-        &self,
-        builder: &mut PlanBuilder,
-        root: &Path,
-        assets: &[String],
-        library: &Library,
-        sources: &Sources,
-    ) -> Result<bool> {
-        Ok(!self
-            .upgrade_project(builder, root, assets, library, sources)?
-            .rows
-            .is_empty())
     }
 
     /// `fangcun update [资产] --projects …`：把这些项目的可更新项升级（`asset` 为空表示全部），

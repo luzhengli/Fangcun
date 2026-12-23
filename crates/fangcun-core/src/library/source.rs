@@ -84,6 +84,15 @@ struct SourcesFile {
     local: BTreeMap<String, PathBuf>,
 }
 
+impl SourcesFile {
+    fn to_text(&self) -> Result<String> {
+        toml::to_string(self).map_err(|e| Error::Parse {
+            origin: "本地来源表".to_owned(),
+            message: e.to_string(),
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Sources {
     home: FangcunHome,
@@ -101,6 +110,8 @@ pub struct Sources {
     notes: Arc<Mutex<BTreeSet<String>>>,
     /// 打开 [`Sources::refreshing_local`] 后，写锁时把本地来源的新内容带进锁。
     refresh_local: bool,
+    /// 干跑时认出的本机来源（名字 → 目录）：不写 `sources.toml`，由 [`Sources::take_bound`] 交给计划写。
+    bound: Arc<Mutex<BTreeMap<String, PathBuf>>>,
 }
 
 /// 本地来源工作目录里一个 skill 现在的样子。
@@ -186,6 +197,7 @@ impl Sources {
             deferred: None,
             notes: Arc::default(),
             refresh_local: false,
+            bound: Arc::default(),
         }
     }
 
@@ -485,6 +497,7 @@ impl Sources {
             .local
             .get(name)
             .cloned()
+            .or_else(|| self.bound.lock().ok()?.get(name).cloned())
             .ok_or_else(|| Error::Source(format!("本机没有来源 {name}，请选它所在的目录")))?;
         if let Some(user_home) = &self.user_home {
             Self::validate_local_dir(&dir, user_home)?;
@@ -492,22 +505,43 @@ impl Sources {
         Ok(dir)
     }
 
-    /// 记下一个本地来源。同名已记成别的目录时覆盖。
+    /// 记下一个本地来源。同名已记成别的目录时覆盖。干跑时只记在内存里。
     pub fn remember_local(&self, name: &str, dir: &Path) -> Result<()> {
         if !is_plain(name) {
             return Err(Error::Source(format!("来源名字不合适：{name}")));
         }
+        if self.deferred.is_some() {
+            if let Ok(mut bound) = self.bound.lock() {
+                bound.insert(name.to_owned(), dir.to_path_buf());
+            }
+            return Ok(());
+        }
+        // 读改写整份表：和别的进程排队，免得互相盖掉。
+        let _lock = crate::process_lock::acquire(&self.home, crate::process_lock::DEFAULT_TIMEOUT)?;
         let mut file = self.read()?;
         file.local.insert(name.to_owned(), dir.to_path_buf());
         let path = self.home.sources_file();
-        let text = toml::to_string(&file).map_err(|e| Error::Parse {
-            origin: "本地来源表".to_owned(),
-            message: e.to_string(),
-        })?;
+        let text = file.to_text()?;
         fs::create_dir_all(self.home.root()).map_err(io(self.home.root()))?;
         let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
         fs::write(&tmp, text).map_err(io(&tmp))?;
         fs::rename(&tmp, &path).map_err(io(&path))
+    }
+
+    /// 干跑时认出的本机来源：（名字，写进 `sources.toml` 的全文）。没有新认出的时为空。
+    pub(crate) fn take_bound(&self) -> Result<Option<(Vec<String>, String)>> {
+        let bound = self
+            .bound
+            .lock()
+            .map(|mut b| std::mem::take(&mut *b))
+            .unwrap_or_default();
+        if bound.is_empty() {
+            return Ok(None);
+        }
+        let names = bound.keys().cloned().collect();
+        let mut file = self.read()?;
+        file.local.extend(bound);
+        Ok(Some((names, file.to_text()?)))
     }
 
     fn read(&self) -> Result<SourcesFile> {

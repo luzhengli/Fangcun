@@ -555,6 +555,11 @@ pub struct MigrateInput<'a> {
 
 /// 生成明文密钥一键迁移的原子变更计划（未接入项目自动同笔接入并声明 MCP 与锁、写个人层，严守规则 9、B03/B09/B10/B11/B12）。
 pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
+    // 先记下这些配置此刻的内容，再读它们。没被计划改到的不算数。
+    let configs = input.scan.project_items.values().flat_map(|p| p.values());
+    for entry in configs.flat_map(|c| c.mcp.iter()) {
+        let _ = builder.planned_bytes(&entry.file);
+    }
     let (hits, live_docs) = collect_hits_live(input.scan, input.adapters, input.finding_id);
     if hits.is_empty() {
         return Err(nothing_to_migrate(input));
@@ -883,6 +888,8 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
             builder.write_file(&lock_file, lock.to_toml()?.into_bytes(), "初始化项目锁")?;
         } else if !decls.is_empty() {
             // 已存在 `fangcun.toml`：若缺少刚迁移的 MCP 声明（或密钥未改为引用），一并补齐并更新锁，保证后续 sync 幂等（B11）。
+            let _ = builder.planned_bytes(&manifest_file);
+            let _ = builder.planned_bytes(&lock_file);
             let orig_text = fs::read_to_string(&manifest_file).map_err(|source| Error::Io {
                 path: manifest_file.clone(),
                 source,
@@ -932,6 +939,7 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         let ledger = match ledgers.entry(root.clone()) {
             std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::btree_map::Entry::Vacant(v) => {
+                let _ = builder.planned_bytes(&Ledger::file(input.home, &root));
                 v.insert(Ledger::load(input.home, &root)?)
             }
         };
@@ -994,6 +1002,7 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         let ledger = match ledgers.entry(project_root.clone()) {
             std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::btree_map::Entry::Vacant(v) => {
+                let _ = builder.planned_bytes(&Ledger::file(input.home, &project_root));
                 v.insert(Ledger::load(input.home, &project_root)?)
             }
         };

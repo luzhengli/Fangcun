@@ -190,6 +190,10 @@ pub struct UpdateProject {
     pub name: String,
     /// 例如「跟随 main · 链接」。
     pub note: String,
+    /// 这个项目这一项升不了时的原因，能升时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub blocked: Option<crate::kernel::UpdateBlock>,
 }
 
 /// 检查器「最近活动」的一行，点了跳到活动页那条记录。

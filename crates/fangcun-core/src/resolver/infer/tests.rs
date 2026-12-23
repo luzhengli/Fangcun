@@ -156,6 +156,7 @@ fn init_from_existing_writes_manifest_lock_and_registry() {
         [
             std::path::PathBuf::from("fangcun.toml"),
             std::path::PathBuf::from("fangcun.lock"),
+            std::path::PathBuf::from("~/.fangcun/sources.toml"),
             std::path::PathBuf::from("~/.fangcun/projects.toml"),
             std::path::PathBuf::from("钥匙串 · fangcun / github-token"),
         ]

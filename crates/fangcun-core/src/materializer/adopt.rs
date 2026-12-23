@@ -43,6 +43,7 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     if input.copies.is_empty() {
         return Err(Error::NotFound(format!("叫 {name} 的 skill")));
     }
+    let _ = builder.planned_bytes(&Adopted::file(input.home));
     let mut ledger = Adopted::load(input.home)?;
     let triage = triage(&TriageInput {
         copies: &input.copies,
