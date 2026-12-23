@@ -1723,6 +1723,7 @@ export const fixtureStore = {
           sessions: 12,
           tools: p.targets,
           registered: p.registered,
+          missing: false,
           pending,
         };
       });
