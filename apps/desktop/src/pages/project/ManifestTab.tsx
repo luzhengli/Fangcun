@@ -45,8 +45,8 @@ export function ManifestTab({
   const mode = context.mode ?? "link";
   const modeLabel =
     mode === "link"
-      ? "链接本机库（技能不进 Git，队友用方寸同步）"
-      : "拷入项目仓库（技能进 Git，免装方寸可用）";
+      ? "本机软链（技能不进 Git，队友用方寸同步）"
+      : "拷入仓库（技能进 Git，免装方寸可用）";
 
   const fullTools = tools.filter((t) => t.support === "full");
   const primaryName = manifestQuery.data?.files[0]?.name ?? "fangcun.toml";
@@ -115,14 +115,14 @@ export function ManifestTab({
 
         <div className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-2.5 text-[12.5px]">
           <span className="flex items-center gap-1 text-tx-3">
-            <span>协作方式</span>
-            <InfoPopover label="了解协作方式区别">
+            <span>同步方式</span>
+            <InfoPopover label="了解同步方式区别">
               <div>
-                <strong>链接本机库</strong>
+                <strong>本机软链</strong>
                 ：技能文件不进 Git，节省仓库体积，队友装方寸即可还原（清单与锁仍随 Git 提交）。
               </div>
               <div>
-                <strong>拷入项目仓库</strong>
+                <strong>拷入仓库</strong>
                 ：实体文件随 Git 提交，队友与云端环境无需装方寸也能直接用。
               </div>
             </InfoPopover>

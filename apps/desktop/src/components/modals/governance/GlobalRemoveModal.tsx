@@ -46,7 +46,7 @@ export function GlobalRemoveModal({
       onApplied={(applied, plan) => showWritten(`已移出全局 ${items.length} 项`, applied, plan)}
       onClose={onClose}
     >
-      <p className="m-0 text-[12.5px] text-tx-1">没收录的先存进资产库；只改全局层，不动项目。</p>
+      <p className="m-0 text-[12.5px] text-tx-1">未收录的先收录进资产库；只改全局层，不动项目。</p>
       <div className="flex flex-wrap items-center gap-4 text-[12px] text-tx-2">
         <label className="inline-flex items-center gap-1.5">
           <input

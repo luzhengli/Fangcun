@@ -224,7 +224,7 @@ describe("入口", () => {
     findings = [data.duplicateRepos];
     renderInbox();
     await ready();
-    await press(data.duplicateRepos.id, "去资产库查看 →");
+    await press(data.duplicateRepos.id, "去技能库查看 →");
     expect(useUi.getState().sharedTab).toBe("library");
     expect(where()).toBe("/shared");
   });

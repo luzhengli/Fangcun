@@ -15,7 +15,7 @@ function describe(plan: ChangePlan | undefined, assetKind: AssetKind | undefined
       : "把这个 MCP 服务的配置存进本机资产库。";
   }
   if (links) {
-    return "内容存进本机资产库；清单里标明的位置换成指向资产库的软链，原有文件事前备份。";
+    return "内容存进本机资产库；清单里标明的位置换成指向资产库的软链，原有文件先留快照。";
   }
   return plan && plan.changes.length > 0
     ? "内容存进本机资产库，原有文件保留在原位置。"

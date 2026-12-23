@@ -268,12 +268,12 @@ function KernelSettings({
               <span>快照保留天数</span>
               <InfoPopover label="了解快照保留规则">
                 <div>
-                  每次写入前自动保留一份文件快照，超过天数后清理旧备份，但每个项目至少保留设定数量。
+                  每次写入前自动保留一份文件快照，超过天数后清理旧快照，但每个项目至少保留设定数量。
                 </div>
               </InfoPopover>
             </>
           }
-          desc="过期备份自动清理"
+          desc="过期快照自动清理"
           control={
             <Stepper
               value={form.snapshotDays}
@@ -290,7 +290,7 @@ function KernelSettings({
         <SettingRow
           last
           title="每项目至少保留"
-          desc="超过天数也会留存最近备份"
+          desc="超过天数也会留存最近快照"
           control={
             <Stepper
               value={form.snapshotKeep}

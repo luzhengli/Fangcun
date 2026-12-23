@@ -215,7 +215,7 @@ describe("时光机（V1-34）", () => {
   it("?record 指的记录不在列表里时写明", async () => {
     page("/timemachine?record=zzz");
     await screen.findByText("记录 a");
-    expect(screen.getByRole("status")).toHaveTextContent("没有找到链接指的那条记录");
+    expect(screen.getByRole("status")).toHaveTextContent("没有找到对应记录");
   });
 
   it("保留规则取设置里的值，设置没读到时不写数字", async () => {

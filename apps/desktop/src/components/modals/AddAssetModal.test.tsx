@@ -391,7 +391,7 @@ describe("添加资产：读取状态、计划与写入", () => {
     expect(screen.getByText("~/work/demo/fangcun.toml")).toBeInTheDocument();
     expect(screen.getByText("~/work/demo/.agents/skills/tdd")).toBeInTheDocument();
     expect(primary()).toBeDisabled();
-    expect(screen.getByText("这份计划不能应用，原因见清单上方的提示")).toBeInTheDocument();
+    expect(screen.getByText("当前变更不能写入，原因见上方提示")).toBeInTheDocument();
   });
 
   it("已在清单里：没有变更，禁用并写明", async () => {

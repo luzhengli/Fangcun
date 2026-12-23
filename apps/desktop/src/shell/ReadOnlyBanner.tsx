@@ -48,7 +48,7 @@ export function ReadOnlyBanner() {
       </InfoPopover>
       <span className="flex-1" />
       <Button size="sm" onClick={handleExit} disabled={save.isPending}>
-        暂时关闭
+        关闭只读模式
       </Button>
     </div>
   );

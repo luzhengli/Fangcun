@@ -74,7 +74,7 @@ export function DetailDrawer() {
             ) : null}
           </div>
           {inspectedQuery.isLoading ? (
-            <div className="text-[12px] text-tx-3">正在安全读取脱敏预览…</div>
+            <div className="text-[12px] text-tx-3">正在读取脱敏预览…</div>
           ) : inspectedQuery.isError ? (
             <div role="alert" className="text-[12px] text-danger">
               读取失败：{errorText(inspectedQuery.error)}

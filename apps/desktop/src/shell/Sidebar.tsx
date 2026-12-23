@@ -330,7 +330,7 @@ export function Sidebar() {
                       ) : null}
                       {pending > 0 ? (
                         <span
-                          title={`${pending} 项待决定`}
+                          title={`${pending} 项待处理`}
                           data-project-pending={p.name}
                           className="rounded-full bg-warn-weak px-1.5 text-[11px] leading-[18px] font-semibold text-warn tabular-nums"
                         >

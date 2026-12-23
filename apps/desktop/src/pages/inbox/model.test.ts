@@ -81,17 +81,17 @@ const CASES: [string, Finding, Entry, string][] = [
   ["重复 · 可收录", data.duplicate, { type: "adopt", asset: "pdf" }, "收录到资产库"],
   [
     "重复 · 收录不了",
-    of(data.duplicate, { ready: false, target: "library", action: "去资产库查看 →" }),
+    of(data.duplicate, { ready: false, target: "library", action: "去技能库查看 →" }),
     { type: "library" },
-    "去资产库查看 →",
+    "去技能库查看 →",
   ],
   [
     "重复 · 标着收录但 ready 为假",
     of(data.duplicate, { ready: false }),
     { type: "library" },
-    "去资产库查看 →",
+    "去技能库查看 →",
   ],
-  ["重复 · 多个仓库", data.duplicateRepos, { type: "library" }, "去资产库查看 →"],
+  ["重复 · 多个仓库", data.duplicateRepos, { type: "library" }, "去技能库查看 →"],
   [
     "可更新",
     data.update,

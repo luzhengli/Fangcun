@@ -52,7 +52,7 @@ export function Sheet({ open, onOpenChange, eyebrow, title, children, className 
                 {title}
               </DialogPrimitive.Title>
               <DialogPrimitive.Description className="sr-only">
-                资产或观察项详情
+                资产或只读项详情
               </DialogPrimitive.Description>
             </div>
             <DialogPrimitive.Close asChild>

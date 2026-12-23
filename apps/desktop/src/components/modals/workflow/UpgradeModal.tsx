@@ -21,7 +21,7 @@ const BLOCK_REASON: Record<NonNullable<UpdateInfo["others"][number]["blocked"]>,
   "dev-mode": "开发模式，直连本地目录",
   "no-update": "没有可升级的新版本",
   bundle: "版本由套装固定",
-  unavailable: "取不到新版本内容，重新检查上游后再试",
+  unavailable: "取不到新版本内容，重新检查更新后再试",
 };
 
 export interface UpgradeModalProps {
@@ -145,7 +145,7 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
                 // 内核取不到新版本时差异列表是空的，不能当成没有改动。
                 <div data-testid="update-content-missing">
                   <NoticeRow tone="warn">
-                    取不到新版本内容，看不到改了什么。重新检查上游后再试。
+                    取不到新版本内容，看不到改了什么。重新检查更新后再试。
                   </NoticeRow>
                 </div>
               )}

@@ -345,7 +345,7 @@ describe("计划弹窗的统一流程", () => {
     const dialog = await open(modeSwitch);
     expect(await within(dialog).findByText("清单有语法错误")).toBeInTheDocument();
     expect(primary(dialog)).toBeDisabled();
-    expect(within(dialog).getByText(/这份计划不能应用/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/当前变更不能写入/)).toBeInTheDocument();
   });
 
   it("不可撤销的计划写在按钮旁，成功提示不给撤销", async () => {

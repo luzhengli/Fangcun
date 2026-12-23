@@ -49,7 +49,7 @@ export function DuplicatePlan({
         onRetry={() => void query.refetch()}
       />
       {plan?.blocked ? (
-        <p className="m-0 text-[12px] text-danger">这份计划不能应用，原因见上面的提示。</p>
+        <p className="m-0 text-[12px] text-danger">当前变更不能写入，原因见上方提示。</p>
       ) : null}
     </section>
   );

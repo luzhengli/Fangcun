@@ -139,7 +139,7 @@ export function BudgetStrip({
           ) : null}
           {tool === "antigravity" ? (
             <PopMuted>
-              Antigravity 规则（20k）与技能/MCP（20k）分开计费，超限会自动降级为按需指针。
+              Antigravity 规则（20k）与技能/MCP（20k）分开计算，超限会自动降级为按需指针。
             </PopMuted>
           ) : null}
         </InfoPopover>
@@ -215,8 +215,8 @@ export function BudgetStrip({
           aria-label={budgetMode === "kind" ? "切换为按来源层查看" : "切换为按类型查看"}
           title={
             budgetMode === "kind"
-              ? "当前按类型着色 · 点击切按来源层"
-              : "当前按来源层着色 · 点击切按类型"
+              ? "当前按类型着色 · 点击切换为按来源层"
+              : "当前按来源层着色 · 点击切换为按类型"
           }
         >
           {budgetMode === "kind" ? <GridIcon /> : <LayersIcon />}

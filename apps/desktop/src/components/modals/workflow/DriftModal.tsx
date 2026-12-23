@@ -17,7 +17,7 @@ import { showWritten } from "./success";
 const ACTION_LABEL: Record<DriftChoice, string> = {
   promote: "写回源仓库",
   discard: "还原锁定版",
-  fork: "转为独立文件",
+  fork: "转为项目独立文件",
 };
 
 export interface DriftModalProps {

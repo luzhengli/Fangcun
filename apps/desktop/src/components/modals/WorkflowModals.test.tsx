@@ -459,7 +459,7 @@ describe("DriftModal", () => {
     expect(await screen.findByText("不能应用的原因")).toBeInTheDocument();
     expect(screen.getByText("file-1.toml")).toBeInTheDocument();
     expect(primary()).toBeDisabled();
-    expect(within(dialog()).getByText(/这份计划不能应用/)).toBeInTheDocument();
+    expect(within(dialog()).getByText(/当前变更不能写入/)).toBeInTheDocument();
   });
 
   it("写不回、取不回原版的选项禁用并写原因", async () => {
@@ -576,12 +576,12 @@ describe("UpgradeModal", () => {
     open();
     const dialog = await screen.findByRole("dialog");
     expect(await screen.findByTestId("update-content-missing")).toHaveTextContent(
-      "取不到新版本内容，看不到改了什么。重新检查上游后再试。",
+      "取不到新版本内容，看不到改了什么。重新检查更新后再试。",
     );
     expect(dialog).not.toHaveTextContent(/没有差异|0 个文件/);
     expect(screen.getByRole("checkbox", { name: /gone/ })).toBeDisabled();
     expect(screen.getByRole("checkbox", { name: /gone/ }).closest("label")).toHaveTextContent(
-      "取不到新版本内容，重新检查上游后再试",
+      "取不到新版本内容，重新检查更新后再试",
     );
     expect(await screen.findByText("demo 取不到新版本内容，这次没有升")).toBeInTheDocument();
     expect(primary()).toBeDisabled();
@@ -893,7 +893,7 @@ describe("OnboardModal", () => {
       plan(1, { title: "demo 已经登记过", changes: [] }),
     );
     open();
-    expect(await screen.findByText("内核没有列出要写入的内容")).toBeInTheDocument();
+    expect(await screen.findByText("没有列出要写入的内容")).toBeInTheDocument();
     expect(primary()).toBeDisabled();
   });
 });

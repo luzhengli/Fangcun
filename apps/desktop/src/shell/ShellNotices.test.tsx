@@ -112,7 +112,7 @@ describe("设置文件坏了时的常驻说明", () => {
     await renderApp();
 
     const bar = await screen.findByTestId("settings-issue");
-    expect(bar).toHaveTextContent("现在只读");
+    expect(bar).toHaveTextContent("现在是只读模式");
     expect(bar).toHaveTextContent(ISSUE);
     expect(bar).toHaveTextContent("改好这个文件后，退出方寸（⌘Q）再打开。");
     expect(screen.queryByTestId("readonly-banner")).not.toBeInTheDocument();

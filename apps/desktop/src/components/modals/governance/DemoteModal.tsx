@@ -96,7 +96,7 @@ export function DemoteModal({
       onClose={onClose}
     >
       <p className="m-0 text-[12.5px] text-tx-1">
-        把 {assets.length} 项写进所选项目的清单，并从全局层移除；没收录的先收录。
+        把 {assets.length} 项写进所选项目的清单，并从全局层移除；未收录的先收录。
       </p>
       <QueryState
         query={combineQueries(projectsQuery, unregisteredQuery)}

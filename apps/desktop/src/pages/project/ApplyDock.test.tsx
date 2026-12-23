@@ -168,7 +168,7 @@ describe("待写入条（7.6、7.8）", () => {
     const dock = await openDock();
     const style = document.documentElement.style;
     expect(style.getPropertyValue("--fc-dock-height")).toBe("321px");
-    fireEvent.click(within(dock).getByRole("button", { name: "放弃" }));
+    fireEvent.click(within(dock).getByRole("button", { name: "放弃改动" }));
     expect(style.getPropertyValue("--fc-dock-height")).toBe("");
     const scroller = document.querySelector("[data-project-body]") as HTMLElement;
     expect(scroller.className).toContain("pb-[calc(var(--fc-dock-height,0px)+24px)]");

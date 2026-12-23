@@ -337,7 +337,7 @@ export function AddAssetModal({
       }}
       title="添加技能或 MCP"
       subtitle="写入所选项目清单并锁定版本，不会自动塞入全局层。"
-      footerLeft={flow.consequence() ?? "操作前自动备份，撤销前会先让你确认"}
+      footerLeft={flow.consequence() ?? "写入前自动留快照，撤销前会先确认"}
       footerRight={
         <Button onClick={onClose} disabled={flow.submitting}>
           取消
@@ -626,7 +626,7 @@ export function AddAssetModal({
               data-testid="mcp-plaintext-error"
               className="text-[12px] font-medium text-danger"
             >
-              检测到疑似明文密钥或内嵌凭据参数，请填写可读引用名称，再通过本机终端安全存入钥匙串。
+              检测到疑似明文密钥或内嵌凭据参数，请填写可读引用名称，再通过本机终端存入钥匙串。
             </div>
           ) : mcpNameInvalid ? (
             <div role="alert" className="text-[12px] font-medium text-danger">
@@ -660,7 +660,7 @@ export function AddAssetModal({
                       : "正在查钥匙串条目"}
                   </span>
                 )}
-                <InfoPopover label="为什么在终端录入密钥更安全">
+                <InfoPopover label="为什么要在终端录入密钥">
                   <div>
                     为保护隐私，方寸不在界面中输入或传递明文密钥。复制命令并在终端运行后，密钥会直接加密存入
                     macOS 钥匙串。
@@ -675,7 +675,7 @@ export function AddAssetModal({
                   onClick={() => void copyAndReport(secretCliCommand, "已复制录入命令")}
                 >
                   <CopyIcon />
-                  <span>复制安全录入命令</span>
+                  <span>复制录入命令</span>
                 </Button>
                 <Button size="sm" variant="quiet" onClick={() => void secretsQuery.refetch()}>
                   重新检测

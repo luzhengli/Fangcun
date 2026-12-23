@@ -55,7 +55,7 @@ function SettingsIssueNotice() {
         </Button>
       }
     >
-      <strong>现在只读</strong> · <span className="break-all select-text">{issue}</span>
+      <strong>现在是只读模式</strong> · <span className="break-all select-text">{issue}</span>
       。改好这个文件后，退出方寸（⌘Q）再打开。
     </NoticeBar>
   );

@@ -325,7 +325,7 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
           }
         >
           <strong>配置文件已在外部被修改</strong>
-          ：已暂停写入以防覆盖你的手改，点击重新计算即可保留当前改动意图。
+          ：已暂停写入以防覆盖手动修改，点击「按最新配置重算」会保留当前待写入改动。
         </NoticeRow>
       ) : null}
 
@@ -365,7 +365,7 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
             </Button>
           )}
           <Button size="sm" disabled={applying} onClick={() => clearProject(projectRoot)}>
-            放弃
+            放弃改动
           </Button>
           {draft.stale ? null : (
             <Button

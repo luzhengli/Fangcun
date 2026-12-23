@@ -32,8 +32,8 @@ export function addBlockReason(row: LibraryRow, skillNames: ReadonlySet<string>)
   if (row.kind === "instruction") return "指令文件不能从这里加入项目。";
   if (row.group === "unknown") {
     return row.kind === "mcp"
-      ? "还没收录：在「技能库」收录后才能加入项目。"
-      : "还没收录：在「技能库」收录并绑定来源后才能加入项目。";
+      ? "未收录：在「技能库」收录后才能加入项目。"
+      : "未收录：在「技能库」收录并绑定来源后才能加入项目。";
   }
   return isShadowedMcp(row, skillNames) ? SHADOWED_BY_SKILL : null;
 }

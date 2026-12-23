@@ -93,7 +93,7 @@ export function writes(entry: Entry): boolean {
 
 /** 行上按钮的字：内核给的优先；入口和内核按钮对不上时用实际要去的地方。 */
 export function actionLabel(f: Finding, entry: Entry): string {
-  if (entry.type === "library" && f.target === "adopt") return "去资产库查看 →";
+  if (entry.type === "library" && f.target === "adopt") return "去技能库查看 →";
   if (entry.type === "project" && f.target === "conflict") return "去项目查看 →";
   if (f.action) return f.action;
   switch (entry.type) {
@@ -104,7 +104,7 @@ export function actionLabel(f: Finding, entry: Entry): string {
     case "modal":
       return { drift: "处理本地改动", upgrade: "审阅更新", conflict: "解决冲突" }[entry.modal];
     case "library":
-      return "去资产库查看 →";
+      return "去技能库查看 →";
     case "global":
       return "去全局页查看 →";
     default:

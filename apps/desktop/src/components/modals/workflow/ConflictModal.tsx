@@ -127,7 +127,7 @@ export function ConflictModal({
                       把全局层那一份{version(globalLabel)}移出全局（推荐）
                     </div>
                     <div className="mt-0.5 text-[12px] text-tx-2">
-                      本项目用自己的那一份。先收进资产库再移出，其他项目不再从全局层读到它。
+                      本项目用自己的那一份。先收录进资产库再移出，其他项目不再从全局层读到它。
                       {moveTo.length > 0
                         ? `近 30 天用到${usedWhat}的 ${moveTo.length} 个已接入项目，会把 ${itemName} 写进各自的清单。`
                         : ""}

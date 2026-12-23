@@ -141,7 +141,7 @@ export function usePlanWrite({
           choiceKey,
           message: (
             <>
-              {message}正在按现在的文件重新出清单，核对后再确认。
+              {message}正在按现在的文件重新生成变更清单，核对后再确认。
               {stale ? (
                 <span className="mt-0.5 block break-all text-tx-2">{errorText(error)}</span>
               ) : null}
@@ -175,11 +175,11 @@ export function usePlanWrite({
       (signature === null
         ? "需要的信息还没读到"
         : computing
-          ? "清单算出来之后才能写入"
+          ? "变更清单生成后才能写入"
           : !plan
-            ? "清单没有算出来"
+            ? "变更清单未生成"
             : plan.blocked
-              ? "这份计划不能应用，原因见清单上方的提示"
+              ? "当前变更不能写入，原因见上方提示"
               : empty
                 ? (emptyReason?.(plan) ?? "没有要写入的内容")
                 : null);
@@ -271,7 +271,7 @@ export function PlanSection({
       <Notes notes={notes} />
       <strong className="text-[12.5px] text-tx-1">会写入</strong>
       {flow.empty ? (
-        <p className="m-0 text-[12px] text-tx-2">{emptyText ?? "内核没有列出要写入的内容"}</p>
+        <p className="m-0 text-[12px] text-tx-2">{emptyText ?? "没有列出要写入的内容"}</p>
       ) : (
         <ChangeSummary
           changes={flow.plan?.changes}

@@ -369,7 +369,7 @@ export function SharedPage() {
                         disabled={readOnly || unusedRows.length === 0}
                         onClick={() => setPickedIds(new Set(unusedRows.map((r) => r.id)))}
                       >
-                        选从未使用 ({unusedRows.length})
+                        选中未使用 ({unusedRows.length})
                       </Button>
                       {visiblePicked.length > 0 ? (
                         <Button size="sm" variant="quiet" onClick={() => setPickedIds(new Set())}>
@@ -464,7 +464,7 @@ export function SharedPage() {
                           adoptButton
                         );
                       } else if (r.status === "never-used") {
-                        rightAction = removeButton(r.inLibrary ? "移出全局" : "备份并移出");
+                        rightAction = removeButton(r.inLibrary ? "移出全局" : "收录并移出");
                       } else if (
                         !r.inLibrary &&
                         (r.status === "unknown-source" || r.status === "disabled")
@@ -474,7 +474,7 @@ export function SharedPage() {
                       } else if (!r.inLibrary) {
                         rightAction =
                           usedNames.length === 0 && removable
-                            ? removeButton("备份并移出")
+                            ? removeButton("收录并移出")
                             : adoptButton;
                       } else if (removable) {
                         rightAction = removeButton("移出全局");
@@ -565,7 +565,7 @@ export function SharedPage() {
                           已选 {visiblePicked.length} 项待移出全局
                         </strong>
                         <div className="text-[12px] text-tx-3">
-                          未收录的项会先收录进技能库，再从全局移出。
+                          未收录的项会先收录进资产库，再从全局移出。
                         </div>
                       </div>
                       <Button
@@ -791,7 +791,7 @@ export function SharedPage() {
                                             variant={u.drift ? "warn" : "default"}
                                           >
                                             {u.name} · {u.mode}
-                                            {u.drift ? " · 有改动" : ""}
+                                            {u.drift ? " · 本地已改" : ""}
                                           </Pill>
                                         ))
                                       )}

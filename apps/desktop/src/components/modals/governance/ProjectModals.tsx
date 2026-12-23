@@ -78,7 +78,7 @@ export function RemoveItemModal({
       onClose={onClose}
     >
       <p className="m-0 text-[12.5px] text-tx-1">
-        从项目清单里去掉它，清理方寸写过的受管文件；本机资产库里的正本保留。
+        从项目清单里去掉它，清理方寸写入的文件；本机资产库里的正本保留。
       </p>
     </PlanDialog>
   );

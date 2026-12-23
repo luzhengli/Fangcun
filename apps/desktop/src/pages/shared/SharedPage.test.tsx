@@ -194,7 +194,7 @@ describe("全局默认：动作", () => {
       expect(row).not.toHaveTextContent("0 个项目");
       expect(row).not.toHaveTextContent("从未使用");
     }
-    expect(screen.getByRole("button", { name: /选从未使用/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /选中未使用/ })).toBeDisabled();
   });
 
   it("来源未知、没有使用记录的行只建议收录，不写 0 个项目", async () => {
@@ -216,7 +216,7 @@ describe("全局默认：动作", () => {
     open();
     const row = await globalItem("pdf");
     expect(row).toHaveTextContent("近 30 天使用：0 个项目");
-    expect(within(row).getByRole("button", { name: "备份并移出" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "收录并移出" })).toBeInTheDocument();
   });
 
   it("页头主按钮写「添加」", async () => {

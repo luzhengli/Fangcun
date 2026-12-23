@@ -236,9 +236,9 @@ export function ContextList({
               </span>
               <span
                 className="truncate text-[12px] text-tx-2"
-                title={obs.note ?? "只读观察项 · 点开查看"}
+                title={obs.note ?? "只读项 · 点开查看"}
               >
-                {obs.note ?? "只读观察项 · 点开查看"}
+                {obs.note ?? "只读项 · 点开查看"}
               </span>
               <span className="text-right text-[11.5px] text-tx-3">不计入</span>
               <span className="flex items-center justify-end text-tx-3">

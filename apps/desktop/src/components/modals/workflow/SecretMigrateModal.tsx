@@ -113,7 +113,7 @@ export function SecretMigrateModal({ findingId, title, onClose }: SecretMigrateM
         if (!open && !flow.submitting) onClose();
       }}
       title={heading}
-      subtitle={`${title} · 密钥的值不显示${allManual ? "" : "，由内核从文件读出后写入钥匙串"}`}
+      subtitle={`${title} · 密钥的值不显示${allManual ? "" : "，由方寸从文件读出后写入钥匙串"}`}
       footerLeft={flow.consequence()}
       footerRight={
         <Button disabled={flow.submitting} onClick={onClose}>
