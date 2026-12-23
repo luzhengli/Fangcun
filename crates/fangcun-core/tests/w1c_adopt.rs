@@ -179,3 +179,21 @@ fn adopt_one_project_copy_only() {
     assert!(!is_symlink(&two.join(".claude/skills/tdd")));
     assert!(!is_symlink(&f.home.join(".claude/skills/tdd")));
 }
+
+/// C-09：旧收录台账没有 `kept` 键，照样读得懂，原有条目原样写回。
+#[test]
+fn old_adopted_ledger_still_loads() {
+    let f = Fixture::new("c09-old-ledger");
+    let ledger = f.home.join(".fangcun/state/adopted.toml");
+    write(
+        &ledger,
+        "[[link]]\npath = \"/nowhere/skills/old\"\nasset = \"old\"\nhash = \"abc\"\n",
+    );
+    skill(&f.home.join(".claude/skills/tdd"), "tdd", "body");
+    let kernel = f.kernel(&[]);
+    let plan = kernel.plan_adopt("tdd").unwrap();
+    kernel.apply(&plan).unwrap();
+    let text = read(&ledger);
+    assert!(text.contains("asset = \"old\""), "{text}");
+    assert!(!text.contains("kept"), "{text}");
+}
