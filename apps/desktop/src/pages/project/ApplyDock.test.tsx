@@ -164,6 +164,47 @@ describe("待写入条（7.6、7.8）", () => {
     expect(await screen.findByTestId("dock-failure")).toHaveTextContent("写入 a 失败");
   });
 
+  const usedUp = [
+    ["stale-plan", "文件在预览之后变了"],
+    ["plan-not-found", "这份预览已经过期"],
+  ] as const;
+
+  it.each(usedUp)("写入时 %s：放弃改动后再改同一项，不拿用过的计划", async (code) => {
+    const apply = vi
+      .spyOn(kernel, "applyPlan")
+      .mockRejectedValueOnce(new IpcError({ code, message: "没有写入" }));
+    const dock = await openDock();
+    await waitFor(() => expect(applyBtn(dock)).toBeEnabled());
+    fireEvent.click(applyBtn(dock));
+    await within(dock).findByRole("button", { name: "按最新配置重算" });
+    fireEvent.click(within(dock).getByRole("button", { name: "放弃改动" }));
+    const row = document.querySelector('[data-item-row="lark-doc"]') as HTMLElement;
+    fireEvent.click(within(row).getByRole("switch"));
+    const next = await screen.findByTestId("apply-dock");
+    await waitFor(() => expect(applyBtn(next)).toBeEnabled());
+    fireEvent.click(applyBtn(next));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(2));
+    expect(apply.mock.calls[1]?.[0]).not.toBe(apply.mock.calls[0]?.[0]);
+  });
+
+  it.each(usedUp)("写入途中切走了清单页，返回 %s：另出常驻提示", async (code, why) => {
+    let fail: () => void = () => {};
+    vi.spyOn(kernel, "applyPlan").mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = () => reject(new IpcError({ code, message: "没有写入" }));
+        }),
+    );
+    const dock = await openDock();
+    await waitFor(() => expect(applyBtn(dock)).toBeEnabled());
+    fireEvent.click(applyBtn(dock));
+    fireEvent.click(screen.getByRole("button", { name: "清单文件" }));
+    await act(async () => fail());
+    expect(useToast.getState().errors[0]?.message).toMatch(
+      new RegExp(`的改动失败：${why}，没有写入。回到 .+ 的项目页，按最新配置重算后写入`),
+    );
+  });
+
   it("写入后的撤销先开回滚预览，不直接写盘", async () => {
     const rollback = vi.spyOn(kernel, "planRollbackRecord");
     const apply = vi.spyOn(kernel, "applyPlan");
