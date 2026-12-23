@@ -27,6 +27,7 @@ use ts_rs::TS;
 
 use crate::model::{PlanNote, Scope, SourceRef, SyncMode, ToolId, VersionPolicy};
 use crate::scanner::{Collected, SkillCopy, looks_like_secret};
+use crate::secrets::{SECRET_PREFIX, SecretValue};
 use crate::{Error, Result};
 
 /// 登记时建议的物化方式（9.2）：个人项目默认链接，多人协作的仓库建议入库。
@@ -96,6 +97,8 @@ pub struct Inferred {
     pub notes: Vec<PlanNote>,
     /// 改写成 `secret:` 引用的明文：登记时一并存进钥匙串（M1-17，9.3）。名称 → 值。
     pub secrets: BTreeMap<String, crate::secrets::SecretValue>,
+    /// 有问题要人先改项目里的文件，登记计划不能应用；原因在 `notes` 里。
+    pub blocked: bool,
 }
 
 pub fn infer_project(
@@ -114,6 +117,7 @@ pub fn infer_project(
         seed: Lock::default(),
         notes: Vec::new(),
         secrets: BTreeMap::new(),
+        blocked: false,
     };
     infer_skills(input, sources, library, &mut out)?;
     infer_mcp(input, &mut out);
@@ -488,6 +492,8 @@ fn declare(
 fn infer_mcp(input: &InferInput<'_>, out: &mut Inferred) {
     let mut origin: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut secrets = Vec::new();
+    // 引用名第一次出现在哪里（文件、哪个服务的哪个变量）：值不同时告诉人去改哪两处。
+    let mut first_seen: BTreeMap<String, (String, String)> = BTreeMap::new();
     for tool in &out.manifest.project.targets.clone() {
         let Some(collected) = input.collected.get(tool) else {
             continue;
@@ -511,15 +517,40 @@ fn infer_mcp(input: &InferInput<'_>, out: &mut Inferred) {
                 )));
                 continue;
             }
-            let (env, plain) =
+            let (env, _) =
                 crate::secrets::split_env(&entry.name, entry.env.iter().map(|(k, v)| (k, v)));
             for (key, value) in &entry.env {
-                if looks_like_secret(key, value) {
-                    secrets.push(format!("{} 的 {key}", entry.name));
+                if !looks_like_secret(key, value) {
+                    continue;
                 }
-            }
-            for (reference, value) in plain {
-                out.secrets.entry(reference).or_insert(value);
+                secrets.push(format!("{} 的 {key}", entry.name));
+                let Some(reference) = env.get(key).and_then(|v| v.strip_prefix(SECRET_PREFIX))
+                else {
+                    continue;
+                };
+                let value = SecretValue::new(value.clone());
+                let here = format!("{} 的 {key}", entry.name);
+                match out.secrets.get(reference) {
+                    None => {
+                        out.secrets.insert(reference.to_owned(), value);
+                        first_seen.insert(reference.to_owned(), (file.clone(), here));
+                    }
+                    Some(kept) if *kept == value => {}
+                    // 钥匙串里一个名字只能存一个值：后一个没处放，不能悄悄丢掉。
+                    Some(_) => {
+                        let places = match first_seen.get(reference) {
+                            Some((first, there)) if *first == file => {
+                                format!("{file} 里 {there} 和 {here} 两处")
+                            }
+                            Some((first, _)) => format!("{first} 和 {file} 两处"),
+                            None => file.clone(),
+                        };
+                        out.notes.push(PlanNote::danger(format!(
+                            "{places} {reference} 的值不同，钥匙串里只能存一个。先把两处的值改成一致，再接入"
+                        )));
+                        out.blocked = true;
+                    }
+                }
             }
             let decl = McpDecl {
                 command: command.clone(),

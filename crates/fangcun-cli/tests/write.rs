@@ -110,7 +110,7 @@ fn eject_turns_managed_links_back_into_files() {
 }
 
 #[test]
-fn eject_reports_what_was_applied_when_a_later_plan_fails() {
+fn eject_restores_every_scope_when_one_fails() {
     let env = Env::new("eject-partial");
     env.adopted_project("link");
     env.run(&["--yes", "adopt", "gamma"]).ok();
@@ -128,24 +128,19 @@ fn eject_reports_what_was_applied_when_a_later_plan_fails() {
     chmod("555");
     let out = env.run(&["--yes", "eject"]).fail();
     chmod("755");
-    assert!(!is_link(&env.home.join(".claude/skills/gamma")));
-    assert!(is_link(&locked.join("harness")));
-    let command = out.rollback_commands().remove(0);
-    let out = out
-        .has("已经应用")
-        .has("全局层")
-        .has("没有应用")
-        .has("proj");
-    assert!(command.ends_with("--global"), "{out:#?}");
-    env.replay(&command).ok();
     assert!(is_link(&env.home.join(".claude/skills/gamma")));
+    assert!(is_link(&locked.join("harness")));
+    out.has("已经应用：无")
+        .has("没有应用")
+        .has("全局层")
+        .has("proj");
 
     chmod("555");
     let out = env.run(&["--yes", "--json", "eject"]).fail();
     chmod("755");
     let json = out.json();
-    assert!(json["plans"][0]["applied"]["record"].is_string());
-    assert!(json["plans"][1]["applied"].is_null());
+    assert_eq!(json["plans"].as_array().map(Vec::len), Some(1));
+    assert!(json["plans"][0]["applied"].is_null());
     assert!(json["error"]["code"].is_string());
 }
 

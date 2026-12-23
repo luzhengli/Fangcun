@@ -90,7 +90,8 @@ pub fn resolve_lock(
     Ok(lock)
 }
 
-/// 没写版本的本地来源：来源目录里的内容和锁里不一样了就重新锁；内容一样、现在能对上提交了就记上。
+/// 没写版本的本地来源：来源目录里的内容和锁里不一样了就重新锁；内容一样但挪了目录、
+/// 或现在能对上提交了，记上。
 fn refresh_local(
     name: &str,
     item: &Declared<SkillDecl>,
@@ -118,8 +119,10 @@ fn refresh_local(
         at.decl.path = Some(tree.path);
         return resolve_skill(name, &at, sources, library);
     }
-    if old.commit.is_none() && tree.commit.is_some() {
+    // 内容没变但挪了目录：路径和提交一起换，旧提交里没有新路径。
+    if tree.path != old.path || old.commit.is_none() && tree.commit.is_some() {
         return Ok(LockedSkill {
+            path: tree.path,
             commit: tree.commit,
             tag: tree.tag,
             ..old

@@ -8864,7 +8864,7 @@
             "lazy": false,
             "hasPlaintextSecret": false,
             "manualSecretFields": [],
-            "inLibrary": false,
+            "inLibrary": true,
             "lockedCommit": "231818230c555e7f2f1324635d8b9e16fd7bb23c",
             "track": "main"
           },
