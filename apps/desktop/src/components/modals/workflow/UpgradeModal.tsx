@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pill } from "@/components/ui/Badge";
+import { NoticeRow, Pill } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { CardBox, DiffBox } from "@/components/ui/Card";
 import { cn } from "@/components/ui/cn";
@@ -80,7 +80,7 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
     <ModalDialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open && !flow.submitting) onClose();
       }}
       title={`审阅上游更新 · ${itemName}${update ? `（${update.from} → ${update.to}）` : ""}`}
       subtitle={item?.source ? `来源：${item.source}` : undefined}
@@ -90,15 +90,10 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
           取消
         </Button>
       }
-      primaryAction={flow.primaryAction(
-        // 页面测试按这个标记找主按钮；`DialogPrimaryAction` 还传不了属性。
-        <span
-          ref={(el) => el?.closest("button")?.setAttribute("data-testid", "upgrade-submit-btn")}
-        >
-          升级已选 {count} 个项目
-        </span>,
-        waiting,
-      )}
+      primaryAction={{
+        ...flow.primaryAction(`升级已选 ${count} 个项目`, waiting),
+        testId: "upgrade-submit-btn",
+      }}
       error={flow.error}
     >
       <QueryState
@@ -144,7 +139,14 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
                   </Button>
                   {expanded ? <DiffBox lines={diffEntries(update.files)} /> : null}
                 </CardBox>
-              ) : null}
+              ) : (
+                // 内核取不到新版本时差异列表是空的，不能当成没有改动。
+                <div data-testid="update-content-missing">
+                  <NoticeRow tone="warn">
+                    取不到新版本内容，看不到改了什么。重新检查上游后再试。
+                  </NoticeRow>
+                </div>
+              )}
 
               <CardBox className="shrink-0">
                 <strong className="text-[13px] text-tx-1">要升级的项目</strong>

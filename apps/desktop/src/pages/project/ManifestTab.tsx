@@ -9,7 +9,8 @@ import { QueryState } from "@/components/ui/QueryState";
 import { kernel } from "@/ipc/commands";
 import { invalidateAfterWrite, useManifestView, useTools } from "@/ipc/queries";
 import type { EffectiveContextExt, ToolId } from "@/ipc/types";
-import { agentDisplayName, copyText, errorText, fmtK } from "@/lib/format";
+import { copyAndReport } from "@/lib/copy";
+import { agentDisplayName, errorText, fmtK } from "@/lib/format";
 import { getDraftChangeCount, type ProjectDraft } from "@/state/drafts";
 import { useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
@@ -34,7 +35,6 @@ export function ManifestTab({
   const manifestQuery = useManifestView(projectRoot, true);
   const tools = useTools().data ?? [];
   const openModal = useModals((s) => s.openModal);
-  const showToast = useToast((s) => s.show);
   const showError = useToast((s) => s.showError);
   const client = useQueryClient();
   const [editingTargets, setEditingTargets] = useState(false);
@@ -104,10 +104,9 @@ export function ManifestTab({
           <strong className="text-[13px] font-semibold text-tx-1">项目清单设置</strong>
           <Button
             size="sm"
-            onClick={async () => {
+            onClick={() => {
               const path = `${context.projectPath}/${primaryName}`;
-              await copyText(path);
-              showToast(`✓ 已复制清单路径：${path}`);
+              void copyAndReport(path, `✓ 已复制清单路径：${path}`);
             }}
           >
             复制清单路径

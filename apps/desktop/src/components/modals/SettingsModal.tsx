@@ -243,8 +243,8 @@ function KernelSettings({
           last
           title={
             <>
-              <span>只读保护模式</span>
-              <InfoPopover label="了解只读保护模式">
+              <span>只读模式</span>
+              <InfoPopover label="了解只读模式">
                 <div>开启后顶部常驻提醒条；文件写入、检查更新和在线搜索都会被拒绝。</div>
               </InfoPopover>
             </>
@@ -254,7 +254,7 @@ function KernelSettings({
             <Switch
               checked={form.readOnly}
               disabled={busy}
-              aria-label="只读保护模式"
+              aria-label="只读模式"
               onCheckedChange={(readOnly) => onChange({ ...form, readOnly })}
             />
           }

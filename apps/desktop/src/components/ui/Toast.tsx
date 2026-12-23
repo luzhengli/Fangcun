@@ -13,6 +13,18 @@ function toastBottom(extra: number): string {
   return `min(calc(var(--fc-dock-height, -4px) + ${24 + extra}px), calc(100vh - ${160 - extra}px))`;
 }
 
+let carried: { id: number; to: string } | null = null;
+
+const samePath = (a: string, b: string) => decodeURI(a) === decodeURI(b);
+
+/**
+ * 写完要跳到别的页时，在 `show` 之后调一次：让刚发的那条成功提示跟到 `to`，不被换页清掉。
+ */
+export function keepToastOnNavigate(to: string) {
+  const id = useToast.getState().toast?.id;
+  carried = id === undefined ? null : { id, to };
+}
+
 /**
  * 悬浮提示条。成功提示 8 秒收起、换页即清，鼠标停在上面或焦点在里面时不计时；
  * 失败提示单独成条，不自动消失、换页不清。位置让开待写入条。
@@ -29,7 +41,11 @@ export function ToastHost() {
   useEffect(() => {
     if (prevPathRef.current !== location.pathname) {
       prevPathRef.current = location.pathname;
-      dismiss();
+      const current = useToast.getState().toast;
+      const keep =
+        carried !== null && carried.id === current?.id && samePath(carried.to, location.pathname);
+      carried = null;
+      if (!keep) dismiss();
     }
   }, [location.pathname, dismiss]);
 
@@ -49,7 +65,9 @@ export function ToastHost() {
               className="fc-glass-float pointer-events-auto flex max-w-[640px] items-center gap-2.5 rounded-md border border-danger-border bg-glass-pop py-2 pr-3 pl-3.5 text-[12.5px] text-pop-tx shadow-glass-float"
             >
               <AlertCircleIcon className="shrink-0" />
-              <span className="min-w-0 select-text break-words">{item.message}</span>
+              <span className="min-w-0 select-text whitespace-pre-wrap break-words">
+                {item.message}
+              </span>
               {item.onRetry ? (
                 <button
                   type="button"

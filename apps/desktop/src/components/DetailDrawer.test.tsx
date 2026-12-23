@@ -255,11 +255,51 @@ describe("详情抽屉", () => {
     );
   });
 
+  it("应用失败后换一份新计划，再点不会报计划已用过", async () => {
+    vi.spyOn(kernel, "planSync")
+      .mockResolvedValueOnce(makePlan({ id: 1 }))
+      .mockResolvedValue(makePlan({ id: 2 }));
+    // 内核的计划只能应用一次，失败了也算用掉。
+    const used = new Set<number>();
+    const apply = vi.spyOn(kernel, "applyPlan").mockImplementation(async (p) => {
+      if (used.has(p.id)) {
+        throw new IpcError({ code: "plan-not-found", message: "计划不存在或已经用过" });
+      }
+      used.add(p.id);
+      if (p.id === 1) throw new IpcError({ code: "io", message: "写入失败。磁盘没有变化" });
+      return { snapshots: [131], record: "rec-4" };
+    });
+    const dialog = await openPolicy();
+    await waitFor(() => expect(save()).toBeEnabled());
+    fireEvent.click(save());
+    await waitFor(() => expect(dialog).toHaveTextContent("写入失败。磁盘没有变化"));
+    await waitFor(() => expect(save()).toBeEnabled());
+    fireEvent.click(save());
+    await waitFor(() => expect(useToast.getState().toast?.message).toContain("快照 #131"));
+    expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ id: 2 }));
+  });
+
+  it("预览已经过期（plan-not-found）：重新出计划，写明原因，不自动应用", async () => {
+    const planSync = vi
+      .spyOn(kernel, "planSync")
+      .mockResolvedValueOnce(makePlan({ id: 1 }))
+      .mockResolvedValue(makePlan({ id: 2 }));
+    const apply = vi
+      .spyOn(kernel, "applyPlan")
+      .mockRejectedValueOnce(new IpcError({ code: "plan-not-found", message: "计划不存在" }));
+    const dialog = await openPolicy();
+    await waitFor(() => expect(save()).toBeEnabled());
+    fireEvent.click(save());
+    await waitFor(() => expect(dialog).toHaveTextContent("这份预览已经过期，没有写入"));
+    await waitFor(() => expect(planSync).toHaveBeenCalledTimes(2));
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
   it("不可撤销的计划写明，成功提示不给撤销", async () => {
     vi.spyOn(kernel, "planSync").mockResolvedValue(makePlan({ irrevocable: true }));
     vi.spyOn(kernel, "applyPlan").mockResolvedValue({ snapshots: [130], record: "rec-3" });
     const dialog = await openPolicy();
-    await waitFor(() => expect(dialog).toHaveTextContent("这次写入不能撤销"));
+    await waitFor(() => expect(dialog).toHaveTextContent("这次写入不能用快照撤销"));
     fireEvent.click(save());
     await waitFor(() => expect(useToast.getState().toast).not.toBeNull());
     expect(useToast.getState().toast?.actionLabel).toBeUndefined();

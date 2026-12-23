@@ -1,10 +1,9 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite } from "@/ipc/queries";
 import type { ToolId } from "@/ipc/types";
 import type { GlobalRemoveSelection } from "@/state/modals";
-import { PlanDialog, useAnnounceWrite } from "./planFlow";
+import { showWritten } from "../workflow/success";
+import { PlanDialog } from "./planFlow";
 
 export function GlobalRemoveModal({
   tool,
@@ -15,8 +14,6 @@ export function GlobalRemoveModal({
   items: GlobalRemoveSelection[];
   onClose: () => void;
 }) {
-  const client = useQueryClient();
-  const announce = useAnnounceWrite();
   const [scopeMode, setScopeMode] = useState<"single" | "all">("single");
 
   const refs = items.flatMap((it) =>
@@ -45,11 +42,8 @@ export function GlobalRemoveModal({
             ]
           : []
       }
-      onApplied={(applied, plan) => {
-        onClose();
-        void invalidateAfterWrite(client, { kind: "global" });
-        announce(`已移出全局 ${items.length} 项`, applied, plan);
-      }}
+      scope={{ kind: "global" }}
+      onApplied={(applied, plan) => showWritten(`已移出全局 ${items.length} 项`, applied, plan)}
       onClose={onClose}
     >
       <p className="m-0 text-[12.5px] text-tx-1">没收录的先存进资产库；只改全局层，不动项目。</p>

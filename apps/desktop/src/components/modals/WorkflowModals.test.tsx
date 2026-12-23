@@ -229,6 +229,7 @@ const MANUAL = secret({
   tool: "antigravity",
   suggestedRef: "agy-api-key",
   toolNote: MANUAL_REASON,
+  manual: true,
 });
 
 /* ---------- 渲染 ---------- */
@@ -479,7 +480,7 @@ describe("DriftModal", () => {
     open();
 
     fireEvent.click(await screen.findByRole("radio", { name: /还原锁定版/ }));
-    expect(await screen.findByText("当前是只读模式，不能写入")).toBeInTheDocument();
+    expect(await screen.findByText("只读模式，不写入任何文件")).toBeInTheDocument();
     expect(primary()).toBeDisabled();
     expect(spy).not.toHaveBeenCalled();
   });
@@ -557,6 +558,33 @@ describe("UpgradeModal", () => {
     expect(screen.getByRole("checkbox", { name: /bundled/ }).closest("label")).toHaveTextContent(
       "套装",
     );
+  });
+
+  it("差异列表为空时写明取不到内容，不说没有差异", async () => {
+    mockContext({
+      ...UPDATE,
+      files: [],
+      scripts: false,
+      others: [{ project: "/p/gone", name: "gone", note: "跟随 main", blocked: "unavailable" }],
+    });
+    vi.spyOn(kernel, "planSync").mockResolvedValue(
+      plan(1, {
+        changes: [],
+        notes: [{ tone: "warning", text: "demo 取不到新版本内容，这次没有升" }],
+      }),
+    );
+    open();
+    const dialog = await screen.findByRole("dialog");
+    expect(await screen.findByTestId("update-content-missing")).toHaveTextContent(
+      "取不到新版本内容，看不到改了什么。重新检查上游后再试。",
+    );
+    expect(dialog).not.toHaveTextContent(/没有差异|0 个文件/);
+    expect(screen.getByRole("checkbox", { name: /gone/ })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: /gone/ }).closest("label")).toHaveTextContent(
+      "取不到新版本内容，重新检查上游后再试",
+    );
+    expect(await screen.findByText("demo 取不到新版本内容，这次没有升")).toBeInTheDocument();
+    expect(primary()).toBeDisabled();
   });
 
   it("脚本没展开复核时不能写入，截断的行数照实写出", async () => {
@@ -913,6 +941,33 @@ describe("SecretMigrateModal", () => {
     expect(screen.getAllByText(/钥匙串条目不随/)).toHaveLength(1);
   });
 
+  it("能不能自动迁看 manual 字段，不看说明怎么开头", async () => {
+    mockStatus([
+      secret({ server: "locked", manual: true, toolNote: "这个字段方寸不改。" }),
+      secret({
+        id: "other",
+        server: "other",
+        manual: false,
+        toolNote: "需要手动处理的旧说法，实际能迁。",
+      }),
+    ]);
+    vi.spyOn(kernel, "planSecretMigrate").mockResolvedValue(plan(1));
+    open();
+    const box = await screen.findByTestId("manual-secrets");
+    expect(box).toHaveTextContent("需要手动处理 1 处");
+    expect(box).toHaveTextContent("locked");
+    expect(screen.getAllByLabelText("钥匙串引用名")).toHaveLength(1);
+  });
+
+  it("全部要手动处理时写明要改哪里", async () => {
+    mockStatus([MANUAL]);
+    open();
+    const manual = await screen.findByTestId("manual-secrets");
+    expect(manual).toHaveTextContent(".agents/mcp_config.json · agy.env.API_KEY");
+    expect(manual).toHaveTextContent("要改的是上面列出的文件和字段");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("写入钥匙串");
+  });
+
   it("全部要手动处理时不给写入按钮，也不出计划", async () => {
     mockStatus([MANUAL]);
     const migrate = vi.spyOn(kernel, "planSecretMigrate");
@@ -1060,6 +1115,21 @@ describe("改动类弹窗的边界", () => {
     expect(useToast.getState().errors[0]?.message).toBe(
       "处理 tdd 的本地改动失败：写入失败。磁盘是否已改动未知，请到时光机核对",
     );
+  });
+
+  it("写入中点右上角关闭不关弹窗", async () => {
+    tdd();
+    vi.spyOn(kernel, "planDrift").mockResolvedValue(plan(1));
+    const slow = deferred<Applied>();
+    vi.spyOn(kernel, "applyPlan").mockReturnValue(slow.promise);
+    const onClose = vi.fn();
+    renderModal(<DriftModal projectRoot="/p/demo" asset="tdd" itemName="tdd" onClose={onClose} />);
+    fireEvent.click(await screen.findByRole("radio", { name: /还原锁定版/ }));
+    await ready();
+    fireEvent.click(primary());
+    fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("没有可处理的内容时，原因不写成还没做选择", async () => {

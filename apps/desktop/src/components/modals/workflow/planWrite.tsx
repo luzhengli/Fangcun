@@ -1,5 +1,6 @@
 /**
  * 写入类弹窗的统一流程（7.8）：按当前选项让内核出计划 → 列出全部路径和提示 → 应用同一份计划。
+ * 所有写入类弹窗都走这里（弹窗壳在 `governance/planFlow` 的 `PlanDialog`）。
  *
  * 屏幕上的清单和要应用的计划永远是同一个对象：选项一变、应用失败一次，就换一个新的查询键
  * 重新出计划，旧结果不会再被拿出来用。
@@ -21,10 +22,10 @@ const KEYCHAIN_NOTE = "钥匙串条目不随";
 let nextInstance = 1;
 
 /** 只读、设置还没读到、读失败时不能写入。能写时为 `null`。 */
-function useWriteBlock(): string | null {
+export function useWriteBlock(): string | null {
   const settings = useSettings();
-  if (settings.data?.readOnly) return "当前是只读模式，不能写入";
-  if (settings.isError) return "读取设置失败，不能写入";
+  if (settings.data?.readOnly) return "只读模式，不写入任何文件";
+  if (settings.isError) return `读取设置失败：${errorText(settings.error)}`;
   return settings.data ? null : "正在读取设置";
 }
 
@@ -32,18 +33,31 @@ export interface PlanWriteOptions {
   /** 出计划要用的全部输入；还选不齐时传 `null`。 */
   inputs: readonly unknown[] | null;
   load: () => Promise<ChangePlanExt>;
+  /** 调用方已经出好的第一份计划；换选项或重算时才走 `load`。 */
+  initialPlan?: ChangePlanExt;
+  /** 计划里没有要写的东西时，主按钮旁写的原因。 */
+  emptyReason?: (plan: ChangePlanExt) => string;
+  /** 应用时发现文件变了或预览过期。 */
+  onStale?: () => void;
+  /** 过期之后新清单算出来了。 */
+  onReplanned?: () => void;
   /** 用户自己选的东西。它变了，上一次的失败提示就收起。 */
   choiceKey: string;
   /** 失败提示的主语，例如「处理 tdd 的本地改动失败」。 */
   subject: string;
   scope: WriteInvalidationScope;
   onClose: () => void;
-  onApplied: (applied: Applied, plan: ChangePlanExt) => void;
+  /** `open` 为假表示写的过程中弹窗已经被换掉了。 */
+  onApplied: (applied: Applied, plan: ChangePlanExt, open: boolean) => void;
 }
 
 export function usePlanWrite({
   inputs,
   load,
+  initialPlan,
+  emptyReason,
+  onStale,
+  onReplanned,
   choiceKey,
   subject,
   scope,
@@ -62,10 +76,16 @@ export function usePlanWrite({
     generation.current = { signature, value: generation.current.value + 1 };
   }
 
+  // `initialPlan` 只顶替第一次出计划，之后的每一次都重新问内核。
+  const first = useRef<number | null>(null);
+  if (signature !== null && first.current === null) first.current = generation.current.value;
+  const initial = round === 0 && generation.current.value === first.current;
+
   const query = useQuery({
     queryKey: ["workflow-plan", instance, generation.current.value, round],
     queryFn: load,
     enabled: signature !== null,
+    initialData: initial ? initialPlan : undefined,
     retry: false,
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: 0,
@@ -88,6 +108,15 @@ export function usePlanWrite({
     };
   }, []);
 
+  const replanned = useRef(onReplanned);
+  replanned.current = onReplanned;
+  const afterStale = useRef(false);
+  useEffect(() => {
+    if (!afterStale.current || !plan) return;
+    afterStale.current = false;
+    replanned.current?.();
+  }, [plan]);
+
   const apply = async () => {
     if (running.current || !plan || plan.blocked || empty) return;
     running.current = true;
@@ -96,8 +125,9 @@ export function usePlanWrite({
     try {
       const applied = await kernel.applyPlan(plan);
       // 弹窗已经被关掉时不再调 `onClose`，免得关掉后来打开的弹窗。
-      if (mounted.current) onClose();
-      onApplied(applied, plan);
+      const open = mounted.current;
+      if (open) onClose();
+      onApplied(applied, plan, open);
       void invalidateAfterWrite(client, scope);
     } catch (error) {
       const stale =
@@ -118,6 +148,10 @@ export function usePlanWrite({
             </>
           ),
         });
+        if (stale) {
+          afterStale.current = true;
+          onStale?.();
+        }
         // 内核的计划只能应用一次，失败后一律换新的。
         setRound((r) => r + 1);
       } else {
@@ -147,7 +181,7 @@ export function usePlanWrite({
             : plan.blocked
               ? "这份计划不能应用，原因见清单上方的提示"
               : empty
-                ? "没有要写入的内容"
+                ? (emptyReason?.(plan) ?? "没有要写入的内容")
                 : null);
     return {
       label,
@@ -213,25 +247,31 @@ export function PlanSection({
   flow,
   idle,
   hideNote,
+  extraNotes,
+  emptyText,
 }: {
   flow: PlanWrite;
   /** 还选不齐时写什么。 */
   idle?: string;
   /** 弹窗里已经单独列出的提示，不再重复。 */
   hideNote?: (note: PlanNote) => boolean;
+  /** 弹窗自己补的提示，排在内核提示后面。 */
+  extraNotes?: readonly PlanNote[];
+  /** 计划里没有要写的东西时写什么。 */
+  emptyText?: string;
 }) {
   // 不能写入时内核也不出计划；原因写在主按钮旁。
   if (flow.writeBlock) return null;
   if (flow.idle) {
     return idle ? <p className="m-0 text-[12px] text-tx-2">{idle}</p> : null;
   }
-  const notes = flow.plan?.notes.filter((n) => !hideNote?.(n)) ?? [];
+  const notes = [...(flow.plan?.notes.filter((n) => !hideNote?.(n)) ?? []), ...(extraNotes ?? [])];
   return (
     <section aria-label="会写入的内容" className="flex flex-col gap-2">
       <Notes notes={notes} />
       <strong className="text-[12.5px] text-tx-1">会写入</strong>
       {flow.empty ? (
-        <p className="m-0 text-[12px] text-tx-2">内核没有列出要写入的内容</p>
+        <p className="m-0 text-[12px] text-tx-2">{emptyText ?? "内核没有列出要写入的内容"}</p>
       ) : (
         <ChangeSummary
           changes={flow.plan?.changes}
@@ -242,10 +282,4 @@ export function PlanSection({
       )}
     </section>
   );
-}
-
-/** 成功提示里的快照号。 */
-export function snapshotText(applied: Applied): string {
-  const ids = [...new Set(applied.snapshots)];
-  return ids.length > 0 ? ` · 快照 ${ids.map((id) => `#${id}`).join("、")}` : "";
 }

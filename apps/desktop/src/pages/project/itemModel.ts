@@ -12,7 +12,14 @@ export type ProjectItem = EffectiveItemExt & {
   peerOverridden?: boolean;
   /** 全局那一份配置里有明文密钥。`hasPlaintextSecret` 只说这一行自己的那一层。 */
   globalPlaintextSecret?: boolean;
+  /** 全局那一份只能手动改的明文凭据字段。`manualSecretFields` 只说这一行自己的那一层。 */
+  globalManualSecretFields?: string[];
 };
+
+/** 参数或地址里写死了凭据：密钥迁移动不了，只能手动改。 */
+function hasManualSecret(item: ProjectItem): boolean {
+  return Boolean(item.manualSecretFields?.length || item.globalManualSecretFields?.length);
+}
 
 export const READ_ONLY_REASON = "只读模式下不能写入";
 
@@ -57,17 +64,17 @@ function isAdopted(item: EffectiveItemExt): boolean {
   return item.reason.includes("已收录进资产库");
 }
 
+/** 内核对查不到来源的项标「来源未知」；还没收录的按 6.3 写「未收录」。 */
 function itemLabel(item: EffectiveItemExt): string {
-  const raw = item.label;
-  if (isAdopted(item)) return raw;
-  if (item.state === "unknown-source" && (raw === "来源未知" || raw.includes("未收录"))) {
-    return "外部手动安装（未备份）";
+  if (item.state === "unknown-source" && item.label === "来源未知" && !isAdopted(item)) {
+    return "未收录";
   }
-  return raw.replace(/未收录/g, "外部手动安装（未备份）");
+  return item.label;
 }
 
 function toneForItem(item: ProjectItem, tool: ToolId): SemanticTone {
   if (item.hasPlaintextSecret || item.globalPlaintextSecret || item.truncated) return "danger";
+  if (hasManualSecret(item)) return "danger";
   if (item.ruleTrigger === "invalid") return "warn";
   if (item.drift) return "warn";
   if (item.update) return "info";
@@ -85,7 +92,7 @@ function toneForItem(item: ProjectItem, tool: ToolId): SemanticTone {
 export function isItemPendingIssue(item: ProjectItem, tool: ToolId): boolean {
   if (item.drift) return true;
   if (item.update) return true;
-  if (item.hasPlaintextSecret || item.globalPlaintextSecret) return true;
+  if (item.hasPlaintextSecret || item.globalPlaintextSecret || hasManualSecret(item)) return true;
   if (item.ruleTrigger === "invalid") return true;
   if (item.truncated) return true;
   if ((item.conflictGlobalVersion || item.state === "overridden") && tool !== "antigravity") {
@@ -147,6 +154,7 @@ export function mergeConflictItems(rawItems: EffectiveItemExt[], tool: ToolId): 
       resident,
       counted: proj.counted || glob.counted,
       globalPlaintextSecret: glob.hasPlaintextSecret,
+      globalManualSecretFields: glob.manualSecretFields,
       drift: proj.drift ?? glob.drift,
       update: proj.update ?? glob.update,
       source: proj.source ?? glob.source,
@@ -177,6 +185,7 @@ export function describeItemState(
       item.drift ? "本地已改" : null,
       item.update ? `可更新 ↑ ${item.update.to}` : null,
       item.hasPlaintextSecret || item.globalPlaintextSecret ? "配置里有明文密钥" : null,
+      hasManualSecret(item) ? "参数或地址里有明文凭据" : null,
     ].filter(Boolean);
     return {
       on: true,

@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { NoticeRow } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -6,10 +6,11 @@ import { CardBox } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { combineQueries, QueryState } from "@/components/ui/QueryState";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite, useProjects } from "@/ipc/queries";
+import { useProjects } from "@/ipc/queries";
 import type { ProjectSummary } from "@/ipc/types";
 import { useModals } from "@/state/modals";
-import { PlanDialog, useAnnounceWrite } from "./planFlow";
+import { showWritten } from "../workflow/success";
+import { PlanDialog } from "./planFlow";
 
 export function DemoteModal({
   assets,
@@ -26,8 +27,6 @@ export function DemoteModal({
   externalWarning?: string | null;
   onClose: () => void;
 }) {
-  const client = useQueryClient();
-  const announce = useAnnounceWrite();
   const openModal = useModals((s) => s.openModal);
   const [picked, setPicked] = useState<string[] | null>(null);
 
@@ -86,15 +85,14 @@ export function DemoteModal({
             ]
           : []
       }
-      onApplied={(applied, plan) => {
-        onClose();
-        void invalidateAfterWrite(client, { kind: "demote" });
-        announce(
+      scope={{ kind: "demote" }}
+      onApplied={(applied, plan) =>
+        showWritten(
           `已把 ${title} 下沉到 ${targets.map((p) => p.name).join("、")} 并移出全局`,
           applied,
           plan,
-        );
-      }}
+        )
+      }
       onClose={onClose}
     >
       <p className="m-0 text-[12.5px] text-tx-1">

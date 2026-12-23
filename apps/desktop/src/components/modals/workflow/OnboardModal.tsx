@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { CardBox, ChoiceCard } from "@/components/ui/Card";
 import { ModalDialog } from "@/components/ui/Dialog";
 import { InfoPopover } from "@/components/ui/InfoPopover";
+import { keepToastOnNavigate } from "@/components/ui/Toast";
 import { kernel } from "@/ipc/commands";
 import { keys } from "@/ipc/queries";
 import type { SyncMode } from "@/ipc/types";
@@ -58,8 +59,10 @@ export function OnboardModal({
     scope: { project: projectRoot, kind: "register" },
     onClose,
     onApplied: (applied, plan) => {
-      navigate(projectPath(projectRoot));
+      const to = projectPath(projectRoot);
+      navigate(to);
       showWritten(`已接入 ${projectName}`, applied, plan);
+      keepToastOnNavigate(to);
     },
   });
 
@@ -67,7 +70,7 @@ export function OnboardModal({
     <ModalDialog
       open
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next && !flow.submitting) onClose();
       }}
       title={`接入项目 · ${projectName}`}
       subtitle={projectPathDisplay}

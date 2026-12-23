@@ -382,7 +382,7 @@ export function Sidebar() {
                             type="button"
                             disabled={readOnly}
                             aria-label={`接入 ${p.name}`}
-                            title={readOnly ? "只读保护中" : `接入项目 ${p.name}`}
+                            title={readOnly ? "只读模式" : `接入项目 ${p.name}`}
                             onClick={() => {
                               setMobileOpen(false);
                               openModal({
@@ -406,7 +406,7 @@ export function Sidebar() {
               <button
                 type="button"
                 disabled={readOnly}
-                title={readOnly ? "只读保护中" : "选择本地代码目录接入方寸"}
+                title={readOnly ? "只读模式" : "选择本地代码目录接入方寸"}
                 onClick={() => void handleAddLocalProject()}
                 className="mt-1.5 flex w-full items-center gap-[7px] rounded-sm border border-dashed border-line-2 bg-transparent px-[9px] py-1.5 text-[12.5px] font-medium text-tx-2 transition-colors duration-micro ease-fc hover:border-accent hover:bg-accent-weak hover:text-accent disabled:opacity-45"
               >

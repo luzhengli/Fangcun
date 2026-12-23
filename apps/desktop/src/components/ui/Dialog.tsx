@@ -17,6 +17,8 @@ export interface DialogPrimaryAction {
   onAction: () => void;
   /** 缺省 `primary`。 */
   tone?: "primary" | "danger";
+  /** 按钮上的测试锚点。 */
+  testId?: string;
 }
 
 export interface DialogError {
@@ -210,6 +212,7 @@ export function ModalDialog({
                   <Button
                     variant={primaryAction.tone ?? "primary"}
                     data-dialog-primary=""
+                    data-testid={primaryAction.testId}
                     busy={primaryAction.busy}
                     busyLabel={primaryAction.busyLabel}
                     disabled={primaryAction.disabled}

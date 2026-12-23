@@ -87,7 +87,7 @@ export function ConflictModal({
     <ModalDialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open && !flow.submitting) onClose();
       }}
       title={`解决同名冲突 · ${itemName}`}
       subtitle={`全局层${version(globalLabel)}和本项目${version(projectVer)}都有 ${itemName}`}

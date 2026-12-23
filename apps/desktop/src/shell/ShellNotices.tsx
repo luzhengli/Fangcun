@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
+import { create } from "zustand";
 import { NoticeRow, type NoticeTone } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
@@ -9,6 +10,13 @@ import { useSettings, useSettingsIssue } from "@/ipc/queries";
 import { errorText } from "@/lib/format";
 import { useToast } from "@/state/toast";
 import { useUi } from "@/state/ui";
+
+/** 现在挂着几条说明。最上面那条占着红绿灯所在的 52px，下面的页面顶栏就不用再让位。 */
+const useNoticeCount = create(() => 0);
+
+export function useUnderShellNotice(): boolean {
+  return useNoticeCount((count) => count > 0);
+}
 
 /** 外壳级的常驻说明，排在各页顶栏之上。 */
 export function ShellNotices() {
@@ -103,6 +111,11 @@ function NoticeBar({
 }) {
   const sidebarCollapsed = useUi((s) => s.sidebarCollapsed);
   const tauriOverlay = insideTauri() || document.documentElement.dataset.tauriOverlay === "true";
+
+  useLayoutEffect(() => {
+    useNoticeCount.setState((count) => count + 1, true);
+    return () => useNoticeCount.setState((count) => count - 1, true);
+  }, []);
 
   return (
     <div

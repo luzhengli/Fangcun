@@ -60,7 +60,7 @@ export function DriftModal({ projectRoot, asset, itemName, onClose }: DriftModal
     <ModalDialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open && !flow.submitting) onClose();
       }}
       title={`处理本地改动 · ${itemName}`}
       subtitle={

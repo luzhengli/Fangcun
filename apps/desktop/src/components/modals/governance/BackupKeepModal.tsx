@@ -1,8 +1,7 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite } from "@/ipc/queries";
 import type { AssetKind, ChangePlan } from "@/ipc/types";
-import { PlanDialog, useAnnounceWrite } from "./planFlow";
+import { showWritten } from "../workflow/success";
+import { PlanDialog } from "./planFlow";
 
 /** 这份计划会对磁盘做什么。软链只在计划里真的写了软链时才提。 */
 function describe(plan: ChangePlan | undefined, assetKind: AssetKind | undefined): string {
@@ -36,9 +35,6 @@ export function BackupKeepModal({
   projectRoot?: string | null;
   onClose: () => void;
 }) {
-  const client = useQueryClient();
-  const announce = useAnnounceWrite();
-
   return (
     <PlanDialog
       title={`收录 ${asset} 到资产库`}
@@ -50,11 +46,8 @@ export function BackupKeepModal({
       }}
       primaryLabel="收录"
       failureSubject={`收录 ${asset} 失败`}
-      onApplied={(applied, plan) => {
-        onClose();
-        void invalidateAfterWrite(client, { kind: "adopt" });
-        announce(`已收录 ${asset} 到资产库`, applied, plan);
-      }}
+      scope={{ kind: "adopt" }}
+      onApplied={(applied, plan) => showWritten(`已收录 ${asset} 到资产库`, applied, plan)}
       onClose={onClose}
     >
       {(plan) => <p className="m-0 text-[12.5px] text-tx-1">{describe(plan, assetKind)}</p>}
