@@ -20,13 +20,14 @@ export function DemoteModal({
 }: {
   assets: string[];
   title: string;
-  usedByProjects: string[];
+  /** 近 30 天用过它的项目。按路径认，名称会重。 */
+  usedByProjects: { name: string; path: string }[];
   onClose: () => void;
 }) {
   const openModal = useModals((s) => s.openModal);
   const [picked, setPicked] = useState<string[] | null>(null);
 
-  const used = (p: ProjectSummary) => usedByProjects.includes(p.name);
+  const used = (p: ProjectSummary) => usedByProjects.some((u) => u.path === p.path);
   const projectsQuery = useProjects();
   const candidates = projectsQuery.data?.filter((p) => p.registered || used(p));
   const ids = candidates?.map((p) => p.id);
@@ -47,7 +48,7 @@ export function DemoteModal({
   const needsConnect = loaded ? candidates.filter((p) => unregistered.has(p.id) && used(p)) : [];
   const gone = connected.filter((p) => p.missing && used(p));
   const unknown = loaded
-    ? usedByProjects.filter((name) => !projectsQuery.data?.some((p) => p.name === name))
+    ? usedByProjects.filter((u) => !projectsQuery.data?.some((p) => p.path === u.path))
     : [];
 
   const notReady = !loaded
@@ -143,7 +144,10 @@ export function DemoteModal({
         </NoticeRow>
       ) : null}
       {unknown.length > 0 ? (
-        <NoticeRow tone="warn">用过它、但不在项目列表里，不写入：{unknown.join("、")}</NoticeRow>
+        <NoticeRow tone="warn">
+          用过它、但不在项目列表里，不写入：
+          {unknown.map((u) => `${u.name}（${u.path}）`).join("、")}
+        </NoticeRow>
       ) : null}
     </PlanDialog>
   );

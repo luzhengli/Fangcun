@@ -150,8 +150,21 @@ describe("命令面板（6.1、7.9）", () => {
       defaultProjectRoot: "/p/b",
       defaultTab: "local",
       asset: "lark-im",
+      assetKind: "skill",
     });
     expect(useUi.getState().paletteOpen).toBe(false);
+  });
+
+  it("同名的 Skill 和 MCP：打开添加弹窗时带上选中那条的类型", async () => {
+    vi.spyOn(kernel, "searchAssets").mockResolvedValue([hit("dup"), hit("dup", { kind: "mcp" })]);
+    setup();
+    await ready();
+    type("dup");
+    await waitFor(() => expect(screen.getAllByRole("option", { name: /dup/ })).toHaveLength(2));
+    press("ArrowDown");
+    expect(selected()).toHaveTextContent("MCP");
+    press("Enter");
+    expect(useModals.getState().modal).toMatchObject({ asset: "dup", assetKind: "mcp" });
   });
 
   it("只查本机资产库，输入内容不联网", async () => {

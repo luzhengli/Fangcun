@@ -36,6 +36,7 @@ function seedClient(): QueryClient {
   seed(keys.driftPlan("/p/a", "tdd", "promote"));
   seed(keys.driftPlan("/p/b", "tdd", "promote"));
   seed(keys.rollbackRecordPlan("rec-1"));
+  seed(keys.localSources);
   return client;
 }
 
@@ -96,7 +97,7 @@ describe("查询精准失效策略（P0-1）", () => {
     expect(isInvalidated(client, keys.globalOverview("claude-code"))).toBe(false);
   });
 
-  it("invalidateAfterWrite(sync, /p/a) 精准失效项目 A，保留项目 B、设置、体检与全局", async () => {
+  it("invalidateAfterWrite(sync, /p/a) 精准失效项目 A，保留项目 B 与设置", async () => {
     const client = seedClient();
     await invalidateAfterWrite(client, { kind: "sync", project: "/p/a" });
 
@@ -112,8 +113,20 @@ describe("查询精准失效策略（P0-1）", () => {
     expect(isInvalidated(client, keys.tools)).toBe(false);
     expect(isInvalidated(client, keys.suggestMode("/p/a"))).toBe(false);
     expect(isInvalidated(client, keys.checkup)).toBe(true);
-    expect(isInvalidated(client, keys.globalOverview("claude-code"))).toBe(false);
+    expect(isInvalidated(client, keys.globalOverview("claude-code"))).toBe(true);
   });
+
+  it.each(["register", "add", "sync"] as const)(
+    "invalidateAfterWrite(%s) 刷新本地来源和全局页",
+    async (kind) => {
+      const client = seedClient();
+      await invalidateAfterWrite(client, { kind, project: "/p/a" });
+
+      expect(isInvalidated(client, keys.localSources)).toBe(true);
+      expect(isInvalidated(client, keys.globalOverview("claude-code"))).toBe(true);
+      expect(isInvalidated(client, keys.settings)).toBe(false);
+    },
+  );
 
   it("useSaveSettings 仅改快照保留参数时不失效业务查询；切换只读模式才失效", async () => {
     const client = seedClient();

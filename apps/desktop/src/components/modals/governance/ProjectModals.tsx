@@ -109,12 +109,18 @@ export function UnregisterModal({
       tone="danger"
       failureSubject={`移出 ${projectName} 失败`}
       scope={{ project: projectRoot, kind: "register" }}
-      onApplied={(applied, plan) => {
+      onApplied={(applied, plan, open) => {
         const next = projects?.find((p) => p.registered && !p.missing && p.id !== projectRoot);
         const to = next ? projectPath(next.id) : WELCOME_PATH;
+        const message = `已将 ${projectName} 移出管理列表`;
         clearDraft(projectRoot);
+        // 写的过程中弹窗被别的弹窗换掉了：不跳转，只报结果。
+        if (!open) {
+          showWritten(message, applied, plan);
+          return;
+        }
         navigate(to);
-        showWritten(`已将 ${projectName} 移出管理列表`, applied, plan);
+        showWritten(message, applied, plan);
         keepToastOnNavigate(to);
       }}
       onClose={onClose}
@@ -147,6 +153,7 @@ export function BudgetModal({
 }) {
   const writeBlock = useWriteBlock();
   const setBudget = useDrafts((s) => s.setBudget);
+  const draftBudget = useDrafts((s) => s.byProject[projectRoot]?.budget);
   const [value, setValue] = useState(String(currentBudget));
 
   const parsed = /^\d+$/.test(value.trim()) ? Number(value) : Number.NaN;
@@ -179,7 +186,9 @@ export function BudgetModal({
       }
       scope={{ project: projectRoot, kind: "sync" }}
       onApplied={(applied, plan) => {
-        setBudget(projectRoot, parsed, parsed);
+        // 这里的 `draftBudget` 是点「写入」时的草稿；写的过程中又加进来的那份不动。
+        const current = useDrafts.getState().byProject[projectRoot]?.budget;
+        if (current === draftBudget || current === parsed) setBudget(projectRoot, parsed, parsed);
         showWritten(`已调整 ${projectName} 的常驻预算`, applied, plan);
       }}
       onClose={onClose}

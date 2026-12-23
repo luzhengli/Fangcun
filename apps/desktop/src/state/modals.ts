@@ -61,7 +61,7 @@ export type ActiveModalState =
       kind: "demote";
       assets: string[];
       title: string;
-      usedByProjects: string[];
+      usedByProjects: { name: string; path: string }[];
     }
   | { kind: "global-remove"; tool: ToolId; items: GlobalRemoveSelection[] }
   | ({

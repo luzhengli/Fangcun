@@ -34,8 +34,8 @@ export interface PlanDialogProps {
   extraWarnings?: FromPlan<readonly string[]>;
   onStale?: () => void;
   onReplanned?: () => void;
-  /** 写完弹窗自己关掉，这里只发提示、清状态。 */
-  onApplied: (applied: Applied, plan: ChangePlan) => void;
+  /** 写完弹窗自己关掉，这里只发提示、清状态。`open` 为假表示写的过程中弹窗已经被换掉了。 */
+  onApplied: (applied: Applied, plan: ChangePlan, open: boolean) => void;
   onClose: () => void;
 }
 
@@ -72,6 +72,7 @@ export function PlanDialog({
     onClose,
     onApplied,
   });
+  const body = resolve(children, flow.plan);
 
   return (
     <ModalDialog
@@ -87,13 +88,25 @@ export function PlanDialog({
           <Button disabled={flow.submitting} onClick={onClose}>
             取消
           </Button>
-          {footerExtra}
+          {footerExtra ? (
+            <fieldset disabled={flow.submitting} className="m-0 flex min-w-0 border-0 p-0">
+              {footerExtra}
+            </fieldset>
+          ) : null}
         </>
       }
       primaryAction={{ ...flow.primaryAction(primaryLabel, notReady), tone }}
       error={flow.error}
     >
-      {resolve(children, flow.plan)}
+      {body ? (
+        // 写入进行中不能改选项。
+        <fieldset
+          disabled={flow.submitting}
+          className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0"
+        >
+          {body}
+        </fieldset>
+      ) : null}
       <PlanSection
         flow={flow}
         extraNotes={resolve(extraWarnings, flow.plan).map((text) => ({ tone: "warning", text }))}

@@ -113,6 +113,14 @@ export function invalidateAfterWrite(
         return true;
       }
 
+      // 接入会记下本机来源，添加和同步会改全局页的冲突与覆盖状态。
+      if (
+        (kind === "register" || kind === "add" || kind === "sync") &&
+        (root === "local-sources" || root === "global-overview")
+      ) {
+        return true;
+      }
+
       switch (kind) {
         case "sync":
         case "add":
