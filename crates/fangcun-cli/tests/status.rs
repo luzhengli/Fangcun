@@ -148,3 +148,23 @@ fn broken_settings_fail_with_the_path() {
             .contains(&path)
     );
 }
+
+/// 用了密钥的项目：`status` 不读钥匙串，照实说没有检查，不说「没有待同步的变更」。
+#[test]
+fn projects_with_secrets_are_not_checked_and_say_so() {
+    let env = Env::new("secret-ref");
+    env.adopted_project("link");
+    let manifest = env.read("fangcun.toml");
+    write(
+        &env.proj.join("fangcun.toml"),
+        &format!(
+            "{manifest}\n[mcp.gh]\ncommand = \"npx\"\nenv = {{ GITHUB_TOKEN = \"secret:w1e-not-stored\" }}\n"
+        ),
+    );
+    env.run(&["--yes", "lock"]).ok();
+    env.run(&["status"])
+        .ok()
+        .has("没有检查待同步变更：项目用了钥匙串里的密钥")
+        .lacks("没有待同步的变更")
+        .lacks("钥匙串里没有");
+}

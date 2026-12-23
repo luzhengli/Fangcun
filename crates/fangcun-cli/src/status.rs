@@ -5,7 +5,7 @@ use std::path::Path;
 
 use fangcun_core::kernel::ProjectStatus;
 use fangcun_core::library::Library;
-use fangcun_core::manifest::Lock;
+use fangcun_core::manifest::{Lock, Project};
 use fangcun_core::materializer::Change;
 use fangcun_core::model::{NoteTone, PlanNote, Timestamp};
 use fangcun_core::paths::{LOCK_FILE, MANIFEST_FILE};
@@ -69,7 +69,7 @@ fn gather(kernel: &Kernel, root: &Path) -> Result<(Report, Option<Error>)> {
             Some(lock) => {
                 report.lock_mismatches = fangcun_core::resolver::lock_mismatches(&project, &lock);
                 if report.lock_mismatches.is_empty() {
-                    check_sync(kernel, root, &lock, &mut report).unwrap_or_else(|e| {
+                    check_sync(kernel, root, &project, &lock, &mut report).unwrap_or_else(|e| {
                         report.sync_unchecked = Some(e.to_string());
                         failed = Some(e);
                     });
@@ -84,8 +84,24 @@ fn gather(kernel: &Kernel, root: &Path) -> Result<(Report, Option<Error>)> {
     Ok((report, failed))
 }
 
+fn uses_secrets(project: &Project) -> bool {
+    project.local_declarations().mcp.values().any(|item| {
+        item.decl
+            .env
+            .values()
+            .any(|value| fangcun_core::secrets::reference(value).is_some())
+    })
+}
+
 /// 出一份不应用的同步计划看会写什么。不联网：GitHub 来源还没取到本机时不查。
-fn check_sync(kernel: &Kernel, root: &Path, lock: &Lock, report: &mut Report) -> Result<()> {
+/// 也不读钥匙串：`status` 是常跑的只读查询，读密钥可能弹出系统授权框。
+fn check_sync(
+    kernel: &Kernel,
+    root: &Path,
+    project: &Project,
+    lock: &Lock,
+    report: &mut Report,
+) -> Result<()> {
     let library = Library::open(kernel.home())?;
     let mut unfetched = Vec::new();
     for (name, locked) in &lock.skills {
@@ -98,6 +114,11 @@ fn check_sync(kernel: &Kernel, root: &Path, lock: &Lock, report: &mut Report) ->
             "本机还没取到 {} 的来源内容，没有检查待同步变更。运行 fangcun sync 取回并同步",
             unfetched.join("、")
         ));
+    } else if uses_secrets(project) {
+        report.sync_unchecked = Some(
+            "项目用了钥匙串里的密钥，这里不读密钥。运行 fangcun sync 先看预览，再决定要不要应用"
+                .to_owned(),
+        );
     } else if kernel.access() == Access::ReadOnly {
         report.sync_unchecked = Some("当前是只读模式".to_owned());
     } else {
