@@ -143,6 +143,21 @@ export function DetailDrawer() {
     ? `${scopeLabel(manualScope)}层的配置里有明文密钥。方寸只迁移项目层配置里的明文密钥，这一处需要手动处理。`
     : null;
 
+  // 参数和地址里写死的凭据：写明在哪个文件的哪些字段，只能手动改。
+  const inlineSecrets = [
+    ...(item.manualSecretFields?.length
+      ? [{ layer: "", fields: item.manualSecretFields, location: item.location }]
+      : []),
+    ...(card?.globalManualSecretFields?.length
+      ? [
+          {
+            layer: "全局层的配置里 ",
+            fields: card.globalManualSecretFields,
+            location: context.items.find((i) => i.id === card.peerId)?.location ?? item.location,
+          },
+        ]
+      : []),
+  ];
   const cliCmd = `fangcun why ${item.name.split(" ")[0] ?? item.name}`;
   const canEditPolicy = item.scope === "project" && item.kind === "skill";
 
@@ -188,6 +203,13 @@ export function DetailDrawer() {
           </div>
           {item.reason ? <div className="text-[12px] text-tx-2">{item.reason}</div> : null}
           {unmigratable ? <div className="text-[12px] text-tx-2">{unmigratable}</div> : null}
+          {inlineSecrets.map((secret) => (
+            <div key={secret.location} className="break-words text-[12px] text-tx-2">
+              {secret.layer}
+              {secret.fields.join("、")} 里直接写了凭据（{secret.location}
+              ）。方寸不能迁移这些字段：打开这个文件，手动改成环境变量引用。
+            </div>
+          ))}
           {actions.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5">
               <ItemActionButtons
