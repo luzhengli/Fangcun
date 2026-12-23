@@ -16,28 +16,39 @@ import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { insideTauri } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
-import {
-  useActivity,
-  useCheckup,
-  useGlobalOverview,
-  useProjects,
-  useReadOnly,
-  useRescan,
-} from "@/ipc/queries";
+import { useCheckup, useGlobalOverview, useProjects, useReadOnly, useRescan } from "@/ipc/queries";
+import { errorText } from "@/lib/format";
 import { getDraftChangeCount, useDrafts } from "@/state/drafts";
 import { useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
 import { useUi } from "@/state/ui";
 import { INBOX_PATH, projectPath, SHARED_PATH, TIMEMACHINE_PATH } from "./nav";
 
-const ALL_ACTIVITY_FILTER = { kind: null, project: null } as const;
+/** 侧栏计数：读到了给数字，读取失败给「—」和原因，还不知道时返回 `null`（不显示）。 */
+function countOf<T>(
+  query: { data: T | undefined; isError: boolean; error: unknown; isPlaceholderData?: boolean },
+  count: (data: T) => number,
+): { value: number | null; title?: string } | null {
+  if (query.data !== undefined && !query.isPlaceholderData) return { value: count(query.data) };
+  if (query.isError) return { value: null, title: errorText(query.error) };
+  return null;
+}
+
+function projectDot(state: string | null, pending: number) {
+  if (pending > 0 && state === "script-changed") {
+    return { tone: "danger", label: "脚本变更" } as const;
+  }
+  if (pending > 0) return { tone: "warn", label: "有待处理" } as const;
+  if (state === "drifted") return { tone: "warn", label: "本地已改" } as const;
+  return { tone: "ok", label: "无待处理" } as const;
+}
 
 /**
  * 极简 3 空间左侧栏（224px，桌面支持平滑收起，窄于 960px 自动切滑出抽屉）：
  * - 顶栏锁定 `h-[52px] box-border` 与右侧主顶栏零像素对齐，左侧留出 82px macOS 红绿灯安全区
- * - 固定 3 空间：收件箱（唯一口径待办数）、全局与技能库（随当前选中 Agent 联动）、时光机
+ * - 固定 3 空间：收件箱（唯一口径待办数）、全局与技能库（随当前选中 Agent 联动）、时光机（不带数字）
  * - 去重「我的项目」：已接入项目 + 可折叠「最近发现」（极简图标触发接入）+「+ 接入本地项目」
- * - 底部：本地优先图标 + 重新扫描 / 齿轮设置 ⌘, 极简图标按钮
+ * - 底部：「重新体检」「设置 ⌘,」两个带文字的按钮 + 一行「本地优先」
  */
 export function Sidebar() {
   const location = useLocation();
@@ -47,7 +58,6 @@ export function Sidebar() {
   const checkupQuery = useCheckup();
   const globalTool = useUi((s) => s.globalTool);
   const globalQuery = useGlobalOverview(globalTool);
-  const activityQuery = useActivity(ALL_ACTIVITY_FILTER);
   const draftsByProject = useDrafts((s) => s.byProject);
   const desktopCollapsed = useUi((s) => s.sidebarCollapsed);
   const toggleDesktopCollapsed = useUi((s) => s.toggleSidebarCollapsed);
@@ -58,16 +68,19 @@ export function Sidebar() {
   const openSettings = useUi((s) => s.setSettingsOpen);
   const openModal = useModals((s) => s.openModal);
   const showToast = useToast((s) => s.show);
+  const showError = useToast((s) => s.showError);
   const rescan = useRescan();
 
   const projects = projectsQuery.data ?? [];
   const registered = projects.filter((p) => p.registered);
   const discovered = projects.filter((p) => !p.registered);
 
-  const pendingFindings = (checkupQuery.data?.findings ?? []).filter((f) => f.status === "pending");
-  const inboxCount = pendingFindings.length;
-  const globalCount = globalQuery.data?.rows.length ?? 0;
-  const snapshotCount = activityQuery.data?.length ?? 0;
+  const inboxCount = countOf(
+    checkupQuery,
+    (report) => report.findings.filter((f) => f.status === "pending").length,
+  );
+  const globalCount = countOf(globalQuery, (overview) => overview.rows.length);
+  const projectCount = countOf(projectsQuery, () => registered.length);
 
   const isInbox = location.pathname === INBOX_PATH || location.pathname === "/checkup";
   const isShared =
@@ -99,15 +112,16 @@ export function Sidebar() {
         projectPath: found?.path ?? picked,
       });
     } catch (err) {
-      showToast(`选择目录失败：${err instanceof Error ? err.message : String(err)}`);
+      showError(`选择目录失败：${errorText(err)}`, {
+        onRetry: () => void handleAddLocalProject(),
+      });
     }
   };
 
   const handleRescan = () => {
     rescan.mutate(undefined, {
-      onSuccess: () => showToast("✓ 已重新扫描本机配置（未改动任何文件）"),
-      onError: (err) =>
-        showToast(`重新扫描失败：${err instanceof Error ? err.message : String(err)}`),
+      onSuccess: () => showToast("✓ 已重新体检（未改动任何文件）"),
+      onError: (err) => showError(`重新体检失败：${errorText(err)}`, { onRetry: handleRescan }),
     });
   };
 
@@ -131,8 +145,11 @@ export function Sidebar() {
         className={cn(
           "z-20 flex min-h-0 shrink-0 flex-col overflow-hidden border-r border-line bg-side transition-[width,border-color,transform] duration-base ease-out-quart",
           desktopCollapsed ? "min-[961px]:w-0 min-[961px]:border-r-0" : "w-[224px]",
-          "max-[960px]:fc-glass-modal max-[960px]:fixed max-[960px]:top-0 max-[960px]:bottom-0 max-[960px]:left-0 max-[960px]:w-[224px] max-[960px]:bg-glass-side max-[960px]:shadow-pop max-[960px]:duration-slow max-[960px]:ease-out-expo",
-          mobileOpen ? "max-[960px]:translate-x-0" : "max-[960px]:-translate-x-full",
+          "max-[960px]:fc-glass-modal max-[960px]:fixed max-[960px]:top-0 max-[960px]:bottom-0 max-[960px]:left-0 max-[960px]:w-[224px] max-[960px]:bg-glass-side max-[960px]:duration-slow max-[960px]:ease-out-expo",
+          // 收起时不带阴影，否则会漏到窗口左缘
+          mobileOpen
+            ? "max-[960px]:translate-x-0 max-[960px]:shadow-pop"
+            : "max-[960px]:-translate-x-full",
         )}
       >
         <div
@@ -200,15 +217,18 @@ export function Sidebar() {
               >
                 <InboxIcon />
                 <span className="min-w-0 flex-1 truncate">收件箱</span>
-                <span
-                  data-testid="sidebar-inbox-badge"
-                  className={cn(
-                    "rounded-full px-1.5 text-[11px] leading-[18px] font-semibold tabular-nums",
-                    inboxCount > 0 ? "bg-warn-weak text-warn" : "bg-fill-1 text-tx-3",
-                  )}
-                >
-                  {inboxCount}
-                </span>
+                {inboxCount ? (
+                  <span
+                    data-testid="sidebar-inbox-badge"
+                    title={inboxCount.title}
+                    className={cn(
+                      "rounded-full px-1.5 text-[11px] leading-[18px] font-semibold tabular-nums",
+                      inboxCount.value ? "bg-warn-weak text-warn" : "bg-fill-1 text-tx-3",
+                    )}
+                  >
+                    {inboxCount.value ?? "—"}
+                  </span>
+                ) : null}
               </button>
 
               <button
@@ -224,12 +244,15 @@ export function Sidebar() {
               >
                 <LayersIcon />
                 <span className="min-w-0 flex-1 truncate">全局与技能库</span>
-                <span
-                  data-testid="sidebar-shared-badge"
-                  className="rounded-full bg-fill-2 px-1.5 text-[11px] leading-[18px] font-semibold text-tx-2 tabular-nums"
-                >
-                  {globalCount}
-                </span>
+                {globalCount ? (
+                  <span
+                    data-testid="sidebar-shared-badge"
+                    title={globalCount.title}
+                    className="rounded-full bg-fill-2 px-1.5 text-[11px] leading-[18px] font-semibold text-tx-2 tabular-nums"
+                  >
+                    {globalCount.value ?? "—"}
+                  </span>
+                ) : null}
               </button>
 
               <button
@@ -245,33 +268,40 @@ export function Sidebar() {
               >
                 <ClockIcon />
                 <span className="min-w-0 flex-1 truncate">时光机</span>
-                <span className="rounded-full bg-fill-2 px-1.5 text-[11px] leading-[18px] font-semibold text-tx-2 tabular-nums">
-                  {snapshotCount}
-                </span>
               </button>
             </nav>
 
             <div className="mb-3.5">
               <div className="flex items-center justify-between px-[9px] pt-1 pb-[5px] text-[11px] font-semibold text-tx-3">
                 <span>我的项目</span>
-                <span className="tabular-nums">{registered.length}</span>
+                {projectCount ? (
+                  <span className="tabular-nums" title={projectCount.title}>
+                    {projectCount.value ?? "—"}
+                  </span>
+                ) : null}
               </div>
 
-              {registered.length === 0 ? (
+              {projectsQuery.data === undefined ? (
+                projectsQuery.isError ? (
+                  <div role="alert" className="px-[9px] py-1.5 text-[12px] text-danger">
+                    <div className="break-words">
+                      项目列表读取失败：{errorText(projectsQuery.error)}
+                    </div>
+                    <Button size="sm" className="mt-1" onClick={() => void projectsQuery.refetch()}>
+                      重试
+                    </Button>
+                  </div>
+                ) : (
+                  <div aria-busy="true" className="h-[29px]" />
+                )
+              ) : registered.length === 0 ? (
                 <div className="px-[9px] py-1.5 text-[12px] text-tx-3">还没有接入的项目</div>
               ) : (
                 registered.map((p) => {
                   const active = activeProjectId === p.id;
                   const pending = p.pending ?? 0;
                   const draftN = getDraftChangeCount(draftsByProject[p.id]);
-                  const dotTone =
-                    pending > 0
-                      ? p.state === "script-changed"
-                        ? "danger"
-                        : "warn"
-                      : p.state === "drifted"
-                        ? "warn"
-                        : "ok";
+                  const dot = projectDot(p.state, pending);
 
                   return (
                     <button
@@ -288,7 +318,7 @@ export function Sidebar() {
                           : "bg-transparent text-tx-2 hover:bg-fill-1 hover:text-tx-1",
                       )}
                     >
-                      <StatusDot tone={dotTone} />
+                      <StatusDot tone={dot.tone} label={dot.label} />
                       <span className="min-w-0 flex-1 truncate">{p.name}</span>
                       {draftN > 0 ? (
                         <span
@@ -346,7 +376,7 @@ export function Sidebar() {
                           data-discovered-row={p.name}
                           className="group flex items-center gap-1.5 rounded-sm py-[5px] pr-1.5 pl-[9px] text-[12.5px] text-tx-3 transition-colors duration-fast ease-out-quart hover:bg-fill-1 hover:text-tx-1"
                         >
-                          <StatusDot tone="hollow" />
+                          <StatusDot tone="hollow" label="未接入" />
                           <span className="min-w-0 flex-1 truncate">{p.name}</span>
                           <button
                             type="button"
@@ -386,32 +416,43 @@ export function Sidebar() {
             </div>
           </div>
 
-          <div className="fc-glass-bar sticky bottom-0 z-10 flex shrink-0 items-center justify-between gap-1.5 border-t border-line bg-glass-side px-2.5 py-2">
-            <span className="inline-flex items-center gap-1 text-[11px] text-tx-3">
-              <ShieldIcon />
-              <span>本地优先</span>
-            </span>
+          <div className="fc-glass-bar sticky bottom-0 z-10 flex shrink-0 flex-col gap-1 border-t border-line bg-glass-side px-2 py-2">
             <div className="flex items-center gap-1">
               <Button
                 variant="quiet"
-                size="iconSm"
-                aria-label="重新扫描"
-                title="重新扫描本机配置（只读不改文件）"
+                size="sm"
+                className="flex-1"
+                title="重新体检本机配置（只读不改文件）"
                 onClick={handleRescan}
-                disabled={rescan.isPending}
+                busy={rescan.isPending}
+                busyLabel={
+                  <>
+                    <RefreshIcon className="animate-fc-spin" />
+                    <span>体检中…</span>
+                  </>
+                }
               >
-                <RefreshIcon className={cn(rescan.isPending && "animate-fc-spin")} />
+                <RefreshIcon />
+                <span>重新体检</span>
               </Button>
               <Button
                 variant="quiet"
-                size="iconSm"
-                aria-label="设置"
+                size="sm"
+                className="flex-1"
                 title="设置（⌘,）"
                 onClick={() => openSettings(true)}
               >
                 <SettingsIcon />
+                <span>设置</span>
+                <span aria-hidden="true" className="text-[11px] text-tx-3">
+                  ⌘,
+                </span>
               </Button>
             </div>
+            <span className="inline-flex items-center justify-center gap-1 text-[11px] text-tx-3">
+              <ShieldIcon />
+              <span>本地优先</span>
+            </span>
           </div>
         </div>
       </aside>

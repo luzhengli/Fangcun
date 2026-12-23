@@ -34,10 +34,10 @@ export function ChoiceCard({
   const styles = cn(
     "flex w-full items-start gap-2.5 rounded-sm border px-3 py-2.5 text-left transition-colors duration-fast ease-out-quart",
     disabled
-      ? "cursor-not-allowed border-line-2 bg-sunken opacity-50"
+      ? "border-line bg-sunken [&_.font-semibold]:text-tx-3"
       : selected
-        ? "cursor-pointer border-accent bg-accent-weak"
-        : "cursor-pointer border-line-2 bg-raised hover:border-line-2 hover:bg-fill-1",
+        ? "border-accent bg-accent-weak"
+        : "border-line-2 bg-raised hover:border-line-2 hover:bg-fill-1 active:bg-fill-2",
     className,
   );
   if (as === "button") {
