@@ -229,6 +229,7 @@ const MANUAL = secret({
   tool: "antigravity",
   suggestedRef: "agy-api-key",
   toolNote: MANUAL_REASON,
+  manual: true,
 });
 
 /* ---------- 渲染 ---------- */
@@ -911,6 +912,32 @@ describe("SecretMigrateModal", () => {
     open();
     await screen.findByText("file-1.toml");
     expect(screen.getAllByText(/钥匙串条目不随/)).toHaveLength(1);
+  });
+
+  it("能不能自动迁看 manual 字段，不看说明怎么开头", async () => {
+    mockStatus([
+      secret({ server: "locked", manual: true, toolNote: "这个字段方寸不改。" }),
+      secret({
+        id: "other",
+        server: "other",
+        manual: false,
+        toolNote: "需要手动处理的旧说法，实际能迁。",
+      }),
+    ]);
+    vi.spyOn(kernel, "planSecretMigrate").mockResolvedValue(plan(1));
+    open();
+    const box = await screen.findByTestId("manual-secrets");
+    expect(box).toHaveTextContent("需要手动处理 1 处");
+    expect(box).toHaveTextContent("locked");
+    expect(screen.getAllByLabelText("钥匙串引用名")).toHaveLength(1);
+  });
+
+  it("全部要手动处理时写明要改哪里", async () => {
+    mockStatus([MANUAL]);
+    open();
+    const manual = await screen.findByTestId("manual-secrets");
+    expect(manual).toHaveTextContent(".agents/mcp_config.json · agy.env.API_KEY");
+    expect(manual).toHaveTextContent("要改的是上面列出的文件和字段");
   });
 
   it("全部要手动处理时不给写入按钮，也不出计划", async () => {

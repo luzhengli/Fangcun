@@ -17,10 +17,8 @@ import {
 import { PlanSection, usePlanWrite } from "./planWrite";
 import { showWritten } from "./success";
 
-/** 内核对迁不了的字段，说明以这几个字开头（`SecretFindingItem` 没有单独的标记）。 */
-const MANUAL_PREFIX = "需要手动处理";
-
-const isManual = (item: SecretFindingItem) => item.toolNote.startsWith(MANUAL_PREFIX);
+/** 内核标了 `manual` 的字段不能自动迁。 */
+const isManual = (item: SecretFindingItem) => item.manual === true;
 
 /** 同名冲突时预填的引用名：带项目前缀，避免覆盖别的项目在用的条目。 */
 function prefixedRef(item: SecretFindingItem): string {
@@ -208,6 +206,11 @@ export function SecretMigrateModal({ findingId, title, onClose }: SecretMigrateM
                     <p className="m-0 text-[12px] text-tx-2">{item.toolNote}</p>
                   </div>
                 ))}
+                {allManual ? (
+                  <p className="m-0 text-[12px] text-tx-1">
+                    要改的是上面列出的文件和字段：把明文值手动改掉，改完重新体检。
+                  </p>
+                ) : null}
               </CardBox>
             ) : null}
 
