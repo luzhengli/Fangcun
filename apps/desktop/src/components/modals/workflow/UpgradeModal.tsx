@@ -21,6 +21,7 @@ const BLOCK_REASON: Record<NonNullable<UpdateInfo["others"][number]["blocked"]>,
   "dev-mode": "开发模式，直连本地目录",
   "no-update": "没有可升级的新版本",
   bundle: "版本由套装固定",
+  unavailable: "取不到新版本内容，重新检查上游后再试",
 };
 
 export interface UpgradeModalProps {
