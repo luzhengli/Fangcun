@@ -144,7 +144,11 @@ fn doctor_points_secrets_to_the_desktop_and_lists_missing_projects() {
             r#"{{"mcpServers":{{"gh":{{"command":"echo","env":{{"GITHUB_TOKEN":"{value}"}}}}}}}}"#
         ),
     );
-    let out = env.run(&["doctor"]).ok().has("收件箱").has("迁入钥匙串");
+    // 整句核对：别的发现也可能提到「收件箱」，本机装了哪些工具会影响有没有那些发现。
+    let out = env
+        .run(&["doctor"])
+        .ok()
+        .has("迁入钥匙串：在桌面应用「收件箱」里点「迁入钥匙串」");
     assert!(!out.all().contains(&value), "不能打印密钥的值");
     let gone = env.home.join("gone");
     fs::create_dir_all(&gone).unwrap();

@@ -935,11 +935,6 @@ fn print_doctor(report: &CheckupReport) {
         }
         if matches!(finding.status, FindingStatus::Resolved) {
             println!("  已处理 · 已留快照");
-        } else if finding.ready {
-            match &finding.command {
-                Some(command) => println!("  → {}（可运行 {command}）", finding.action),
-                None => println!("  → {}", finding.action),
-            }
         } else {
             println!("  → {}", finding_next(finding, &key));
         }
