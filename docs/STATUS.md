@@ -2,16 +2,15 @@
 
 ## 下一步
 
-1. 人在 GitHub 补建 `H-16`（`TAP_TOKEN`），按 `H-17` 完成 `R-06` 真机走查（含 macOS 13.3+ WKWebView 动态磨砂渲染与实机 Antigravity App 软链行为验证），随后推进 `v0.1.0` 正式发版。
-2. 视优先级推进剩余非阻断事项：`M1-45`（独立入库内核用例，恢复 `AddAssetModal` 仅存技能库路径）、`M1-54`（`Finding` 结构化 ID 与 `ts-rs` 绑定格式抛光）、`M1-44`、`M1-47`、`M1-37`/`M1-38`、`W-35` 测试标引及展卷 `W-38`/`W-41`。
+1. 「v0.1 可信与易用」四个 Wave 连续做（BACKLOG 同名一节）。每个 Wave 一个 PR，后一个叠在前一个上，合并和发版由人决定。
+2. 全部做完后用 `agy` 审代码，最多两轮；再做 R-06 真机走查。
+3. 然后才是 `v0.1.0`：人说「发版」才动。
 
 ## 卡在哪 / 接手须知
 
-- **Wave 1 + Wave 2 + Wave 3 全栈改动已合并 `main` 并同步 GitHub**：含方案 B 终版三空间重构、Antigravity 原生支持、P0/P1 安全加固、墨格 2.0 零紫设计系统与 Google `DESIGN.md` 双层正本、顶栏固定槽位、`[方]寸` 印章、紧凑搜索框、无左彩条提示卡、三档动态磨砂与即时零卡顿响应；全仓 `pnpm check` 与 `pnpm harness audit` 全绿。
-- **待人项**：`H-16` 需人在 GitHub 手动创建 `TAP_TOKEN` Secret（Agent 无法触碰 token），阻塞发版。
-- **「重复」体检项的 `ready` 不再只看编号**：内核出报告后由 `Kernel::settle_duplicates` 用收录同一套分拣（`adopt::triage`）复核，改收录的跳过规则时两边一起变（M1-55）。
-- **核心设计、安全与架构不变量已由自动化守卫锁死**：
-  - 视觉与桌面外壳：仓库根目录 `DESIGN.md` 按 Google `DESIGN.md` 双层规范（YAML Front Matter + 9 节正文）固化为「墨格 2.0」唯一正本（`tokens.test.ts` 4 象限对称 + Zero-Purple HSL Guard + `designGuard.test.ts` 正向白名单 + 零 `.module.css`）；全站 `52px` 吸顶半透明磨砂顶栏零像素对齐、`28px` 工具栏基准、`AgentDropdown`（`140×28px`）与紧凑 `SearchInput`（`184×28px`）跨页零偏移锚定、全周 `1px` 细边单色图标 `NoticeRow`/`Callout`（零左彩条）、三档 `fc-glass-*` 动态磨砂（含减弱透明度降级）、即时零卡顿响应优先（6 个基础 `fc-*` 白名单），最低系统要求 macOS 13.3+ / Safari 16.4+。
-  - 规则 9 零明文与写入安全：结构化 AST 脱敏、`inspect_observed` 先解析脱敏再 64KB 截断与反 TOCTOU、快照阻断未纳管明文、干跑零磁盘副作用、`apply_lock` 与代次计划号、钥匙串乐观并发/补偿、零 `remove_tree` 安全回滚、`Promote` 不可撤销指引。
-  - Antigravity 护栏 A–D 与 G8：`follows-symlinks = false` 默认 `vendor`、JSONC 保注释拒写重复键、绝不写明文至 `.agents/mcp_config.json`、跨工具 `~/.agents/skills/` 强告警。
-- **展卷双仓边界不变**：展卷在独立仓库开发，方寸零硬编码本机路径；未安装展卷时方寸 `pnpm check` 与 CI 独立全绿。
+- **待人项**：`H-16` 要人在 GitHub 建 `TAP_TOKEN`，不建就发不了版。R-06 要人先给 Antigravity 应用授桌面权限。命令行 `fangcun eject` 的名字和入口是 Agent 定的，待人确认（V1-13）。
+- **待处理数只有一个来源**：体检发现实时并入本地已改、可更新、同名冲突，收件箱、侧栏、项目角标、菜单栏都从 `Kernel::live_report` 的结果里数。新加一类待处理时加在那里，不要在界面另算。
+- **给界面看的启动命令和地址一律经 `resolver::command_text` 或 `mcp_command`**，它们把凭据换成占位。`tests/w1x_integration.rs` 有一条总闸，查七个只读查询都不带出凭据；新增查询要加进去。
+- **示例数据比真实内核更完整**，界面测试全绿不等于真机没问题。真实内核产出的测试数据在做（V1-23）。
+- **多工作目录并行编译很占磁盘**：每个 `target` 3 到 7 GB。合并后就清掉，见 `docs/WORKFLOW.md`「摩擦记录」。
+- 不变量没变：写用户文件只经变更计划和 `Kernel::apply`，密钥的值不进 IPC、日志、快照；视觉以 `DESIGN.md` 为准，守卫测试锁着。

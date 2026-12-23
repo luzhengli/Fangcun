@@ -854,6 +854,9 @@ fn category_name(key: &str) -> &'static str {
         "invalid-rule" => "规则配置有误",
         "drift" => "本地已改",
         "update" => "可更新",
+        "conflict" => "同名冲突",
+        "truncated" => "超长截断",
+        "unreadable" => "读不出来",
         _ => "其他",
     }
 }
@@ -865,6 +868,12 @@ fn finding_next(finding: &Finding, key: &str) -> String {
         "global-tax" => format!(
             "{action}（可用 fangcun remove <资产> --global，或在桌面应用「全局与技能库」里清理）"
         ),
+        // 参数和地址里的凭据迁移动不了。
+        "secret" if finding.id.starts_with("secret-inline:") => {
+            format!("手动改上面列出的位置：{}", finding.foot)
+        }
+        "truncated" => format!("{action}（打开上面列出的文件）"),
+        "unreadable" => format!("按上面的原因修好文件：{}", finding.foot),
         "secret" => format!(
             "{action}：在桌面应用「收件箱」里点「迁入钥匙串」。命令行的 fangcun secret set 只存值，不改配置里的明文"
         ),

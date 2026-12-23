@@ -12,6 +12,10 @@ id = "opencode"
 name = "opencode"
 support = "scan-only"
 
+[detect]
+dirs = ["~/.local/share/opencode"]
+commands = ["opencode"]
+
 [[skills]]
 scope = "global"
 path = "~/.config/opencode/skills"

@@ -146,14 +146,16 @@ fn repo_source_copy_is_explained_separately() {
     );
     kernel.apply(&plan).unwrap();
 
+    // 安装的副本都已受管，只剩源目录：不再算重复。
     let report = f.kernel(&[&root]).rescan().unwrap();
-    let finding = report
-        .findings
-        .iter()
-        .find(|x| x.id == "duplicate:tdd")
-        .expect("还有一份源目录，发现保留");
-    assert!(!finding.ready);
-    assert!(finding.intro.contains("skills/"), "{}", finding.intro);
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|x| x.id == "duplicate:tdd" && x.status == FindingStatus::Pending),
+        "{:#?}",
+        report.findings
+    );
     let error = f.kernel(&[&root]).plan_adopt("tdd").unwrap_err();
     assert!(error.to_string().contains("skills/"), "{error}");
 }

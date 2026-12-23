@@ -17,6 +17,10 @@ id = "claude-code"
 name = "Claude Code"
 support = "full"
 
+[detect]
+dirs = ["~/.claude/projects"]
+commands = ["claude"]
+
 [capabilities]
 # skills 文档：个人与项目位置的 skill 目录可以是软链，读目标里的 SKILL.md，多处指向同一目标只加载一次。
 follows-symlinks = true

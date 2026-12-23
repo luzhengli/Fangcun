@@ -40,6 +40,8 @@ pub enum GlobalStatus {
     AlwaysLoaded,
     /// 已停用：配置里的开关停用了它，工具不加载。灰。
     Disabled,
+    /// 没有使用数据：近 30 天读不到这个工具的会话记录，说不出有没有项目用到。灰。
+    NoUsageData,
 }
 
 /// 「用到它的项目」里一个项目的标记。
@@ -182,6 +184,21 @@ pub fn status_for(used: usize, total: usize) -> GlobalStatus {
         GlobalStatus::SuggestBundle
     } else {
         GlobalStatus::Common
+    }
+}
+
+/// 这个工具在近 30 天里有没有会话记录。没有时「没用到」不是结论。
+pub(crate) fn has_usage(scan: &Scan, tool: &ToolId) -> bool {
+    scan.usage.sessions_read > 0
+        && (scan.usage.projects.values().any(|p| p.tools.contains(tool))
+            || scan.usage.by_asset.keys().any(|k| &k.tool == tool))
+}
+
+/// [`status_for`] 加上「有没有使用数据」：没有数据时不判「从未使用」。
+pub(crate) fn status_with_usage(used: usize, total: usize, has_usage: bool) -> GlobalStatus {
+    match status_for(used, total) {
+        GlobalStatus::NeverUsed if !has_usage => GlobalStatus::NoUsageData,
+        status => status,
     }
 }
 
@@ -354,6 +371,10 @@ fn advice(
             "全局指令每次会话全文加载，没有「触发」可统计。只放每个项目都需要的约定。".to_owned(),
             Vec::new(),
         ),
+        GlobalStatus::NoUsageData => (
+            "没有近 30 天的会话记录，说不出有没有项目用到。".to_owned(),
+            Vec::new(),
+        ),
         GlobalStatus::Common | GlobalStatus::MostProjects | GlobalStatus::EveryProject => (
             format!("{} / {total} 个项目用到，留在全局。", used_names.len()),
             Vec::new(),
@@ -422,6 +443,7 @@ pub fn overview(scan: &Scan, adapters: &AdapterRegistry, adapter: &Adapter) -> G
             .collect()
     };
     let mut rows = Vec::new();
+    let has_usage = has_usage(scan, ctx.tool());
 
     // Skills：每个全局 skill 独立展示一行，不再按前缀/来源折叠合并（Wave 2 Item 1）。
     let mut seen = BTreeSet::new();
@@ -442,7 +464,7 @@ pub fn overview(scan: &Scan, adapters: &AdapterRegistry, adapter: &Adapter) -> G
         } else if skill.source.is_none() {
             GlobalStatus::UnknownSource
         } else {
-            status_for(users.len(), total)
+            status_with_usage(users.len(), total, has_usage)
         };
         let used_names = project_names(&users);
         let (advice, actions) = advice(
@@ -454,7 +476,9 @@ pub fn overview(scan: &Scan, adapters: &AdapterRegistry, adapter: &Adapter) -> G
             &ctx.conflict_rule(AssetKind::Skill),
         );
         let location = display_path(&skill.dir, home);
-        let used_text = if used_names.is_empty() {
+        let used_text = if used_names.is_empty() && !has_usage {
+            "没有近 30 天的使用数据".to_owned()
+        } else if used_names.is_empty() {
             "近 30 天没有项目触发过".to_owned()
         } else if used_names.len() <= 2 {
             format!("近 30 天只有 {} 触发过", used_names.join("、"))
@@ -535,7 +559,7 @@ pub fn overview(scan: &Scan, adapters: &AdapterRegistry, adapter: &Adapter) -> G
         } else if !same.conflicts.is_empty() {
             GlobalStatus::SameNameConflict
         } else {
-            status_for(users.len(), total)
+            status_with_usage(users.len(), total, has_usage)
         };
         let used_names = project_names(&users);
         let (advice, actions) = advice(
@@ -568,11 +592,13 @@ pub fn overview(scan: &Scan, adapters: &AdapterRegistry, adapter: &Adapter) -> G
                 }
             })
             .collect();
+        let called = if users.is_empty() && !has_usage {
+            "没有近 30 天的使用数据。".to_owned()
+        } else {
+            format!("近 30 天 {} 个项目调用过。", users.len())
+        };
         rows.push(GlobalRow {
-            summary: format!(
-                "全局 MCP 服务，每次会话都会启动。近 30 天 {} 个项目调用过。",
-                users.len()
-            ),
+            summary: format!("全局 MCP 服务，每次会话都会启动。{called}"),
             id: format!("mcp:{}", entry.name),
             name: entry.name.clone(),
             kind: AssetKind::Mcp,

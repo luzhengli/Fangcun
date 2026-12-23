@@ -2,4 +2,8 @@
 import type { SupportLevel } from "./SupportLevel";
 import type { ToolId } from "./ToolId";
 
-export type ToolInfo = { id: ToolId, name: string, support: SupportLevel, };
+export type ToolInfo = { id: ToolId, name: string, support: SupportLevel, 
+/**
+ * 这台机器上检测到了这个工具（`[detect]`）。适配器文件里不写，由内核在查询时填。
+ */
+detected?: boolean, };

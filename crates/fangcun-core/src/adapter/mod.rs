@@ -2,14 +2,16 @@
 //!
 //! 内核的其他模块不写死任何工具的路径或格式，一律从这里查。
 
+mod detect;
 mod registry;
 mod schema;
 
+pub use detect::{Detection, command_dirs, detect};
 pub use registry::AdapterRegistry;
 pub use schema::{
-    Adapter, Capabilities, ConfigList, EnvReference, FileFormat, IncludeSyntax, InstallIndex,
-    InstructionLocation, LockFormat, LockRef, McpFields, McpLocation, McpSwitches, MergeMode,
-    ObservedLocation, Pick, PluginStateIndex, Precedence, Requirement, RuleTriggerMode,
+    Adapter, Capabilities, ConfigList, Detect, EnvReference, FileFormat, IncludeSyntax,
+    InstallIndex, InstructionLocation, LockFormat, LockRef, McpFields, McpLocation, McpSwitches,
+    MergeMode, ObservedLocation, Pick, PluginStateIndex, Precedence, Requirement, RuleTriggerMode,
     RulesLocation, SessionFormat, SessionSource, SkillLocation, SkillSwitches, SupportLevel,
     SwitchShape, ToolInfo, Walk,
 };
