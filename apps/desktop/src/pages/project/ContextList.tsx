@@ -29,6 +29,8 @@ export interface ContextListProps {
   stale: boolean;
   filter: FilterKind;
   query: string;
+  /** 「待处理」现在还算不出来时的原因。 */
+  issuesUnknown: string | null;
   onClearFilter: () => void;
 }
 
@@ -44,6 +46,7 @@ export function ContextList({
   stale,
   filter,
   query,
+  issuesUnknown,
   onClearFilter,
 }: ContextListProps) {
   const list = useListKeys();
@@ -132,6 +135,8 @@ export function ContextList({
 
   const q = query.trim();
   const nothingLoaded = items.length === 0 && observed.length === 0;
+  // 只读项没有要处理的事，筛「待处理」时不列。
+  const shownObserved = filter === "issues" ? [] : observed;
 
   return (
     <div {...list.listProps} className="fc-ctx-container">
@@ -173,6 +178,8 @@ export function ContextList({
           title={
             q ? (
               `没有匹配「${q}」的项`
+            ) : filter === "issues" && issuesUnknown ? (
+              issuesUnknown
             ) : filter === "issues" ? (
               <>
                 <span className="block">没有待处理的项</span>
@@ -190,13 +197,13 @@ export function ContextList({
         />
       ) : null}
 
-      {observed.length > 0 ? (
+      {shownObserved.length > 0 ? (
         <div>
           <div className="flex items-center justify-between px-0.5 pt-[13px] pb-[5px] text-[11.5px] font-semibold text-tx-3">
             <span>其他已加载 · 只读</span>
             <span className="text-[11px] font-medium">点击整行查看脱敏内容</span>
           </div>
-          {observed.map((obs) => (
+          {shownObserved.map((obs) => (
             <button
               key={`${obs.kind}:${obs.location}:${obs.name}`}
               type="button"
@@ -236,9 +243,9 @@ export function ContextList({
               </span>
               <span
                 className="truncate text-[12px] text-tx-2"
-                title={obs.note ?? "只读观察项 · 点开查看"}
+                title={obs.note ?? "只读项 · 点开查看"}
               >
-                {obs.note ?? "只读观察项 · 点开查看"}
+                {obs.note ?? "只读项 · 点开查看"}
               </span>
               <span className="text-right text-[11.5px] text-tx-3">不计入</span>
               <span className="flex items-center justify-end text-tx-3">

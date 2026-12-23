@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { NoticeRow } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -6,28 +6,23 @@ import { CardBox } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { combineQueries, QueryState } from "@/components/ui/QueryState";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite, useProjects } from "@/ipc/queries";
+import { useProjects } from "@/ipc/queries";
 import type { ProjectSummary } from "@/ipc/types";
 import { useModals } from "@/state/modals";
-import { PlanDialog, useAnnounceWrite } from "./planFlow";
+import { showWritten } from "../workflow/success";
+import { PlanDialog } from "./planFlow";
 
 export function DemoteModal({
   assets,
   title,
   usedByProjects,
-  sharedDir,
-  externalWarning,
   onClose,
 }: {
   assets: string[];
   title: string;
   usedByProjects: string[];
-  sharedDir?: string | null;
-  externalWarning?: string | null;
   onClose: () => void;
 }) {
-  const client = useQueryClient();
-  const announce = useAnnounceWrite();
   const openModal = useModals((s) => s.openModal);
   const [picked, setPicked] = useState<string[] | null>(null);
 
@@ -76,29 +71,18 @@ export function DemoteModal({
       notReady={notReady}
       primaryLabel={targetRoots.length > 0 ? `下沉到 ${targetRoots.length} 个项目` : "下沉"}
       failureSubject={`下沉 ${title} 失败`}
-      extraWarnings={(plan) =>
-        // 内核在各工具一起移除时不出这条警告，这里补上；内核给了就不重复。
-        plan && sharedDir && !plan.notes.some((n) => n.text.includes("共享"))
-          ? [
-              `${sharedDir} 是多个工具读的共享目录；移出全局后，这些工具都不再全局加载所选项。${
-                externalWarning ? `另外被 ${externalWarning} 引用。` : ""
-              }`,
-            ]
-          : []
-      }
-      onApplied={(applied, plan) => {
-        onClose();
-        void invalidateAfterWrite(client, { kind: "demote" });
-        announce(
+      scope={{ kind: "demote" }}
+      onApplied={(applied, plan) =>
+        showWritten(
           `已把 ${title} 下沉到 ${targets.map((p) => p.name).join("、")} 并移出全局`,
           applied,
           plan,
-        );
-      }}
+        )
+      }
       onClose={onClose}
     >
       <p className="m-0 text-[12.5px] text-tx-1">
-        把 {assets.length} 项写进所选项目的清单，并从全局层移除；没收录的先收录。
+        把 {assets.length} 项写进所选项目的清单，并从全局层移除；未收录的先收录。
       </p>
       <QueryState
         query={combineQueries(projectsQuery, unregisteredQuery)}

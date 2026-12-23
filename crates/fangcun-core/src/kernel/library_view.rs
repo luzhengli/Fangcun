@@ -5,7 +5,7 @@
 //! - 来源未知的：全局层与已登记项目里扫描到、没有来源、正本也不在库里的 skill，按名字合成一行，
 //!   决定卡片给「收编」（`plan_adopt`）。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -249,8 +249,8 @@ impl Kernel {
         let home = scan.home.clone();
 
         let mut locks = LockCache::default();
-        let mut scan_by_canon: HashMap<PathBuf, &BTreeMap<ToolId, Collected>> =
-            HashMap::with_capacity(scan.project_items.len());
+        // 有序：下面按它遍历项目，「来源未知」行里副本的先后不能每次不一样。
+        let mut scan_by_canon: BTreeMap<PathBuf, &BTreeMap<ToolId, Collected>> = BTreeMap::new();
         for (root, items) in &scan.project_items {
             let canon = locks.canonical(root);
             scan_by_canon.insert(canon, items);
@@ -499,7 +499,7 @@ impl Kernel {
                     };
                     (command, group)
                 }
-                (None, _) => ("未登记来源 · 已收录".to_owned(), SourceGroup::Local),
+                (None, _) => ("未绑定来源 · 已收录".to_owned(), SourceGroup::Local),
             };
             let (description, resident) = match (entry.kind, &object) {
                 (AssetKind::Skill, Some(dir)) => {
@@ -539,7 +539,7 @@ impl Kernel {
                 LibraryStatus::Adopted => {
                     "已收录，原位置自动换为受管软链。补上来源后即可写入项目清单。".to_owned()
                 }
-                LibraryStatus::Unused => "在资产库里，没有已登记的项目固定它。".to_owned(),
+                LibraryStatus::Unused => "在资产库里，没有已接入的项目固定它。".to_owned(),
                 _ => format!(
                     "{} 个版本存在资产库里，各项目固定自己要的那版。",
                     entry.versions.len()
@@ -695,7 +695,7 @@ impl Kernel {
                         true,
                         None,
                         cmd,
-                        "全局层发现的本地 MCP 服务，尚未纳入本机技能库。备份纳入管理后可安全移出全局或按项目启用。"
+                        "全局层发现的本地 MCP 服务，尚未收录进本机资产库。收录后可移出全局或按项目启用。"
                             .to_owned(),
                         true,
                     )
@@ -706,11 +706,11 @@ impl Kernel {
                     (
                         false,
                         Some(
-                            "远程地址型 MCP 暂不支持备份入本地技能库，请在全局默认视图直接管理"
+                            "远程地址型 MCP 暂不支持收录进本机资产库，请在「全局与技能库」直接管理"
                                 .to_owned(),
                         ),
                         url,
-                        "全局层发现的远程 MCP 服务（URL），暂不支持备份进本机技能库。".to_owned(),
+                        "全局层发现的远程 MCP 服务（URL），暂不支持收录进本机资产库。".to_owned(),
                         false,
                     )
                 }
@@ -813,7 +813,7 @@ impl Kernel {
                     summary: "全局指令文件，在每个项目的每次会话中加载。".to_owned(),
                     recent: recent_named(std::slice::from_ref(&name), &journal_snap),
                     adoptable: false,
-                    adopt_blocked: Some("全局指令文件请直接在全局默认视图查看管理".to_owned()),
+                    adopt_blocked: Some("全局指令文件请直接在「全局与技能库」查看管理".to_owned()),
                     can_bind_source: false,
                 });
             }

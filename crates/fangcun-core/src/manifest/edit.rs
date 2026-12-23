@@ -61,10 +61,10 @@ impl ManifestEdit {
             Self::SetBudget { budget: None } => return "[project] 恢复默认常驻预算".to_owned(),
             Self::SetMode { mode } => {
                 let label = match mode {
-                    crate::model::SyncMode::Link => "链接本机库",
-                    crate::model::SyncMode::Vendor => "拷入项目仓库",
+                    crate::model::SyncMode::Link => "本机软链",
+                    crate::model::SyncMode::Vendor => "拷入仓库",
                 };
-                return format!("[project] 协作方式改为 {label}");
+                return format!("[project] 同步方式改为 {label}");
             }
             Self::SetTargets { targets } => {
                 let list: Vec<&str> = targets.iter().map(crate::model::ToolId::as_str).collect();

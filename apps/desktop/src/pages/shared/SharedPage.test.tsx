@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IpcError } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
-import type { GlobalRow, LibraryRow } from "@/ipc/types";
+import type { GlobalRow, LibraryRow, ToolId, ToolInfo } from "@/ipc/types";
 import { useModals } from "@/state/modals";
 import { useUi } from "@/state/ui";
 import { SharedPage } from "./SharedPage";
@@ -14,6 +14,7 @@ import {
   globalRow,
   libraryOverview,
   libraryRow,
+  OTHER,
   project,
   SETTINGS,
 } from "./testData";
@@ -57,6 +58,60 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("共享目录", () => {
+  const at = (tool: ToolId, toolName: string, path: string) => ({
+    tool,
+    toolName,
+    path,
+    label: "实体文件",
+    present: true,
+  });
+  const tool = (id: ToolId, name: string, detected: boolean): ToolInfo => ({
+    id,
+    name,
+    support: detected ? "full" : "scan-only",
+    detected,
+  });
+
+  it("本机几个工具读同一处的才标，写内核给的工具名和位置", async () => {
+    setup([
+      globalRow("wide", {
+        location: "~/.agents/skills/wide",
+        distribution: [
+          at("claude-code", "Claude Code", "~/.claude/skills/wide"),
+          at("codex", "Codex", "~/.agents/skills/wide"),
+          at("antigravity", "Antigravity", "~/.agents/skills/wide"),
+          at("cursor", "Cursor", "~/.agents/skills/wide"),
+        ],
+      }),
+      globalRow("solo", {
+        location: "~/.agents/skills/solo",
+        distribution: [
+          at("codex", "Codex", "~/.agents/skills/solo"),
+          at("opencode", "opencode", "~/.agents/skills/solo"),
+        ],
+      }),
+    ]);
+    vi.spyOn(kernel, "tools").mockResolvedValue([
+      tool("claude-code", "Claude Code", true),
+      tool("codex", "Codex", true),
+      tool("antigravity", "Antigravity", true),
+      tool("cursor", "Cursor", false),
+      tool("opencode", "opencode", false),
+    ]);
+    open();
+    act(() => useUi.setState({ globalTool: "codex" }));
+    const wide = await globalItem("wide");
+    await waitFor(() => expect(wide).toHaveTextContent("共享目录"));
+    fireEvent.click(within(wide).getByRole("button", { name: "查看共享目录联动说明" }));
+    expect(
+      await screen.findByText(/由 Codex、Antigravity 共同读取/, { exact: false }),
+    ).toHaveTextContent("~/.agents/skills/wide");
+    // 只有一个装了的工具读它：不算共享。
+    expect(await globalItem("solo")).not.toHaveTextContent("共享目录");
+  });
 });
 
 describe("全局与技能库：四种状态（J-05）", () => {
@@ -174,9 +229,9 @@ describe("全局默认：动作", () => {
     expect(await globalItem("CLAUDE.md")).not.toHaveTextContent("0 个项目");
   });
 
-  it("认不得的状态只显示，不给移出，也不能勾选", async () => {
-    // 体检那一包合并后内核会多给 `no-usage-data`：没有会话记录，说不出有没有用到。
-    const status = "no-usage-data" as GlobalRow["status"];
+  it("没有使用数据的行不说从未使用，不给移出，也不能勾选", async () => {
+    // 没有会话记录，说不出有没有用到。
+    const status = "no-usage-data" as const;
     setup([
       globalRow("kept", { status, inLibrary: true, usedBy: null }),
       globalRow("loose", { status, inLibrary: false, usedBy: null }),
@@ -186,9 +241,45 @@ describe("全局默认：动作", () => {
       const row = await globalItem(name);
       expect(within(row).queryByRole("button", { name: /移出/ })).not.toBeInTheDocument();
       expect(within(row).getByRole("checkbox")).toBeDisabled();
+      expect(within(row).getByRole("checkbox")).toHaveAttribute(
+        "title",
+        "没有近 30 天的使用数据，不能判断该不该移出",
+      );
+      expect(row).not.toHaveTextContent("0 个项目");
+      expect(row).not.toHaveTextContent("从未使用");
+    }
+    expect(screen.getByRole("button", { name: /选中未使用/ })).toBeDisabled();
+  });
+
+  it("来源未知、没有使用记录的行只建议收录，不写 0 个项目", async () => {
+    setup([
+      globalRow("orphan", { status: "unknown-source", source: null, usedBy: 0 }),
+      globalRow("off", { status: "disabled", usedBy: 0 }),
+    ]);
+    open();
+    for (const name of ["orphan", "off"]) {
+      const row = await globalItem(name);
+      expect(within(row).getByRole("button", { name: "收录" })).toBeInTheDocument();
+      expect(within(row).queryByRole("button", { name: /移出/ })).not.toBeInTheDocument();
       expect(row).not.toHaveTextContent("0 个项目");
     }
-    expect(screen.getByRole("button", { name: /选从未使用/ })).toBeDisabled();
+  });
+
+  it("从未使用的行照常写 0 个项目并给移出", async () => {
+    setup([globalRow("pdf", { status: "never-used" })]);
+    open();
+    const row = await globalItem("pdf");
+    expect(row).toHaveTextContent("近 30 天使用：0 个项目");
+    expect(within(row).getByRole("button", { name: "收录并移出" })).toBeInTheDocument();
+  });
+
+  it("页头主按钮写「添加」", async () => {
+    setup();
+    open();
+    const button = await screen.findByRole("button", { name: "添加" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(modal()).toMatchObject({ kind: "add-asset" });
   });
 
   it("状态变成不能移出后，之前勾的不进移出清单", async () => {
@@ -219,6 +310,73 @@ describe("技能库：动作", () => {
     expect(modal()).toMatchObject({ kind: "add-asset", asset: "tdd", defaultTab: "local" });
   });
 
+  it("技能库页能添加本地来源", async () => {
+    setup([], [libraryRow("tdd")]);
+    open("library");
+    const button = await screen.findByRole("button", { name: "添加本地来源" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(modal()).toEqual({ kind: "local-source" });
+  });
+
+  const unknownIn = (...paths: (string | null)[]) =>
+    libraryRow("notes", {
+      group: "unknown",
+      status: "unknown-source",
+      source: "扫描到的位置",
+      adoptable: true,
+      versions: paths.map((path, i) => ({
+        label: `版本 ${i + 1}`,
+        note: "未收录",
+        tag: "unadopted",
+        hash: `h${i}`,
+        users: [
+          {
+            name: path === null ? "全部 1 个项目" : (path.split("/").pop() as string),
+            path,
+            mode: path === null ? "全局层" : "入库",
+            drift: false,
+          },
+        ],
+      })),
+    });
+
+  it("只在一个项目里的未收录项，收录时带上那个项目", async () => {
+    setup([], [unknownIn(DEMO)]);
+    open("library");
+    const button = within(await libraryItem("notes")).getByRole("button", { name: "收录" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(modal()).toMatchObject({ kind: "backup-keep", asset: "notes", projectRoot: DEMO });
+  });
+
+  it("在多个项目里的未收录项，先选项目才能收录", async () => {
+    setup([], [unknownIn(DEMO, OTHER)]);
+    vi.spyOn(kernel, "projects").mockResolvedValue([
+      project(DEMO, "demo"),
+      project(OTHER, "other"),
+    ]);
+    open("library");
+    const card = await libraryItem("notes");
+    const select = await within(card).findByRole("combobox", { name: "收录哪个项目里的 notes" });
+    const button = within(card).getByRole("button", { name: "收录" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("title", "先选要收录哪个项目里的那一份");
+    fireEvent.change(select, { target: { value: OTHER } });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(modal()).toMatchObject({ kind: "backup-keep", asset: "notes", projectRoot: OTHER });
+  });
+
+  it("全局层也有一份的未收录项，照旧收全局层的", async () => {
+    setup([], [unknownIn(null, DEMO)]);
+    open("library");
+    const card = await libraryItem("notes");
+    expect(within(card).queryByRole("combobox")).not.toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "收录" }));
+    expect((modal() as { projectRoot?: string }).projectRoot).toBeUndefined();
+  });
+
   it("收录带 assetKind；不能收录、不能添加的写原因", async () => {
     setup(
       [],
@@ -247,14 +405,16 @@ describe("技能库：动作", () => {
     fireEvent.click(within(await libraryItem("ctx")).getByRole("button", { name: "收录" }));
     expect(modal()).toMatchObject({ kind: "backup-keep", asset: "ctx", assetKind: "mcp" });
     expect(await libraryItem("figma")).toHaveTextContent("暂不支持备份入本地技能库");
-    for (const [name, index, reason] of [
-      ["dup", 1, /同名的 Skill/],
-      ["AGENTS.md", 0, /指令文件不能从这里加入项目/],
-    ] as const) {
-      const card = await libraryItem(name, index);
-      expect(card).toHaveTextContent(reason);
-      expect(within(card).queryByRole("button", { name: "添加到项目" })).not.toBeInTheDocument();
-    }
+    const instructions = await libraryItem("AGENTS.md", 0);
+    expect(instructions).toHaveTextContent(/指令文件不能从这里加入项目/);
+    expect(
+      within(instructions).queryByRole("button", { name: "添加到项目" }),
+    ).not.toBeInTheDocument();
+    // 同名的 Skill 不再挡住 MCP：按类型加。
+    const add = within(await libraryItem("dup", 1)).getByRole("button", { name: "添加到项目" });
+    await waitFor(() => expect(add).toBeEnabled());
+    fireEvent.click(add);
+    expect(modal()).toMatchObject({ kind: "add-asset", asset: "dup", assetKind: "mcp" });
     expect(screen.queryByRole("button", { name: /纳入管理/ })).not.toBeInTheDocument();
   });
 });

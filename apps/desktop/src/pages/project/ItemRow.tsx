@@ -15,6 +15,7 @@ import {
   type ItemAction,
   type ProjectItem,
   READ_ONLY_REASON,
+  secretBlockNote,
   statusToneTextClass,
 } from "./itemModel";
 
@@ -117,6 +118,11 @@ export function ItemRow({
               （如 <code>always_on</code>、<code>model_decision</code>、<code>glob</code> 或{" "}
               <code>manual</code>），缺失或拼写错误会被静默跳过。
             </div>
+          </InfoPopover>
+        ) : null}
+        {item.secretBlocked ? (
+          <InfoPopover label="为什么不能迁入钥匙串">
+            <div>{secretBlockNote(item.secretBlocked)}</div>
           </InfoPopover>
         ) : null}
         {item.manualOnly ? (

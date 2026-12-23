@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
+import { create } from "zustand";
 import { NoticeRow, type NoticeTone } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
@@ -9,6 +10,13 @@ import { useSettings, useSettingsIssue } from "@/ipc/queries";
 import { errorText } from "@/lib/format";
 import { useToast } from "@/state/toast";
 import { useUi } from "@/state/ui";
+
+/** 现在挂着几条说明。最上面那条占着红绿灯所在的 52px，下面的页面顶栏就不用再让位。 */
+const useNoticeCount = create(() => 0);
+
+export function useUnderShellNotice(): boolean {
+  return useNoticeCount((count) => count > 0);
+}
 
 /** 外壳级的常驻说明，排在各页顶栏之上。 */
 export function ShellNotices() {
@@ -47,7 +55,7 @@ function SettingsIssueNotice() {
         </Button>
       }
     >
-      <strong>现在只读</strong> · <span className="break-all select-text">{issue}</span>
+      <strong>现在是只读模式</strong> · <span className="break-all select-text">{issue}</span>
       。改好这个文件后，退出方寸（⌘Q）再打开。
     </NoticeBar>
   );
@@ -104,6 +112,11 @@ function NoticeBar({
   const sidebarCollapsed = useUi((s) => s.sidebarCollapsed);
   const tauriOverlay = insideTauri() || document.documentElement.dataset.tauriOverlay === "true";
 
+  useLayoutEffect(() => {
+    useNoticeCount.setState((count) => count + 1, true);
+    return () => useNoticeCount.setState((count) => count - 1, true);
+  }, []);
+
   return (
     <div
       data-testid={testId}
@@ -111,7 +124,7 @@ function NoticeBar({
       className={cn(
         "fc-drag-region box-border flex min-h-[52px] shrink-0 flex-col justify-center border-b border-line px-5 py-1.5 max-[960px]:px-3.5",
         tauriOverlay && "max-[960px]:pl-[82px]",
-        sidebarCollapsed && tauriOverlay && "min-[961px]:pl-[82px]",
+        sidebarCollapsed && tauriOverlay && "min-[960px]:pl-[82px]",
       )}
     >
       <NoticeRow tone={tone} density="compact" role="status" action={action} className="fc-no-drag">

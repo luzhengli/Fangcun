@@ -148,6 +148,21 @@ describe("时光机（V1-34）", () => {
     expect(within(card("y")).getByRole("button", { name: "复制回退命令" })).toBeInTheDocument();
   });
 
+  it("复制不了回退命令时不说已复制", async () => {
+    vi.spyOn(kernel, "activity").mockResolvedValue([
+      record("y", { irrevocableReason: "已提交", revertHint: "git -C '/r' revert abc1234" }),
+    ]);
+    page();
+    await screen.findByText("记录 y");
+    fireEvent.click(within(card("y")).getByRole("button", { name: "复制回退命令" }));
+    await waitFor(() =>
+      expect(useToast.getState().errors[0]?.message).toBe(
+        "复制失败，请手动复制：git -C '/r' revert abc1234",
+      ),
+    );
+    expect(useToast.getState().toast).toBeNull();
+  });
+
   it("待处理的记录给「去收件箱」", async () => {
     vi.spyOn(kernel, "activity").mockResolvedValue([
       record("p", { status: "pending", kind: "drift", snapshot: null, snapshots: [] }),
@@ -200,7 +215,7 @@ describe("时光机（V1-34）", () => {
   it("?record 指的记录不在列表里时写明", async () => {
     page("/timemachine?record=zzz");
     await screen.findByText("记录 a");
-    expect(screen.getByRole("status")).toHaveTextContent("没有找到链接指的那条记录");
+    expect(screen.getByRole("status")).toHaveTextContent("没有找到对应记录");
   });
 
   it("保留规则取设置里的值，设置没读到时不写数字", async () => {

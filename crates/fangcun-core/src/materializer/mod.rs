@@ -1246,7 +1246,7 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
     for (group, id) in &snapshots {
         if let Err(e) = snapshot::record_after(ctx.home, group, *id) {
             record_after_err = Some(format!(
-                "快照 #{} 写入后校验状态记录失败（{e}），此记录不可安全自动回滚",
+                "快照 #{} 写入后校验状态记录失败（{e}），此记录不能自动回滚",
                 id.0
             ));
         }

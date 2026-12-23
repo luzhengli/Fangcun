@@ -1,14 +1,16 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { Button } from "@/components/ui/Button";
 import { CardBox } from "@/components/ui/Card";
+import { keepToastOnNavigate } from "@/components/ui/Toast";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite, useProjects } from "@/ipc/queries";
+import { useProjects } from "@/ipc/queries";
 import type { AssetKind, SyncMode } from "@/ipc/types";
 import { projectPath, WELCOME_PATH } from "@/shell/nav";
 import { useDrafts } from "@/state/drafts";
-import { PlanDialog, useAnnounceWrite, useWriteBlock } from "./planFlow";
+import { useWriteBlock } from "../workflow/planWrite";
+import { showWritten } from "../workflow/success";
+import { PlanDialog } from "./planFlow";
 
 const MODE_LABEL: Record<SyncMode, string> = {
   link: "本机软链（技能不进 Git，队友用方寸同步）",
@@ -26,8 +28,6 @@ export function ModeSwitchModal({
   currentMode: SyncMode;
   onClose: () => void;
 }) {
-  const client = useQueryClient();
-  const announce = useAnnounceWrite();
   const nextMode: SyncMode = currentMode === "link" ? "vendor" : "link";
 
   return (
@@ -38,11 +38,8 @@ export function ModeSwitchModal({
       getPlan={() => kernel.planSync(projectRoot, [{ op: "setMode", mode: nextMode }])}
       primaryLabel="切换"
       failureSubject={`切换 ${projectName} 的同步方式失败`}
-      onApplied={(applied, plan) => {
-        onClose();
-        void invalidateAfterWrite(client, { project: projectRoot, kind: "sync" });
-        announce(`已切换 ${projectName} 的同步方式`, applied, plan);
-      }}
+      scope={{ project: projectRoot, kind: "sync" }}
+      onApplied={(applied, plan) => showWritten(`已切换 ${projectName} 的同步方式`, applied, plan)}
       onClose={onClose}
     >
       <p className="m-0 text-[12.5px] text-tx-1">切换为{MODE_LABEL[nextMode]}。</p>
@@ -63,9 +60,6 @@ export function RemoveItemModal({
   assetName: string;
   onClose: () => void;
 }) {
-  const client = useQueryClient();
-  const announce = useAnnounceWrite();
-
   return (
     <PlanDialog
       compact
@@ -77,15 +71,14 @@ export function RemoveItemModal({
       primaryLabel="移除"
       tone="danger"
       failureSubject={`移除 ${assetName} 失败`}
-      onApplied={(applied, plan) => {
-        onClose();
-        void invalidateAfterWrite(client, { project: projectRoot, kind: "sync" });
-        announce(`已从 ${projectName} 移除 ${assetName}`, applied, plan);
-      }}
+      scope={{ project: projectRoot, kind: "sync" }}
+      onApplied={(applied, plan) =>
+        showWritten(`已从 ${projectName} 移除 ${assetName}`, applied, plan)
+      }
       onClose={onClose}
     >
       <p className="m-0 text-[12.5px] text-tx-1">
-        从项目清单里去掉它，清理方寸写过的受管文件；本机资产库里的正本保留。
+        从项目清单里去掉它，清理方寸写入的文件；本机资产库里的正本保留。
       </p>
     </PlanDialog>
   );
@@ -103,8 +96,6 @@ export function UnregisterModal({
   onClose: () => void;
 }) {
   const navigate = useNavigate();
-  const client = useQueryClient();
-  const announce = useAnnounceWrite();
   const projects = useProjects().data;
   const clearDraft = useDrafts((s) => s.clearProject);
 
@@ -117,13 +108,14 @@ export function UnregisterModal({
       primaryLabel="移出管理列表"
       tone="danger"
       failureSubject={`移出 ${projectName} 失败`}
+      scope={{ project: projectRoot, kind: "register" }}
       onApplied={(applied, plan) => {
         const next = projects?.find((p) => p.registered && !p.missing && p.id !== projectRoot);
+        const to = next ? projectPath(next.id) : WELCOME_PATH;
         clearDraft(projectRoot);
-        onClose();
-        navigate(next ? projectPath(next.id) : WELCOME_PATH);
-        void invalidateAfterWrite(client, { project: projectRoot, kind: "register" });
-        announce(`已将 ${projectName} 移出管理列表`, applied, plan);
+        navigate(to);
+        showWritten(`已将 ${projectName} 移出管理列表`, applied, plan);
+        keepToastOnNavigate(to);
       }}
       onClose={onClose}
     >
@@ -153,8 +145,6 @@ export function BudgetModal({
   currentBudget: number;
   onClose: () => void;
 }) {
-  const client = useQueryClient();
-  const announce = useAnnounceWrite();
   const writeBlock = useWriteBlock();
   const setBudget = useDrafts((s) => s.setBudget);
   const [value, setValue] = useState(String(currentBudget));
@@ -187,11 +177,10 @@ export function BudgetModal({
           加入待写入
         </Button>
       }
+      scope={{ project: projectRoot, kind: "sync" }}
       onApplied={(applied, plan) => {
         setBudget(projectRoot, parsed, parsed);
-        onClose();
-        void invalidateAfterWrite(client, { project: projectRoot, kind: "sync" });
-        announce(`已调整 ${projectName} 的常驻预算`, applied, plan);
+        showWritten(`已调整 ${projectName} 的常驻预算`, applied, plan);
       }}
       onClose={onClose}
     >

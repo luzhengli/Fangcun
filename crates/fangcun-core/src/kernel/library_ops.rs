@@ -243,7 +243,7 @@ impl Kernel {
                 finding.foot = String::new();
             } else {
                 finding.intro = triage.why_nothing_brief();
-                finding.action = "去资产库查看 →".to_owned();
+                finding.action = "去技能库查看 →".to_owned();
                 finding.foot = "不写文件。".to_owned();
             }
         }
@@ -374,16 +374,16 @@ impl Kernel {
                 row.status = crate::global::status_with_usage(used, total, has_usage);
                 row.advice = match row.status {
                     GlobalStatus::NoUsageData => {
-                        "已纳入本机技能库。没有近 30 天的会话记录，说不出有没有项目用到。"
+                        "已收录进本机资产库。没有近 30 天的会话记录，说不出有没有项目用到。"
                             .to_owned()
                     }
                     GlobalStatus::NeverUsed => {
-                        "已纳入本机技能库，近 30 天没有项目触发。可安全从全局移除。".to_owned()
+                        "已收录进本机资产库，近 30 天没有项目触发。可从全局移除。".to_owned()
                     }
                     GlobalStatus::SuggestBundle => {
-                        "已纳入本机技能库，仅有少数项目用到，可考虑下沉到在用项目。".to_owned()
+                        "已收录进本机资产库，仅有少数项目用到，可考虑下沉到在用项目。".to_owned()
                     }
-                    _ => format!("已纳入本机技能库，{used} / {total} 个项目用到，可留在全局。"),
+                    _ => format!("已收录进本机资产库，{used} / {total} 个项目用到，可留在全局。"),
                 };
                 row.actions = match row.status {
                     GlobalStatus::NeverUsed => vec!["从全局移除…".to_owned()],
@@ -462,7 +462,7 @@ impl Kernel {
     ) -> Result<ChangePlan> {
         self.require_write("adopt_and_remove_global")?;
         if items.is_empty() {
-            return Err(Error::NotFound("要备份并移出全局的项".to_owned()));
+            return Err(Error::NotFound("要收录并移出全局的项".to_owned()));
         }
         let scan = self.scan();
         let tools: Vec<&crate::adapter::Adapter> = match &remove_scope {
@@ -568,11 +568,11 @@ impl Kernel {
             let count = backed_up_names.len();
             builder.set_title(if count == 1 {
                 format!(
-                    "备份并移出全局 {}",
+                    "收录并移出全局 {}",
                     backed_up_names.iter().next().cloned().unwrap_or_default()
                 )
             } else {
-                format!("备份并移出全局 {count} 项")
+                format!("收录并移出全局 {count} 项")
             });
         }
         Ok(self.issue(builder))
@@ -594,7 +594,7 @@ impl Kernel {
         }
         if targets.is_empty() {
             return Err(Error::NotFound(
-                "要下沉到的目标项目（至少选择一个已登记项目）".to_owned(),
+                "要下沉到的目标项目（至少选择一个已接入项目）".to_owned(),
             ));
         }
 
@@ -772,7 +772,7 @@ impl Kernel {
         }
         if !unknown_sources.is_empty() {
             return Err(Error::Source(format!(
-                "以下资产尚未绑定来源，写不进项目清单：{}。没收录的先收录，再在资产库绑定来源后下沉",
+                "以下资产尚未绑定来源，写不进项目清单：{}。未收录的先收录，再在技能库绑定来源后下沉",
                 unknown_sources.join("、")
             )));
         }
@@ -811,7 +811,7 @@ impl Kernel {
         };
         builder.set_title(title);
         builder.note(PlanNote::info(format!(
-            "将 {} 项资产严格 1:1 写入 {} 的清单并同步，同时从全局层移除；每个范围各留一份快照，可一键整笔回滚",
+            "将 {} 项资产写入 {} 的清单并同步，同时从全局层移除；每个范围各留一份快照，可整体回滚",
             expanded.len(),
             target_names.join("、")
         )));
@@ -841,7 +841,7 @@ impl Kernel {
     ) -> Result<bool> {
         if entries.iter().all(|e| e.command.is_none()) {
             return Err(Error::Blocked(format!(
-                "{name} 是远程地址型 MCP，暂不支持备份进本机技能库，请直接管理其全局配置"
+                "{name} 是远程地址型 MCP，暂不支持收录进本机资产库，请直接管理其全局配置"
             )));
         }
         if entries.iter().all(|e| mcp_in_library(library, e)) {
@@ -1017,7 +1017,7 @@ impl Kernel {
                     builder.write_file(
                         &Ledger::file(&self.home, root),
                         ledger.to_toml()?.into_bytes(),
-                        "同步台账：去掉换回实体文件的位置",
+                        "同步记录：去掉换回实体文件的位置",
                     )?;
                 }
             }
@@ -1025,7 +1025,7 @@ impl Kernel {
                 builder.write_file(
                     &Adopted::file(&self.home),
                     text.into_bytes(),
-                    "收录台账：去掉换回实体文件的位置",
+                    "收录记录：去掉换回实体文件的位置",
                 )?;
             }
             if !skipped.is_empty() && plans.is_empty() {
@@ -1139,10 +1139,24 @@ impl Kernel {
     /// `fangcun add <资产>`、命令面板回车（6.9、M1-22、QA-02）：加进项目清单，更新锁并同步。
     /// 干跑只读/拉取 git 裸仓库缓存，绝不提前写入 `index.sqlite` 或 `library/objects`。
     pub fn plan_add(&self, project_root: &Path, asset: &str) -> Result<ChangePlan> {
+        self.plan_add_kind(project_root, asset, None)
+    }
+
+    /// 同 [`Kernel::plan_add`]，`kind` 指定要加的是 Skill 还是 MCP 服务：资产库里两者可以同名，
+    /// 不指定时取 Skill。
+    pub fn plan_add_kind(
+        &self,
+        project_root: &Path,
+        asset: &str,
+        kind: Option<AssetKind>,
+    ) -> Result<ChangePlan> {
         self.require_write("add")?;
+        if kind == Some(AssetKind::Instruction) {
+            return Err(Error::Source("指令文件不能按名称加入项目".to_owned()));
+        }
         let (mut project, lock) = self.manifest_and_lock(project_root)?;
         let library = Library::open(&self.home)?;
-        let addition = self.resolve_addition(&library, asset.trim())?;
+        let addition = self.resolve_addition(&library, asset.trim(), kind)?;
         let name = match &addition {
             Addition::Skill(name, _) | Addition::Mcp(name, _) => name.clone(),
         };
@@ -1151,8 +1165,17 @@ impl Kernel {
             format!("把 {name} 加进 {project_name}"),
             RecordKind::Sync,
             SnapshotScope::Project(project_root.to_path_buf()),
-        )
-        .command(format!("fangcun add {asset}"));
+        );
+        // 命令行的 `fangcun add` 只收名称、同名时取 Skill（设计文档第 5 节）：要加的是被挡住的
+        // MCP 时给不出同样的命令。
+        let shadowed = matches!(addition, Addition::Mcp(..))
+            && library
+                .entries()?
+                .iter()
+                .any(|e| e.kind == AssetKind::Skill && e.name == name);
+        if !shadowed {
+            builder = builder.command(format!("fangcun add {asset}"));
+        }
         builder.subject(name.clone(), None);
         let declared = match &addition {
             Addition::Skill(..) => project.manifest.skills.contains_key(&name),
@@ -1407,7 +1430,7 @@ impl Kernel {
         {
             let source = skill.source.as_ref().or(fallback_source).ok_or_else(|| {
                 Error::Source(format!(
-                    "{asset} 在资产库里来源未知，无法写入项目清单。先在资产库补上来源后再下沉（F1）"
+                    "{asset} 在资产库里来源未知，无法写入项目清单。先在技能库补上来源后再下沉"
                 ))
             })?;
             return Ok(Addition::Skill(asset.to_owned(), skill_decl(source)));
@@ -1450,7 +1473,12 @@ impl Kernel {
         Err(Error::Source(format!("{asset} 来源未知")))
     }
 
-    fn resolve_addition(&self, library: &Library, asset: &str) -> Result<Addition> {
+    fn resolve_addition(
+        &self,
+        library: &Library,
+        asset: &str,
+        kind: Option<AssetKind>,
+    ) -> Result<Addition> {
         if asset.is_empty() {
             return Err(Error::NotFound("要加的资产".to_owned()));
         }
@@ -1462,6 +1490,12 @@ impl Kernel {
             )));
         }
         if let Some((source, name)) = asset.rsplit_once('@') {
+            if kind == Some(AssetKind::Mcp) {
+                return Err(Error::Source(format!(
+                    "{} 是 Skill 的写法。MCP 服务按资产库里的名称添加",
+                    echo(asset)
+                )));
+            }
             let source = if source.contains(':') {
                 source.to_owned()
             } else {
@@ -1475,11 +1509,12 @@ impl Kernel {
             .entries()?
             .into_iter()
             .filter(|e| e.name == asset && e.kind != AssetKind::Instruction)
+            .filter(|e| kind.is_none_or(|k| e.kind == k))
             .collect();
         if let Some(skill) = entries.iter().find(|e| e.kind == AssetKind::Skill) {
             let Some(source) = &skill.source else {
                 return Err(Error::Source(format!(
-                    "{asset} 在资产库里来源未知，加不进清单。在资产库补上来源后再加（F1）"
+                    "{asset} 在资产库里来源未知，加不进清单。先在技能库补上来源后再加"
                 )));
             };
             return Ok(Addition::Skill(asset.to_owned(), skill_decl(source)));
@@ -1500,6 +1535,13 @@ impl Kernel {
                     env: spec.env,
                 },
             ));
+        }
+        // skills.sh 上只有 skill；要的是 MCP 时到这里就是没有。
+        if kind == Some(AssetKind::Mcp) {
+            return Err(Error::NotFound(format!(
+                "资产库里叫 {} 的 MCP 服务",
+                echo(asset)
+            )));
         }
         // 只有 skill 名字写法的输入才发给 skills.sh；本机真有这个路径的也不发。
         if !crate::library::market::looks_like_name(asset) || Path::new(asset).exists() {
@@ -1554,7 +1596,7 @@ fn skill_decl(source: &SourceRef) -> SkillDecl {
 }
 
 /// 全局层的这条 MCP 换成 `secret:` 引用后的那一版在不在资产库里。
-fn mcp_in_library(library: &Library, entry: &McpEntry) -> bool {
+pub(super) fn mcp_in_library(library: &Library, entry: &McpEntry) -> bool {
     let Some(command) = &entry.command else {
         return false;
     };
@@ -1567,7 +1609,7 @@ fn mcp_in_library(library: &Library, entry: &McpEntry) -> bool {
 
 /// 扫描里叫这个名字的 skill 副本与 MCP 条目。`global_only` 时只取全局层。
 /// `fangcun add` 认的几种写法，写在错误里。
-const ADD_FORMS: &str = "可以写 skill 名称（如 tdd）、<owner>/<repo>@<名称> 或 local:<来源名>@<名称>；本机目录先在「+ 添加」里绑定成本地来源";
+const ADD_FORMS: &str = "可以写 skill 名称（如 tdd）、<owner>/<repo>@<名称> 或 local:<来源名>@<名称>；本机目录先在桌面应用「全局与技能库 → 技能库」里点「添加本地来源」";
 
 /// 报错里回显用户输入：像密钥的不回显。
 fn echo(input: &str) -> &str {

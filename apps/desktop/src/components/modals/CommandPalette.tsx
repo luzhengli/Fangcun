@@ -121,7 +121,7 @@ function PaletteBody() {
     {
       id: "switch-agy",
       title: "切换查看 Antigravity 配置",
-      desc: "查看规则四态触发与共享技能目录",
+      desc: "查看规则触发方式与共享技能目录",
       run: showTool("antigravity"),
     },
     {
@@ -138,7 +138,7 @@ function PaletteBody() {
     },
     {
       id: "open-inbox",
-      title: pending === undefined ? "打开收件箱" : `打开收件箱（${pending} 项待决定）`,
+      title: pending === undefined ? "打开收件箱" : `打开收件箱（${pending} 项待处理）`,
       desc: "处理本地修改、更新、冲突与密钥",
       run: closeAnd(() => navigate(INBOX_PATH)),
     },
@@ -151,13 +151,13 @@ function PaletteBody() {
     {
       id: "open-tm",
       title: "打开时光机",
-      desc: "查看历史快照与安全回滚",
+      desc: "查看历史快照与回滚",
       run: closeAnd(() => navigate(TIMEMACHINE_PATH)),
     },
     {
       id: "open-settings",
       title: "打开设置",
-      desc: "调整外观、只读保护与快照保留",
+      desc: "调整外观、只读模式与快照保留",
       hint: "⌘,",
       run: closeAnd(() => setSettingsOpen(true)),
     },

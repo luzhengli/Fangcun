@@ -155,7 +155,7 @@ pub fn plan(input: &SyncInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
                 &ledger_file,
                 text.into_bytes(),
                 format!(
-                    "台账：方寸管的 {} 个路径、{} 个配置键",
+                    "同步记录：方寸管理的 {} 个路径、{} 个配置键",
                     state.new.paths.len(),
                     state.new.keys.len()
                 ),
@@ -527,10 +527,10 @@ impl Run<'_, '_> {
         let owned = self.old.path(&rel).is_some();
         let files = hashed_files(object);
         let detail = match &current {
-            State::Absent => format!("入库 {}（{} 个文件）", skill.label, files.len()),
+            State::Absent => format!("拷入仓库 {}（{} 个文件）", skill.label, files.len()),
             _ if owned => format!("更新到 {}（{} 个文件）", skill.label, files.len()),
             _ => {
-                let base = format!("入库 {}（{} 个文件）", skill.label, files.len());
+                let base = format!("拷入仓库 {}（{} 个文件）", skill.label, files.len());
                 self.takeover_detail(path, &rel, Some(&skill.hash), &base)
             }
         };
@@ -576,10 +576,10 @@ impl Run<'_, '_> {
         let rel = self.rel(path);
         let owned = self.old.path(&rel).is_some();
         let detail = match &current {
-            State::Absent => format!("入库 {}（{} 个文件）", skill.label, files.len()),
+            State::Absent => format!("拷入仓库 {}（{} 个文件）", skill.label, files.len()),
             _ if owned => format!("更新到 {}（{} 个文件）", skill.label, files.len()),
             _ => {
-                let base = format!("入库 {}（{} 个文件）", skill.label, files.len());
+                let base = format!("拷入仓库 {}（{} 个文件）", skill.label, files.len());
                 self.takeover_detail(path, &rel, Some(&skill.hash), &base)
             }
         };
@@ -1072,7 +1072,7 @@ impl Run<'_, '_> {
                     self.builder.block();
                     blocked = true;
                     self.notes.push(PlanNote::danger(format!(
-                        "{} 无法安全无损编辑（{reason}），已阻止本次同步写入以保护原文件与台账一致性",
+                        "{} 无法无损编辑（{reason}），已阻止本次同步写入以保持原文件与同步记录一致",
                         crate::scanner::fsutil::display_path(&path, self.input.user_home)
                     )));
                     continue;
@@ -1405,7 +1405,7 @@ fn ensure_object(
     };
     if resolved.version.hash != locked.hash {
         return Err(Error::Source(format!(
-            "{name}：从 {} 取到的内容和锁里的哈希对不上（7.5），可能被改过",
+            "{name}：从 {} 取到的内容和锁里的哈希对不上，可能被改过",
             locked.source
         )));
     }

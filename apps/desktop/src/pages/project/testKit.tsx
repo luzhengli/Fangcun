@@ -7,8 +7,10 @@ import { routes } from "@/app/router";
 import { kernel } from "@/ipc/commands";
 import type {
   ChangePlan,
+  CheckupReport,
   EffectiveContext,
   EffectiveItem,
+  Finding,
   ManifestView,
   ProjectSummary,
   SettingsForm,
@@ -179,15 +181,32 @@ export const SETTINGS: SettingsForm = {
   notifyDrift: false,
 };
 
+export function makeCheckup(findings: Finding[] = []): CheckupReport {
+  return {
+    scannedAt: "2026-12-24T00:00:00Z",
+    toolsScanned: 1,
+    projectDirsScanned: 1,
+    sessionsRead: 0,
+    assetsFound: 0,
+    duplicateCopies: 0,
+    unknownSource: 0,
+    findings,
+    progress: { handled: 0, total: findings.length },
+  };
+}
+
 /** 挂上页面要用的查询。传 `null` 表示不挂，测试自己控制。 */
 export function mockKernel(opts: {
   projects?: ProjectSummary[] | null;
   context?: EffectiveContext | null;
   settings?: Partial<SettingsForm>;
+  /** 体检发现，「待处理」按它算。 */
+  findings?: Finding[];
 }) {
   const { projects = [makeProject()], context = makeContext([]) } = opts;
   if (projects) vi.spyOn(kernel, "projects").mockResolvedValue(projects);
   if (context) vi.spyOn(kernel, "effectiveContext").mockResolvedValue(context);
+  vi.spyOn(kernel, "checkup").mockResolvedValue(makeCheckup(opts.findings));
   vi.spyOn(kernel, "settings").mockResolvedValue({ ...SETTINGS, ...opts.settings });
   vi.spyOn(kernel, "tools").mockResolvedValue([]);
   vi.spyOn(kernel, "recheckProject").mockResolvedValue([]);

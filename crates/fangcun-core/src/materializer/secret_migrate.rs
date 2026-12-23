@@ -808,7 +808,7 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
             Ok(text) => text,
             Err(reason) => {
                 builder.note(PlanNote::warning(format!(
-                    "{} 含有注释且无法安全保注释编辑（{reason}），已阻止修改以保护原文件",
+                    "{} 含有注释，无法保留注释编辑（{reason}），已阻止修改以保护原文件",
                     display_path(&file, input.user_home)
                 )));
                 builder.block();
@@ -832,7 +832,7 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
             .map(|r| crate::scanner::project_name(r))
             .collect();
         builder.note(PlanNote::info(format!(
-            "将同笔接入未管理的项目：{}，再完成密钥迁移",
+            "会先接入这些项目：{}，再完成密钥迁移",
             names.join("、")
         )));
     }
@@ -1044,7 +1044,7 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         builder.write_file(
             &Ledger::file(input.home, &root),
             ledger.to_toml()?.into_bytes(),
-            "更新个人层密钥脱敏台账",
+            "更新个人层密钥脱敏记录",
         )?;
     }
 

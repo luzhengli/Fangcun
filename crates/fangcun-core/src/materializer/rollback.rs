@@ -269,7 +269,7 @@ pub fn plan(
     }
     if !out_of_scope.is_empty() {
         builder.note(PlanNote::warning(format!(
-            "{} 处路径已不在允许修改的范围内（例如已取消接入的项目或外部源仓库），无法自动回滚",
+            "{} 处路径已不在允许修改的范围内（例如已移出管理列表的项目或外部源仓库），无法自动回滚",
             out_of_scope.len()
         )));
     }

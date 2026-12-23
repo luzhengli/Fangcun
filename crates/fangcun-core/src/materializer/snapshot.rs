@@ -197,7 +197,7 @@ fn redact(path: &Path, bytes: &[u8], redactions: &[Redaction]) -> Result<(Vec<u8
     let uncovered = crate::secrets::find_unredacted_config_secrets(&text, path, &[])?;
     if !uncovered.is_empty() {
         return Err(Error::Blocked(format!(
-            "配置文件 {} 中存在未托管的明文密钥（{}），为防止明文进入快照已阻止操作；请先在收件箱迁移明文密钥后再重试",
+            "配置文件 {} 中存在未迁入钥匙串的明文密钥（{}），为防止明文进入快照已阻止操作；请先在收件箱迁移明文密钥后再重试",
             path.display(),
             uncovered.join("、")
         )));

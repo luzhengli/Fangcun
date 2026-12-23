@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pill } from "@/components/ui/Badge";
+import { NoticeRow, Pill } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { CardBox, DiffBox } from "@/components/ui/Card";
 import { cn } from "@/components/ui/cn";
@@ -10,6 +10,7 @@ import { kernel } from "@/ipc/commands";
 import { useEffectiveContext } from "@/ipc/queries";
 import type { UpdateInfo } from "@/ipc/types";
 import { agentDisplayName } from "@/lib/format";
+import type { WriteResult } from "@/state/modals";
 import { useUi } from "@/state/ui";
 import { diffEntries } from "./diff";
 import { PlanSection, usePlanWrite } from "./planWrite";
@@ -21,7 +22,7 @@ const BLOCK_REASON: Record<NonNullable<UpdateInfo["others"][number]["blocked"]>,
   "dev-mode": "开发模式，直连本地目录",
   "no-update": "没有可升级的新版本",
   bundle: "版本由套装固定",
-  unavailable: "取不到新版本内容，重新检查上游后再试",
+  unavailable: "取不到新版本内容，重新检查更新后再试",
 };
 
 export interface UpgradeModalProps {
@@ -29,10 +30,17 @@ export interface UpgradeModalProps {
   asset: string;
   itemName: string;
   onClose: () => void;
+  onApplied?: (result: WriteResult) => void;
 }
 
 /** 升级：先列清单再写入；有脚本变更时要展开复核这一组 `from→to`；默认只选当前项目。 */
-export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeModalProps) {
+export function UpgradeModal({
+  projectRoot,
+  asset,
+  itemName,
+  onClose,
+  onApplied,
+}: UpgradeModalProps) {
   const tool = useUi((s) => s.tool);
   const ctxQuery = useEffectiveContext(projectRoot, tool);
   const matches = ctxQuery.data?.items.filter((i) => i.name === asset || i.name === itemName) ?? [];
@@ -63,7 +71,10 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
     subject: `升级 ${itemName} 失败`,
     scope: { projects: targets, kind: "sync" },
     onClose,
-    onApplied: (applied, plan) => showWritten(`已升级 ${itemName}`, applied, plan),
+    onApplied: (applied, plan) => {
+      const result = showWritten(`已升级 ${itemName}`, applied, plan);
+      onApplied?.(result);
+    },
   });
 
   const waiting = !ctxQuery.data
@@ -72,15 +83,17 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
       ? "没有可升级的版本"
       : !fresh
         ? "更新内容还没读到最新的"
-        : needsReview
-          ? "先展开查看脚本变更"
-          : null;
+        : update.files.length === 0
+          ? "取不到新版本内容，看不到改了什么"
+          : needsReview
+            ? "先展开查看脚本变更"
+            : null;
 
   return (
     <ModalDialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open && !flow.submitting) onClose();
       }}
       title={`审阅上游更新 · ${itemName}${update ? `（${update.from} → ${update.to}）` : ""}`}
       subtitle={item?.source ? `来源：${item.source}` : undefined}
@@ -90,15 +103,10 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
           取消
         </Button>
       }
-      primaryAction={flow.primaryAction(
-        // 页面测试按这个标记找主按钮；`DialogPrimaryAction` 还传不了属性。
-        <span
-          ref={(el) => el?.closest("button")?.setAttribute("data-testid", "upgrade-submit-btn")}
-        >
-          升级已选 {count} 个项目
-        </span>,
-        waiting,
-      )}
+      primaryAction={{
+        ...flow.primaryAction(`升级已选 ${count} 个项目`, waiting),
+        testId: "upgrade-submit-btn",
+      }}
       error={flow.error}
     >
       <QueryState
@@ -144,7 +152,14 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
                   </Button>
                   {expanded ? <DiffBox lines={diffEntries(update.files)} /> : null}
                 </CardBox>
-              ) : null}
+              ) : (
+                // 内核取不到新版本时差异列表是空的，不能当成没有改动。
+                <div data-testid="update-content-missing">
+                  <NoticeRow tone="warn">
+                    取不到新版本内容，看不到改了什么。重新检查更新后再试。
+                  </NoticeRow>
+                </div>
+              )}
 
               <CardBox className="shrink-0">
                 <strong className="text-[13px] text-tx-1">要升级的项目</strong>

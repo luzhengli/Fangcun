@@ -590,7 +590,7 @@ fn duplicate_without_adoptable_copies_is_not_ready_and_says_why() {
     assert!(!finding.ready, "没有可收录的副本，不该亮一键按钮");
     assert!(
         finding.intro.contains("1 份是指向本地目录的软链")
-            && finding.intro.contains("1 份在未登记的项目"),
+            && finding.intro.contains("1 份在未接入的项目"),
         "{}",
         finding.intro
     );

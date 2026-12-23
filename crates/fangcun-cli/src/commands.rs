@@ -58,9 +58,7 @@ pub fn write_json<T: Serialize>(out: &mut dyn Write, value: &T) -> Result<()> {
 /// 出错时要不要补一句「去哪处理」：只能在桌面应用里做的事。
 pub fn hint(message: &str) -> Option<&'static str> {
     if message.contains("本机没有来源") || message.contains("本机路径") {
-        Some(
-            "命令行不能添加本地来源。在桌面应用「全局与技能库 → 技能库」里点「绑定来源」，弹窗里选「+ 新增本地目录来源」。",
-        )
+        Some("命令行不能添加本地来源。在桌面应用「全局与技能库 → 技能库」里点「添加本地来源」。")
     } else if message.contains("来源未知") || message.contains("绑定来源") {
         Some("命令行不能绑定来源。在桌面应用「全局与技能库 → 技能库」里点这一项的「绑定来源」。")
     } else {
@@ -246,6 +244,7 @@ fn execute(kernel: &Kernel, cwd: &Path, cli: Cli, out: &mut dyn Write) -> Result
         Command::Enable { asset, project } => {
             names::reject_path(&asset, "fangcun enable lark-doc")?;
             let root = resolve_project_arg(project.as_deref(), cwd);
+            require_disabled(kernel, &root, &asset)?;
             confirm_and_apply(&ctx, &|| plan_switch(kernel, &root, &asset, true), out)?;
         }
         Command::Adopt {
@@ -360,6 +359,21 @@ fn plan_switch(
     kernel.plan_sync_with(root, &[edit])
 }
 
+/// 恢复的必须是这个项目停用着的一项。全局层里真有、只是没停用的照常放行，计划里没有要写的。
+fn require_disabled(kernel: &Kernel, root: &Path, asset: &str) -> Result<()> {
+    let disabled: BTreeSet<String> = fangcun_core::manifest::project_basics(root)?
+        .map(|b| b.disable.skills.into_iter().chain(b.disable.mcp).collect())
+        .unwrap_or_default();
+    if disabled.contains(asset) || require_global_asset(kernel, asset).is_ok() {
+        return Ok(());
+    }
+    Err(names::unknown(
+        format!("这个项目停用的资产里叫 {asset} 的"),
+        asset,
+        &disabled,
+    ))
+}
+
 /// 停用的必须是某个工具全局层里真有的 skill 或 MCP（名字可带 `*`）。
 fn require_global_asset(kernel: &Kernel, asset: &str) -> Result<()> {
     let mut known = BTreeSet::new();
@@ -428,10 +442,10 @@ fn resolve_target_projects(kernel: &Kernel, cwd: &Path, specs: &[String]) -> Res
         let found = projects
             .iter()
             .find(|p| p.registered && (p.name == *spec || p.id.0 == *spec))
-            .ok_or_else(|| Error::NotFound(format!("已登记的项目 {spec}")))?;
+            .ok_or_else(|| Error::NotFound(format!("已接入的项目 {spec}")))?;
         if found.missing {
             return Err(Error::NotFound(format!(
-                "项目 {spec} 登记的目录不存在（{}）",
+                "项目 {spec} 记录的目录不存在（{}）",
                 found.path
             )));
         }
@@ -479,7 +493,7 @@ fn update(
         let known = locked_skills(registered.iter().map(|p| &p.path).chain([&ctx.root]));
         if !known.contains(asset) {
             return Err(names::unknown(
-                format!("已登记项目的锁里叫 {asset} 的 skill"),
+                format!("已接入项目的锁里叫 {asset} 的 skill"),
                 asset,
                 &known,
             ));
@@ -528,7 +542,7 @@ fn update(
     for target in &targets {
         if !fangcun_core::registry::contains(&registered, target) {
             return Err(Error::NotFound(format!(
-                "{} 还没登记。先运行 fangcun init",
+                "{} 还没接入。先运行 fangcun init",
                 target.display()
             )));
         }
@@ -738,7 +752,7 @@ fn secret(
             }
             if all.is_empty() {
                 println!(
-                    "没有密钥：已登记项目的清单里没有 secret: 引用，钥匙串里也没有方寸的条目。"
+                    "没有密钥：已接入项目的清单里没有 secret: 引用，钥匙串里也没有方寸的条目。"
                 );
             }
             for info in all {
@@ -864,6 +878,13 @@ fn category_name(key: &str) -> &'static str {
 /// 还不能一键处理的发现，命令行这边能做什么、要去桌面应用哪里做。
 fn finding_next(finding: &Finding, key: &str) -> String {
     let action = &finding.action;
+    if let Some(command) = &finding.command {
+        return match key {
+            "update" => format!("{action}（{command} 看差异）"),
+            "conflict" => format!("{action}（{command} 看哪一份生效；在桌面应用「收件箱」里处理）"),
+            _ => format!("{action}（运行 {command}）"),
+        };
+    }
     match key {
         "global-tax" => format!(
             "{action}（可用 fangcun remove <资产> --global，或在桌面应用「全局与技能库」里清理）"
@@ -879,7 +900,6 @@ fn finding_next(finding: &Finding, key: &str) -> String {
         ),
         "invalid-rule" => format!("{action}（打开上面列出的规则文件修改）"),
         "drift" => format!("{action}（在项目目录里运行 fangcun drift）"),
-        "update" => format!("{action}（fangcun update --dry-run 看差异）"),
         "duplicate" if finding.id != "duplicate:repos" => {
             "暂不能用 fangcun adopt 收录，原因见上".to_owned()
         }
@@ -929,11 +949,6 @@ fn print_doctor(report: &CheckupReport) {
         }
         if matches!(finding.status, FindingStatus::Resolved) {
             println!("  已处理 · 已留快照");
-        } else if finding.ready {
-            match finding.id.strip_prefix("duplicate:") {
-                Some(asset) => println!("  → {}（可运行 fangcun adopt {asset}）", finding.action),
-                None => println!("  → {}", finding.action),
-            }
         } else {
             println!("  → {}", finding_next(finding, &key));
         }
@@ -946,7 +961,7 @@ fn print_missing_projects(projects: &[ProjectSummary]) {
     if missing.is_empty() {
         return;
     }
-    println!("已登记但目录不存在的项目 {} 个：", missing.len());
+    println!("已接入但目录不存在的项目 {} 个：", missing.len());
     for project in missing {
         println!("  ○ {}  {}  目录不存在", project.name, project.path);
     }

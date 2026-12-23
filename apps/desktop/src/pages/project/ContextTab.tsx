@@ -3,14 +3,15 @@ import { CopyIcon } from "@/components/Icons";
 import { NoticeRow } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { SegmentedFilter } from "@/components/ui/Tabs";
+import { useCheckup } from "@/ipc/queries";
 import type { EffectiveContextExt, ToolId } from "@/ipc/types";
-import { copyText } from "@/lib/format";
+import { copyAndReport } from "@/lib/copy";
+import { errorText } from "@/lib/format";
 import type { ProjectDraft } from "@/state/drafts";
 import { useModals } from "@/state/modals";
-import { useToast } from "@/state/toast";
 import { BudgetStrip } from "./BudgetStrip";
 import { ContextList, type FilterKind } from "./ContextList";
-import { isItemPendingIssue, mergeConflictItems } from "./itemModel";
+import { isItemPendingIssue, mergeConflictItems, pendingFindingsFor } from "./itemModel";
 
 export interface ContextTabProps {
   tool: ToolId;
@@ -19,7 +20,7 @@ export interface ContextTabProps {
   draft: ProjectDraft | undefined;
   readOnly: boolean;
   stale: boolean;
-  /** 侧栏给这个项目记的待处理数（全部工具）。 */
+  /** 侧栏给这个项目记的待处理件数（全部工具）。 */
   projectPending: number;
   filter: FilterKind;
   onFilterChange: (filter: FilterKind) => void;
@@ -43,10 +44,18 @@ export function ContextTab({
 }: ContextTabProps) {
   const openDrawer = useModals((s) => s.openDrawer);
   const openModal = useModals((s) => s.openModal);
-  const showToast = useToast((s) => s.show);
 
   const items = useMemo(() => mergeConflictItems(context.items, tool), [context.items, tool]);
-  const issueCount = items.filter((it) => isItemPendingIssue(it, tool)).length;
+  const checkup = useCheckup();
+  const pending = checkup.data ? pendingFindingsFor(checkup.data, projectRoot, tool) : undefined;
+  const isIssue = (it: (typeof items)[number]) => isItemPendingIssue(it, pending ?? []);
+  const issueCount = pending ? items.filter(isIssue).length : undefined;
+  // 体检结果没读到时不知道哪些算待处理，不能说「没有」。
+  const issuesUnknown = pending
+    ? null
+    : checkup.isError
+      ? `读取体检结果失败：${errorText(checkup.error)}`
+      : "正在读取体检结果";
   const globalCount = items.filter((it) => it.scope === "global").length;
 
   const filterOptions = [
@@ -55,11 +64,13 @@ export function ContextTab({
       value: "issues" as const,
       label: "待处理",
       testId: "project-filter-issues",
+      title: issuesUnknown ?? undefined,
+      // 一行可能对着几件，别的工具下还有看不到的：件数和收件箱、侧栏一致时才不用多写。
       count:
-        projectPending > issueCount ? (
+        issueCount !== undefined && projectPending > issueCount ? (
           <>
             {issueCount}
-            <span className="ml-0.5 font-normal text-tx-3">（含其他工具共 {projectPending}）</span>
+            <span className="ml-0.5 font-normal text-tx-3">（本项目共 {projectPending} 件）</span>
           </>
         ) : (
           issueCount
@@ -70,7 +81,7 @@ export function ContextTab({
 
   const q = query.trim().toLowerCase();
   const visibleItems = items.filter((it) => {
-    if (filter === "issues" && !isItemPendingIssue(it, tool)) return false;
+    if (filter === "issues" && !isIssue(it)) return false;
     if (filter === "global" && it.scope !== "global") return false;
     if (q) {
       const hay = `${it.name} ${it.source ?? ""} ${it.label} ${it.location}`.toLowerCase();
@@ -80,15 +91,15 @@ export function ContextTab({
   });
 
   const hasTruncated = context.items.some((i) => i.truncated);
+  // 内核没有「项目受不受信任」的字段，只在各项的说明里写原因。
   const codexUntrusted =
     tool === "codex" &&
-    (context.codexTrusted === false ||
-      context.items.some(
-        (i) =>
-          i.reason.includes("信任") ||
-          Boolean(i.disable?.unsupported?.includes("信任")) ||
-          Boolean(i.disable?.note?.includes("信任")),
-      ));
+    context.items.some(
+      (i) =>
+        i.reason.includes("信任") ||
+        Boolean(i.disable?.unsupported?.includes("信任")) ||
+        Boolean(i.disable?.note?.includes("信任")),
+    );
 
   return (
     <>
@@ -117,10 +128,12 @@ export function ContextTab({
           action={
             <Button
               size="sm"
-              onClick={async () => {
-                await copyText(`[projects."${projectRoot}"]\ntrust_level = "trusted"`);
-                showToast("✓ 已复制受信任工作区配置片段");
-              }}
+              onClick={() =>
+                void copyAndReport(
+                  `[projects."${projectRoot}"]\ntrust_level = "trusted"`,
+                  "✓ 已复制受信任工作区配置片段",
+                )
+              }
             >
               <CopyIcon />
               <span>复制信任配置</span>
@@ -169,6 +182,7 @@ export function ContextTab({
         stale={stale}
         filter={filter}
         query={query}
+        issuesUnknown={issuesUnknown}
         onClearFilter={() => {
           onFilterChange("all");
           onQueryChange("");

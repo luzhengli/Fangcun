@@ -1,13 +1,13 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite } from "@/ipc/queries";
 import type { AssetKind, ChangePlan } from "@/ipc/types";
-import { PlanDialog, useAnnounceWrite } from "./planFlow";
+import type { WriteResult } from "@/state/modals";
+import { showWritten } from "../workflow/success";
+import { PlanDialog } from "./planFlow";
 
 /** 这份计划会对磁盘做什么。软链只在计划里真的写了软链时才提。 */
 function describe(plan: ChangePlan | undefined, assetKind: AssetKind | undefined): string {
   const links = plan?.changes.some((c) => c.detail.includes("软链")) ?? false;
-  if (!links && (assetKind === "mcp" || plan?.title.startsWith("收录 MCP"))) {
+  if (!links && assetKind === "mcp") {
     // 内核写明配置不动时，明文还留在原处。
     const plaintextStays =
       plan?.writesKeychain && plan.notes.some((n) => n.text.includes("配置原样不动"));
@@ -16,7 +16,7 @@ function describe(plan: ChangePlan | undefined, assetKind: AssetKind | undefined
       : "把这个 MCP 服务的配置存进本机资产库。";
   }
   if (links) {
-    return "内容存进本机资产库；清单里标明的位置换成指向资产库的软链，原有文件事前备份。";
+    return "内容存进本机资产库；清单里标明的位置换成指向资产库的软链，原有文件先留快照。";
   }
   return plan && plan.changes.length > 0
     ? "内容存进本机资产库，原有文件保留在原位置。"
@@ -29,16 +29,15 @@ export function BackupKeepModal({
   assetKind,
   projectRoot,
   onClose,
+  onApplied,
 }: {
   asset: string;
   findingId?: string | null;
   assetKind?: AssetKind;
   projectRoot?: string | null;
   onClose: () => void;
+  onApplied?: (result: WriteResult) => void;
 }) {
-  const client = useQueryClient();
-  const announce = useAnnounceWrite();
-
   return (
     <PlanDialog
       title={`收录 ${asset} 到资产库`}
@@ -50,10 +49,10 @@ export function BackupKeepModal({
       }}
       primaryLabel="收录"
       failureSubject={`收录 ${asset} 失败`}
+      scope={{ kind: "adopt" }}
       onApplied={(applied, plan) => {
-        onClose();
-        void invalidateAfterWrite(client, { kind: "adopt" });
-        announce(`已收录 ${asset} 到资产库`, applied, plan);
+        const result = showWritten(`已收录 ${asset} 到资产库`, applied, plan);
+        onApplied?.(result);
       }}
       onClose={onClose}
     >

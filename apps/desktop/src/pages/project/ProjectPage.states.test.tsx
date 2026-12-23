@@ -12,7 +12,7 @@ import {
   resetStores,
 } from "./testKit";
 
-const WELCOME = /接入第一个本地项目/;
+const WELCOME = /接入第一个项目/;
 
 describe("项目页：读取中、失败、空", () => {
   beforeEach(resetStores);
@@ -78,13 +78,24 @@ describe("项目页：读取中、失败、空", () => {
     expect(screen.queryByText("当前筛选条件下没有匹配项")).not.toBeInTheDocument();
   });
 
+  it("体检结果没读到时，「待处理」写原因，不说没有", async () => {
+    mockKernel({ context: makeContext([makeItem({ name: "tdd" })]) });
+    vi.mocked(kernel.checkup).mockRejectedValue(new Error("读不到会话目录"));
+    renderProject();
+    await screen.findByTestId("budget-strip");
+    fireEvent.click(screen.getByTestId("project-filter-issues"));
+    expect(await screen.findByText("读取体检结果失败：读不到会话目录")).toBeInTheDocument();
+    expect(screen.queryByText("没有待处理的项")).toBeNull();
+    expect(screen.getByTestId("project-filter-issues")).toHaveTextContent(/^待处理$/);
+  });
+
   it("筛选后为空写明筛的是什么，动作是清除筛选", async () => {
     mockKernel({ context: makeContext([makeItem({ name: "tdd" })]) });
     renderProject();
     await screen.findByTestId("budget-strip");
 
     fireEvent.click(screen.getByTestId("project-filter-issues"));
-    expect(screen.getByText("没有待处理的项")).toBeInTheDocument();
+    expect(await screen.findByText("没有待处理的项")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
     expect(document.querySelector('[data-item-row="tdd"]')).not.toBeNull();
 

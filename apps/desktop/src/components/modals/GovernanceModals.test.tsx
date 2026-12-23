@@ -174,22 +174,15 @@ describe("下沉到在用项目（D-43、J-03）", () => {
     expect(primary(dialog)).toBeDisabled();
   });
 
-  it("共享目录警告只出现一条", async () => {
+  it("共享目录提醒照内核给的那一条显示，界面不另补", async () => {
     three();
     vi.spyOn(kernel, "planDemoteGlobal").mockResolvedValue(
       plan([change("remove", "~/.agents/skills/tdd")], {
         notes: [{ tone: "warning", text: "共享目录警告：~/.agents/skills 同时被别的工具读取" }],
       }),
     );
-    const dialog = await open({ ...demote, sharedDir: "~/.agents/skills/" });
+    const dialog = await open(demote);
     await within(dialog).findByText("~/.agents/skills/tdd");
-    expect(within(dialog).getAllByText(/共享目录/)).toHaveLength(1);
-  });
-
-  it("内核没给共享目录警告时补一条", async () => {
-    three();
-    const dialog = await open({ ...demote, sharedDir: "~/.agents/skills/" });
-    await within(dialog).findByText("/w/alpha/fangcun.toml");
     expect(within(dialog).getAllByText(/共享目录/)).toHaveLength(1);
   });
 });
@@ -223,13 +216,14 @@ describe("收录到资产库（C-3）", () => {
     expect(dialog).toHaveTextContent("工具的配置原样不动");
   });
 
-  it("没传类型的 MCP（收件箱的重复项）也不说换成软链", async () => {
+  it("从收件箱按发现收录的 MCP 按发现带的类型判断，也不说换成软链", async () => {
     vi.spyOn(kernel, "planFinding").mockImplementation(async () => mcpPlan());
     const dialog = await open({
       kind: "backup-keep",
       asset: "github",
       location: "",
       findingId: "duplicate:github",
+      assetKind: "mcp",
     });
     await within(dialog).findByText("钥匙串 · fangcun / github-token");
     expect(dialog).not.toHaveTextContent("软链");
@@ -345,7 +339,7 @@ describe("计划弹窗的统一流程", () => {
     const dialog = await open(modeSwitch);
     expect(await within(dialog).findByText("清单有语法错误")).toBeInTheDocument();
     expect(primary(dialog)).toBeDisabled();
-    expect(within(dialog).getByText(/这份计划不能应用/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/当前变更不能写入/)).toBeInTheDocument();
   });
 
   it("不可撤销的计划写在按钮旁，成功提示不给撤销", async () => {
@@ -605,6 +599,14 @@ describe("来源", () => {
     expect(add).not.toHaveBeenCalled();
     fireEvent.click(primary(dialog));
     await waitFor(() => expect(add).toHaveBeenCalledWith("team", "/w/team"));
+  });
+
+  it("添加本地来源：选目录框的标题写用途", async () => {
+    vi.spyOn(kernel, "localSources").mockResolvedValue([]);
+    const pick = vi.spyOn(kernel, "pickDirectory").mockResolvedValue("/w/team");
+    const dialog = await open({ kind: "local-source" });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "选择目录…" }));
+    await waitFor(() => expect(pick).toHaveBeenCalledWith("选择本地来源目录"));
   });
 
   it("添加本地来源：内核拒绝时写原因，弹窗不关", async () => {

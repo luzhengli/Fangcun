@@ -28,8 +28,10 @@ async function openDrawer(item: EffectiveItem, settings?: { readOnly: boolean })
   return screen.findByRole("dialog");
 }
 
-async function openPolicy() {
-  const drawer = await openDrawer(makeItem({ name: "tdd" }));
+const COMMIT = "abc1234def5678900000000000000000000000ff";
+
+async function openPolicy(extra: Partial<EffectiveItem> = { lockedCommit: COMMIT }) {
+  const drawer = await openDrawer(makeItem({ name: "tdd", ...extra }));
   fireEvent.click(await within(drawer).findByRole("button", { name: "切换固定 / 跟随策略" }));
   return screen.findByRole("dialog", { name: "版本策略 · tdd" });
 }
@@ -84,9 +86,15 @@ describe("详情抽屉", () => {
 
   it("全局层明文密钥写明要手动处理", async () => {
     const drawer = await openDrawer(
-      makeItem({ name: "ctx7", kind: "mcp", scope: "global", hasPlaintextSecret: true }),
+      makeItem({
+        name: "ctx7",
+        kind: "mcp",
+        scope: "global",
+        hasPlaintextSecret: true,
+        secretBlocked: "global-layer",
+      }),
     );
-    expect(drawer).toHaveTextContent("方寸只迁移项目层配置里的明文密钥");
+    expect(drawer).toHaveTextContent("全局层配置里有明文密钥。方寸只迁移项目层配置里的明文");
     expect(within(drawer).queryByRole("button", { name: "迁入钥匙串" })).toBeNull();
   });
 
@@ -97,6 +105,7 @@ describe("详情抽屉", () => {
       kind: "mcp",
       scope: "global",
       hasPlaintextSecret: true,
+      secretBlocked: "global-layer",
     });
     mockKernel({ context: makeContext([mine, theirs]) });
     renderProject();
@@ -107,18 +116,8 @@ describe("详情抽屉", () => {
         .openDrawer({ kind: "item", projectRoot: ROOT, itemId: mine.id, tool: "claude-code" }),
     );
     const drawer = await screen.findByRole("dialog");
-    expect(drawer).toHaveTextContent("全局层的配置里有明文密钥");
+    expect(drawer).toHaveTextContent("全局层配置里有明文密钥");
     expect(within(drawer).queryByRole("button", { name: "迁入钥匙串" })).toBeNull();
-  });
-
-  it("版本锁还没读到时不拿行上的内容哈希当版本", async () => {
-    vi.mocked(kernel.manifestView).mockReturnValue(new Promise(() => {}));
-    const planSync = vi.spyOn(kernel, "planSync");
-    const dialog = await openPolicy();
-    expect(dialog).toHaveTextContent("正在读取版本锁");
-    expect(dialog).not.toHaveTextContent("c0ffee1");
-    expect(save()).toBeDisabled();
-    expect(planSync).not.toHaveBeenCalled();
   });
 
   it("上下文读取失败时抽屉写原因，不是悄悄不出现", async () => {
@@ -153,8 +152,9 @@ describe("详情抽屉", () => {
     expect(await within(dialog).findByText("fangcun.lock")).toBeInTheDocument();
     expect(dialog).toHaveTextContent("harness 有本地改动，这次不覆盖");
     expect(planSync).toHaveBeenLastCalledWith(ROOT, [
-      { op: "setVersion", kind: "skill", name: "tdd", policy: { policy: "pin", value: "abc1234" } },
+      { op: "setVersion", kind: "skill", name: "tdd", policy: { policy: "pin", value: COMMIT } },
     ]);
+    expect(dialog).toHaveTextContent("固定当前版本（abc1234）");
     expect(apply).not.toHaveBeenCalled();
 
     fireEvent.click(save());
@@ -178,12 +178,20 @@ describe("详情抽屉", () => {
     expect(dialog).toHaveTextContent("正在计算会改哪些文件");
   });
 
+  it.each([
+    [{ pin: "v1.0.0" }, "现在：固定 v1.0.0"],
+    [{ pin: "a".repeat(40) }, "现在：固定 aaaaaaa"],
+    [{ track: "dev" }, "现在：跟随 dev 分支"],
+    [{}, "现在：没有固定版本，也没有指定分支"],
+  ])("写明清单里现在的策略 %#", async (fields, text) => {
+    const dialog = await openPolicy({ lockedCommit: COMMIT, ...fields });
+    expect(dialog).toHaveTextContent(text);
+  });
+
   it("已经在跟随某个分支时，跟随选项用那个分支", async () => {
-    vi.mocked(kernel.manifestView).mockResolvedValue(
-      makeManifest({ policy: "跟随 dev 分支", resolved: "dev → abc1234" }),
-    );
     const planSync = vi.spyOn(kernel, "planSync").mockResolvedValue(makePlan({ changes: [] }));
-    const dialog = await openPolicy();
+    const dialog = await openPolicy({ lockedCommit: COMMIT, track: "dev" });
+    expect(dialog).toHaveTextContent("现在：跟随 dev 分支");
     await waitFor(() =>
       expect(planSync).toHaveBeenLastCalledWith(ROOT, [
         { op: "setVersion", kind: "skill", name: "tdd", policy: { policy: "track", value: "dev" } },
@@ -193,16 +201,14 @@ describe("详情抽屉", () => {
     expect(save()).toBeDisabled();
   });
 
-  it("锁里没有提交号时固定不可选并写原因", async () => {
-    vi.mocked(kernel.manifestView).mockResolvedValue(
-      makeManifest({ resolved: "本地工作目录现状" }),
-    );
+  it("锁里没有提交号时固定不可选并写原因，不拿行上的内容哈希顶替", async () => {
     vi.spyOn(kernel, "planSync").mockResolvedValue(makePlan());
-    const dialog = await openPolicy();
+    const dialog = await openPolicy({});
     expect(
       await within(dialog).findByText("版本锁里没有这一项的提交号，不能固定。"),
     ).toBeInTheDocument();
     expect(within(dialog).getByRole("radio", { name: /固定当前版本/ })).toBeDisabled();
+    expect(dialog).not.toHaveTextContent("c0ffee1");
   });
 
   it("计划被拦下时不能应用，原因照显示", async () => {
@@ -255,11 +261,51 @@ describe("详情抽屉", () => {
     );
   });
 
+  it("应用失败后换一份新计划，再点不会报计划已用过", async () => {
+    vi.spyOn(kernel, "planSync")
+      .mockResolvedValueOnce(makePlan({ id: 1 }))
+      .mockResolvedValue(makePlan({ id: 2 }));
+    // 内核的计划只能应用一次，失败了也算用掉。
+    const used = new Set<number>();
+    const apply = vi.spyOn(kernel, "applyPlan").mockImplementation(async (p) => {
+      if (used.has(p.id)) {
+        throw new IpcError({ code: "plan-not-found", message: "计划不存在或已经用过" });
+      }
+      used.add(p.id);
+      if (p.id === 1) throw new IpcError({ code: "io", message: "写入失败。磁盘没有变化" });
+      return { snapshots: [131], record: "rec-4" };
+    });
+    const dialog = await openPolicy();
+    await waitFor(() => expect(save()).toBeEnabled());
+    fireEvent.click(save());
+    await waitFor(() => expect(dialog).toHaveTextContent("写入失败。磁盘没有变化"));
+    await waitFor(() => expect(save()).toBeEnabled());
+    fireEvent.click(save());
+    await waitFor(() => expect(useToast.getState().toast?.message).toContain("快照 #131"));
+    expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ id: 2 }));
+  });
+
+  it("预览已经过期（plan-not-found）：重新出计划，写明原因，不自动应用", async () => {
+    const planSync = vi
+      .spyOn(kernel, "planSync")
+      .mockResolvedValueOnce(makePlan({ id: 1 }))
+      .mockResolvedValue(makePlan({ id: 2 }));
+    const apply = vi
+      .spyOn(kernel, "applyPlan")
+      .mockRejectedValueOnce(new IpcError({ code: "plan-not-found", message: "计划不存在" }));
+    const dialog = await openPolicy();
+    await waitFor(() => expect(save()).toBeEnabled());
+    fireEvent.click(save());
+    await waitFor(() => expect(dialog).toHaveTextContent("这份预览已经过期，没有写入"));
+    await waitFor(() => expect(planSync).toHaveBeenCalledTimes(2));
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
   it("不可撤销的计划写明，成功提示不给撤销", async () => {
     vi.spyOn(kernel, "planSync").mockResolvedValue(makePlan({ irrevocable: true }));
     vi.spyOn(kernel, "applyPlan").mockResolvedValue({ snapshots: [130], record: "rec-3" });
     const dialog = await openPolicy();
-    await waitFor(() => expect(dialog).toHaveTextContent("这次写入不能撤销"));
+    await waitFor(() => expect(dialog).toHaveTextContent("这次写入不能用快照撤销"));
     fireEvent.click(save());
     await waitFor(() => expect(useToast.getState().toast).not.toBeNull());
     expect(useToast.getState().toast?.actionLabel).toBeUndefined();

@@ -67,4 +67,8 @@ tool?: ToolId,
 /**
  * 内核给的每一条都有。
  */
-target?: FindingTarget, };
+target?: FindingTarget, 
+/**
+ * 命令行里处理或查看这一条的命令，照抄能运行（R6.2-02）；给不出完整命令时为空。
+ */
+command?: string, };

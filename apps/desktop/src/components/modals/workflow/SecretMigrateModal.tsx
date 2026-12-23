@@ -14,13 +14,12 @@ import {
   looksLikePlaintextSecret,
   normalizeSecretRefName,
 } from "@/lib/format";
+import type { WriteResult } from "@/state/modals";
 import { PlanSection, usePlanWrite } from "./planWrite";
 import { showWritten } from "./success";
 
-/** 内核对迁不了的字段，说明以这几个字开头（`SecretFindingItem` 没有单独的标记）。 */
-const MANUAL_PREFIX = "需要手动处理";
-
-const isManual = (item: SecretFindingItem) => item.toolNote.startsWith(MANUAL_PREFIX);
+/** 内核标了 `manual` 的字段不能自动迁。 */
+const isManual = (item: SecretFindingItem) => item.manual === true;
 
 /** 同名冲突时预填的引用名：带项目前缀，避免覆盖别的项目在用的条目。 */
 function prefixedRef(item: SecretFindingItem): string {
@@ -37,10 +36,16 @@ export interface SecretMigrateModalProps {
   findingId: string;
   title: string;
   onClose: () => void;
+  onApplied?: (result: WriteResult) => void;
 }
 
 /** 明文密钥迁入钥匙串。这里只有名称和位置，密钥的值不经过界面。 */
-export function SecretMigrateModal({ findingId, title, onClose }: SecretMigrateModalProps) {
+export function SecretMigrateModal({
+  findingId,
+  title,
+  onClose,
+  onApplied,
+}: SecretMigrateModalProps) {
   const statusQuery = useQuery({
     queryKey: keys.secretFindingStatus(findingId),
     queryFn: () => kernel.secretFindingStatus(findingId),
@@ -83,14 +88,16 @@ export function SecretMigrateModal({ findingId, title, onClose }: SecretMigrateM
     subject: "迁入钥匙串失败",
     scope: { projects: projectRoots, kind: "finding" },
     onClose,
-    onApplied: (applied, plan) =>
-      showWritten(
+    onApplied: (applied, plan) => {
+      const result = showWritten(
         `已迁入钥匙串（${entries.length} 处）${
           manual.length > 0 ? `，另有 ${manual.length} 处需要手动处理` : ""
         }`,
         applied,
         plan,
-      ),
+      );
+      onApplied?.(result);
+    },
   });
 
   const update = (id: string, edit: Edit) => setEdits((prev) => ({ ...prev, [id]: edit }));
@@ -112,10 +119,10 @@ export function SecretMigrateModal({ findingId, title, onClose }: SecretMigrateM
     <ModalDialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open && !flow.submitting) onClose();
       }}
       title={heading}
-      subtitle={`${title} · 密钥的值不显示，由内核从文件读出后写入钥匙串`}
+      subtitle={`${title} · 密钥的值不显示${allManual ? "" : "，由方寸从文件读出后写入钥匙串"}`}
       footerLeft={flow.consequence()}
       footerRight={
         <Button disabled={flow.submitting} onClick={onClose}>
@@ -208,6 +215,11 @@ export function SecretMigrateModal({ findingId, title, onClose }: SecretMigrateM
                     <p className="m-0 text-[12px] text-tx-2">{item.toolNote}</p>
                   </div>
                 ))}
+                {allManual ? (
+                  <p className="m-0 text-[12px] text-tx-1">
+                    要改的是上面列出的文件和字段：把明文值手动改掉，改完重新体检。
+                  </p>
+                ) : null}
               </CardBox>
             ) : null}
 

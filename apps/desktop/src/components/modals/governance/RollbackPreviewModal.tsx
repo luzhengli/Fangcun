@@ -1,8 +1,7 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { NoticeRow } from "@/components/ui/Badge";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite } from "@/ipc/queries";
-import { PlanDialog, useAnnounceWrite } from "./planFlow";
+import { showWritten } from "../workflow/success";
+import { PlanDialog } from "./planFlow";
 
 export function RollbackPreviewModal({
   recordId,
@@ -15,9 +14,6 @@ export function RollbackPreviewModal({
   hasKeychain?: boolean;
   onClose: () => void;
 }) {
-  const client = useQueryClient();
-  const announce = useAnnounceWrite();
-
   return (
     <PlanDialog
       compact
@@ -27,11 +23,8 @@ export function RollbackPreviewModal({
       primaryLabel="确认回滚"
       failureSubject={`回滚「${title}」失败`}
       footerLeft="回滚本身也留一份快照，可以再撤销"
-      onApplied={(applied, plan) => {
-        onClose();
-        void invalidateAfterWrite(client, { kind: "rollback" });
-        announce("已回滚", applied, plan);
-      }}
+      scope={{ kind: "rollback" }}
+      onApplied={(applied, plan) => showWritten("已回滚", applied, plan)}
       onClose={onClose}
     >
       {(plan) => (

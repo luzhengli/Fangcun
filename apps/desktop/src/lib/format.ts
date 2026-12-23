@@ -87,7 +87,7 @@ export function isValidMcpServiceName(name: string): boolean {
 export const AGENT_DESCRIPTIONS: Record<string, string> = {
   "claude-code": "已检测 · 同名技能全局优先",
   codex: "已检测 · 同名技能双份加载",
-  antigravity: "已检测 · 同名技能项目优先 · 规则四态触发",
+  antigravity: "已检测 · 同名技能项目优先 · 规则按触发方式加载",
 };
 
 export const AGENT_NAMES: Record<string, string> = {

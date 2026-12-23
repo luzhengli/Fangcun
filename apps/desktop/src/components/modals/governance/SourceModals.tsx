@@ -10,7 +10,7 @@ import { invalidateAfterWrite, keys, useLocalSources } from "@/ipc/queries";
 import type { AssetKind, LocalSourceInfo } from "@/ipc/types";
 import { errorText } from "@/lib/format";
 import { useToast } from "@/state/toast";
-import { useWriteBlock } from "./planFlow";
+import { useWriteBlock } from "../workflow/planWrite";
 
 const INPUT_CLASS =
   "min-w-0 flex-1 rounded-sm border border-line-2 bg-raised px-2.5 py-1 text-left font-mono text-[12px] text-tx-1 shadow-1";
@@ -49,7 +49,7 @@ function useLocalSourceForm() {
 
   const pick = async () => {
     try {
-      const picked = await kernel.pickDirectory();
+      const picked = await kernel.pickDirectory("选择本地来源目录");
       if (!picked) return;
       setDir(picked);
       setFailure(null);

@@ -149,7 +149,7 @@ fn init_from_existing_writes_manifest_lock_and_registry() {
     let kernel = kernel(&f, Access::ReadWrite).with_secret_store(store.clone());
     let plan = kernel.plan_init(&f.proj, true, None).unwrap();
 
-    assert_eq!(plan.title, "登记 proj");
+    assert_eq!(plan.title, "接入 proj");
     let paths: Vec<_> = plan.changes.iter().map(|c| c.path.clone()).collect();
     assert_eq!(
         paths,
@@ -238,7 +238,7 @@ fn init_from_existing_writes_manifest_lock_and_registry() {
 
     // 再登记一次没有变更；锁也已是最新。
     let again = kernel.plan_init(&f.proj, true, None).unwrap();
-    assert_eq!(again.title, "proj 已经登记过");
+    assert_eq!(again.title, "proj 已经接入");
     assert!(again.changes.is_empty());
     assert!(kernel.plan_lock(&f.proj).unwrap().changes.is_empty());
     assert!(

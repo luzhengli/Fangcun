@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useSearchParams } from "react-router";
 import { PlusIcon } from "@/components/Icons";
+import { useWriteBlock } from "@/components/modals/workflow/planWrite";
 import { Pill, type SemanticTone, StatusDot } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { CardBox } from "@/components/ui/Card";
@@ -11,20 +12,13 @@ import { InfoPopover, PopMuted } from "@/components/ui/InfoPopover";
 import { QueryState } from "@/components/ui/QueryState";
 import { SearchInput } from "@/components/ui/SearchInput";
 import { Tabs, TabsContent, UnderlineTabsList, UnderlineTabTrigger } from "@/components/ui/Tabs";
-import {
-  useGlobalOverview,
-  useLibraryOverview,
-  useProjects,
-  useReadOnly,
-  useSettings,
-  useTools,
-} from "@/ipc/queries";
-import type { GlobalRowExt, ToolId } from "@/ipc/types";
+import { useGlobalOverview, useLibraryOverview, useProjects, useTools } from "@/ipc/queries";
+import type { GlobalRowExt, LibraryRowExt, ToolId } from "@/ipc/types";
 import { agentDisplayName, buildAgentOptions, errorText, fmtK } from "@/lib/format";
 import { PageHeader } from "@/shell/PageHeader";
 import { type GlobalRemoveSelection, useModals } from "@/state/modals";
 import { useUi } from "@/state/ui";
-import { addBlockReason, librarySkillNames } from "./addable";
+import { addBlockReason } from "./addable";
 
 function isGlobalKeepStatus(status: GlobalRowExt["status"]): boolean {
   return (
@@ -47,11 +41,12 @@ const REMOVABLE_STATUS: ReadonlySet<string> = new Set([
   "disabled",
 ]);
 
-/** 认得这个状态，才能对「近 30 天谁用到」下结论。 */
-function knowsUsage(row: GlobalRowExt): boolean {
-  return (
-    row.usedBy !== null && (isGlobalKeepStatus(row.status) || REMOVABLE_STATUS.has(row.status))
-  );
+/**
+ * 能不能写「近 30 天使用」。有使用记录就照写；一条都没有时，只有内核判成「从未使用」的
+ * 才写 0——来源未知、停用、覆盖这些状态不代表读到过会话记录。
+ */
+function knowsUsage(row: GlobalRowExt, usedNames: string[]): boolean {
+  return usedNames.length > 0 || row.status === "never-used";
 }
 
 /** 页签上的数量：没读到不写数字，读失败写「—」。 */
@@ -67,8 +62,25 @@ function TabCount({ count, error }: { count: number | undefined; error: unknown 
   );
 }
 
+/**
+ * 和当前工具读同一处、本机检测到的工具（含当前工具）。不到两个就不算共享。
+ * 只看 skill：分发里的路径是它放在哪个目录。
+ */
+function sharedReaders(
+  row: GlobalRowExt,
+  tool: ToolId,
+  detected: ReadonlySet<ToolId>,
+): { path: string; names: string[] } | null {
+  if (row.kind !== "skill") return null;
+  const path = row.distribution.find((d) => d.tool === tool && d.present)?.path;
+  if (!path) return null;
+  const names = row.distribution
+    .filter((d) => d.present && d.path === path && (d.tool === tool || detected.has(d.tool)))
+    .map((d) => d.toolName);
+  return names.length > 1 ? { path, names } : null;
+}
+
 function toneForGlobalRow(row: GlobalRowExt): SemanticTone {
-  if (row.cannotRemoveReason || row.builtin) return "muted";
   if (!row.inLibrary && isGlobalKeepStatus(row.status)) return "unk";
   if (row.status === "never-used" || row.status === "unknown-source") return "warn";
   if (row.status === "suggest-bundle") return "info";
@@ -81,14 +93,14 @@ function toneForGlobalRow(row: GlobalRowExt): SemanticTone {
  * - 极轻下划线页签（全局默认 N | 技能库 M）
  * - 全局默认页签右上配紧凑 Agent 下拉，与侧栏徽标计数精确同步
  * - 支持 `?asset=` 深链定位到指定技能库条目
- * - 严格守护共享目录 `~/.agents/skills/`（Codex + Antigravity 联动）与 `backup-keep` 预览确认
+ * - 多个工具读同一处的全局项标「共享目录」；收录与移出都先看内核给的清单
  */
 export function SharedPage() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const readOnly = useReadOnly();
-  const settings = useSettings().data;
-  const readOnlyReason = readOnly ? (settings?.readOnly ? "只读模式" : "正在读取设置") : undefined;
+  const writeBlock = useWriteBlock();
+  const readOnly = writeBlock !== null;
+  const readOnlyReason = writeBlock ?? undefined;
   const toolsQuery = useTools();
   const projectsQuery = useProjects();
   const globalTool = useUi((s) => s.globalTool);
@@ -99,6 +111,7 @@ export function SharedPage() {
 
   const [pickedIds, setPickedIds] = useState<Set<string>>(() => new Set());
   const [query, setQuery] = useState("");
+  const [adoptPicks, setAdoptPicks] = useState<Record<string, string>>({});
   const highlightAsset = searchParams.get("asset");
 
   // 路由别名或 ?asset= 深链同步页签
@@ -133,7 +146,7 @@ export function SharedPage() {
     () => new Map(libraryRows.map((l) => [`${l.kind}:${l.name}`, l])),
     [libraryRows],
   );
-  const skillNames = useMemo(() => librarySkillNames(libraryRows), [libraryRows]);
+  const detectedTools = new Set((toolsQuery.data ?? []).filter((t) => t.detected).map((t) => t.id));
   const registeredProjects = (projectsQuery.data ?? []).filter((p) => p.registered && !p.missing);
   const defaultInstallTarget = registeredProjects[0]?.id ?? null;
   const noTargetReason = !projectsQuery.data
@@ -146,16 +159,10 @@ export function SharedPage() {
 
   const getRowGuards = (r: GlobalRowExt) => {
     const libMatch = libraryByKey.get(`${r.kind}:${r.name}`);
-    const isBuiltin =
-      Boolean(r.builtin) ||
-      Boolean(r.source?.startsWith("builtin:")) ||
-      r.location.includes("builtin/skills") ||
-      r.location.includes(".system");
-    const isRemoteMcp =
-      r.kind === "mcp" && (/^https?:\/\//i.test(r.command ?? "") || r.summary.includes("远程"));
+    const isBuiltin = Boolean(r.source?.startsWith("builtin:"));
+    const isRemoteMcp = r.kind === "mcp" && /^https?:\/\//i.test(r.command ?? "");
     const isInstruction = r.kind === "instruction";
     const cannotRemoveReason =
-      r.cannotRemoveReason ??
       (isBuiltin ? "工具内置 · 只读" : null) ??
       (isInstruction ? "全局指令 · 常驻" : null) ??
       (isRemoteMcp ? "远程服务 · 不可移出" : null) ??
@@ -181,14 +188,18 @@ export function SharedPage() {
   });
 
   const openAdopt = (r: GlobalRowExt) => {
-    const isSharedDir = Boolean(r.sharedDir) || r.location.includes("~/.agents/skills");
-    openModal({
-      kind: "backup-keep",
-      asset: r.name,
-      assetKind: r.kind,
-      location: r.location,
-      sharedDir: r.sharedDir ?? (isSharedDir ? "~/.agents/skills/" : null),
-    });
+    openModal({ kind: "backup-keep", asset: r.name, assetKind: r.kind, location: r.location });
+  };
+
+  /**
+   * 只在项目里的未收录项，收录时要说明收哪个项目里的那一份（不指明时内核只找全局层）。
+   * 返回 `null` 表示全局层有它，不用指明。
+   */
+  const adoptProjects = (lib: LibraryRowExt) => {
+    const users = lib.versions.flatMap((v) => v.users);
+    if (users.length === 0 || users.some((u) => u.path === null)) return null;
+    const paths = new Set(users.map((u) => u.path));
+    return (projectsQuery.data ?? []).filter((p) => paths.has(p.path));
   };
 
   const openRemoveForRows = (rows: GlobalRowExt[]) => {
@@ -198,7 +209,6 @@ export function SharedPage() {
       members: r.members.length > 0 ? r.members : [r.name],
       inLibrary: r.inLibrary,
       location: r.location,
-      sharedDir: r.sharedDir,
     }));
     openModal({ kind: "global-remove", tool: globalTool, items });
     setPickedIds(new Set());
@@ -239,7 +249,7 @@ export function SharedPage() {
               }
             >
               <PlusIcon />
-              <span>安装</span>
+              <span>添加</span>
             </Button>
           }
           agentSlot={
@@ -356,7 +366,7 @@ export function SharedPage() {
                         disabled={readOnly || unusedRows.length === 0}
                         onClick={() => setPickedIds(new Set(unusedRows.map((r) => r.id)))}
                       >
-                        选从未使用 ({unusedRows.length})
+                        选中未使用 ({unusedRows.length})
                       </Button>
                       {visiblePicked.length > 0 ? (
                         <Button size="sm" variant="quiet" onClick={() => setPickedIds(new Set())}>
@@ -387,14 +397,16 @@ export function SharedPage() {
                         cannotRemoveReason ??
                         (isBuiltin ? "不可移出" : undefined) ??
                         (isGlobalKeepStatus(r.status) ? "多数项目在用，保留在全局" : undefined) ??
+                        (r.status === "no-usage-data"
+                          ? "没有近 30 天的使用数据，不能判断该不该移出"
+                          : undefined) ??
                         (REMOVABLE_STATUS.has(r.status) ? undefined : "这个状态下不提供移出") ??
                         readOnlyReason;
                       const cannotCheck = !removable || readOnly;
                       const checked = !cannotCheck && pickedIds.has(r.id);
                       const tone = cannotRemoveReason || isBuiltin ? "muted" : toneForGlobalRow(r);
                       const usedNames = r.usage.filter((u) => u.mark === "used").map((u) => u.name);
-                      const isSharedDir =
-                        Boolean(r.sharedDir) || r.location.includes("~/.agents/skills");
+                      const shared = sharedReaders(r, globalTool, detectedTools);
 
                       const adoptButton = (
                         <Button
@@ -432,9 +444,6 @@ export function SharedPage() {
                                 assets: r.members.length > 0 ? r.members : [r.name],
                                 title: r.name,
                                 usedByProjects: usedNames,
-                                sharedDir:
-                                  r.sharedDir ?? (isSharedDir ? "~/.agents/skills/" : null),
-                                externalWarning: r.externalWarning,
                               })
                             }
                           >
@@ -448,11 +457,17 @@ export function SharedPage() {
                           adoptButton
                         );
                       } else if (r.status === "never-used") {
-                        rightAction = removeButton(r.inLibrary ? "移出全局" : "备份并移出");
-                      } else if (r.status === "unknown-source" || !r.inLibrary) {
+                        rightAction = removeButton(r.inLibrary ? "移出全局" : "收录并移出");
+                      } else if (
+                        !r.inLibrary &&
+                        (r.status === "unknown-source" || r.status === "disabled")
+                      ) {
+                        // 没有使用记录可依据：只建议收录，要移出自己勾选。
+                        rightAction = adoptButton;
+                      } else if (!r.inLibrary) {
                         rightAction =
                           usedNames.length === 0 && removable
-                            ? removeButton("备份并移出")
+                            ? removeButton("收录并移出")
                             : adoptButton;
                       } else if (removable) {
                         rightAction = removeButton("移出全局");
@@ -490,13 +505,13 @@ export function SharedPage() {
                                     ? "指令"
                                     : "Skill"}
                               </Pill>
-                              {isSharedDir ? (
+                              {shared ? (
                                 <>
                                   <Pill>共享目录</Pill>
                                   <InfoPopover label="查看共享目录联动说明">
                                     <div>
-                                      该技能位于 <code>~/.agents/skills/</code>，由 Codex 与
-                                      Antigravity 共同读取。从全局移除会同时影响两个工具。
+                                      <code className="break-all">{shared.path}</code> 由{" "}
+                                      {shared.names.join("、")} 共同读取。从全局移除会一起影响它们。
                                     </div>
                                   </InfoPopover>
                                 </>
@@ -505,7 +520,7 @@ export function SharedPage() {
                             <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-tx-3">
                               <StatusDot tone={tone} />
                               <span>{r.summary}</span>
-                              {knowsUsage(r) ? (
+                              {knowsUsage(r, usedNames) ? (
                                 <>
                                   <span>·</span>
                                   <span>
@@ -543,7 +558,7 @@ export function SharedPage() {
                           已选 {visiblePicked.length} 项待移出全局
                         </strong>
                         <div className="text-[12px] text-tx-3">
-                          未收录的项会先收录进技能库，再从全局移出。
+                          未收录的项会先收录进资产库，再从全局移出。
                         </div>
                       </div>
                       <Button
@@ -562,20 +577,17 @@ export function SharedPage() {
           </TabsContent>
 
           <TabsContent value="library">
-            {/*
-              固定入口「添加本地来源」：弹窗 kind "local-source" 还没进 `state/modals.ts`，合并后取消注释。
-              <div className="mb-2 flex justify-end">
-                <Button
-                  size="sm"
-                  disabled={readOnly}
-                  title={readOnlyReason}
-                  onClick={() => openModal({ kind: "local-source" })}
-                >
-                  <PlusIcon />
-                  <span>添加本地来源</span>
-                </Button>
-              </div>
-            */}
+            <div className="mb-2 flex justify-end">
+              <Button
+                size="sm"
+                disabled={readOnly}
+                title={readOnlyReason}
+                onClick={() => openModal({ kind: "local-source" })}
+              >
+                <PlusIcon />
+                <span>添加本地来源</span>
+              </Button>
+            </div>
             <QueryState
               query={libraryQuery}
               loadingText="正在读取技能库…"
@@ -612,7 +624,24 @@ export function SharedPage() {
                       {visibleLibraryRows.map((lib) => {
                         const highlighted = highlightAsset === lib.name;
                         const unknownRow = lib.group === "unknown";
-                        const addBlocked = addBlockReason(lib, skillNames);
+                        const addBlocked = addBlockReason(lib);
+                        const inProjects = lib.adoptable ? adoptProjects(lib) : null;
+                        const adoptFrom =
+                          inProjects?.length === 1
+                            ? inProjects[0]?.id
+                            : inProjects?.find((p) => p.id === adoptPicks[lib.id])?.id;
+                        const adoptReason =
+                          lib.adoptBlocked ??
+                          readOnlyReason ??
+                          (inProjects === null || adoptFrom
+                            ? undefined
+                            : !projectsQuery.data
+                              ? projectsQuery.isError
+                                ? "没有读到项目列表"
+                                : "正在读取项目列表"
+                              : inProjects.length === 0
+                                ? "它所在的项目不在项目列表里"
+                                : "先选要收录哪个项目里的那一份");
                         return (
                           <CardBox
                             key={lib.id}
@@ -659,21 +688,47 @@ export function SharedPage() {
                                     绑定来源
                                   </Button>
                                 ) : lib.adoptable ? (
-                                  <Button
-                                    size="sm"
-                                    disabled={readOnly || Boolean(lib.adoptBlocked)}
-                                    title={lib.adoptBlocked ?? readOnlyReason}
-                                    onClick={() =>
-                                      openModal({
-                                        kind: "backup-keep",
-                                        asset: lib.name,
-                                        assetKind: lib.kind,
-                                        location: lib.source,
-                                      })
-                                    }
-                                  >
-                                    收录
-                                  </Button>
+                                  <>
+                                    {inProjects && inProjects.length > 1 && !lib.adoptBlocked ? (
+                                      <select
+                                        aria-label={`收录哪个项目里的 ${lib.name}`}
+                                        value={adoptFrom ?? ""}
+                                        disabled={readOnly}
+                                        onChange={(e) =>
+                                          setAdoptPicks((prev) => ({
+                                            ...prev,
+                                            [lib.id]: e.target.value,
+                                          }))
+                                        }
+                                        className="h-[28px] rounded-sm border border-line-2 bg-raised px-[9px] py-0 text-[12px] font-medium text-tx-1 shadow-1 transition-colors duration-fast ease-out-quart hover:bg-fill-1"
+                                      >
+                                        <option value="" disabled>
+                                          选项目…
+                                        </option>
+                                        {inProjects.map((p) => (
+                                          <option key={p.id} value={p.id}>
+                                            {p.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    ) : null}
+                                    <Button
+                                      size="sm"
+                                      disabled={adoptReason !== undefined}
+                                      title={adoptReason}
+                                      onClick={() =>
+                                        openModal({
+                                          kind: "backup-keep",
+                                          asset: lib.name,
+                                          assetKind: lib.kind,
+                                          location: lib.source,
+                                          ...(adoptFrom ? { projectRoot: adoptFrom } : {}),
+                                        })
+                                      }
+                                    >
+                                      收录
+                                    </Button>
+                                  </>
                                 ) : addBlocked ? (
                                   <span className="max-w-[360px] text-[12px] text-tx-3">
                                     {addBlocked}
@@ -689,6 +744,7 @@ export function SharedPage() {
                                         defaultProjectRoot: defaultInstallTarget,
                                         defaultTab: "local",
                                         asset: lib.name,
+                                        assetKind: lib.kind,
                                       })
                                     }
                                   >
@@ -729,7 +785,7 @@ export function SharedPage() {
                                             variant={u.drift ? "warn" : "default"}
                                           >
                                             {u.name} · {u.mode}
-                                            {u.drift ? " · 有改动" : ""}
+                                            {u.drift ? " · 本地已改" : ""}
                                           </Pill>
                                         ))
                                       )}

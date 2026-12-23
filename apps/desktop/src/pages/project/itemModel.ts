@@ -2,17 +2,27 @@
  * 生效上下文一行的判断：状态、待处理、能做什么。列表行、冲突卡片和详情抽屉共用这一套。
  */
 import type { SemanticTone } from "@/components/ui/Badge";
-import type { EffectiveItemExt, ToolId } from "@/ipc/types";
+import type { CheckupReport, EffectiveItemExt, Finding, SecretBlock, ToolId } from "@/ipc/types";
+import { projectIdsOf } from "@/pages/inbox/model";
 import type { ActiveModalState } from "@/state/modals";
 
 /** 列表里的一项。同名的全局与项目两份合成一行时，带上另一份的信息。 */
 export type ProjectItem = EffectiveItemExt & {
+  /** 合成一行时，全局那一份的版本。有值表示这一行是同名两份。 */
+  conflictGlobalVersion?: string | null;
   /** 合进来的全局那一份的 `id`。 */
   peerId?: string;
   peerOverridden?: boolean;
   /** 全局那一份配置里有明文密钥。`hasPlaintextSecret` 只说这一行自己的那一层。 */
   globalPlaintextSecret?: boolean;
+  /** 全局那一份只能手动改的明文凭据字段。`manualSecretFields` 只说这一行自己的那一层。 */
+  globalManualSecretFields?: string[];
 };
+
+/** 参数或地址里写死了凭据：密钥迁移动不了，只能手动改。 */
+function hasManualSecret(item: ProjectItem): boolean {
+  return Boolean(item.manualSecretFields?.length || item.globalManualSecretFields?.length);
+}
 
 export const READ_ONLY_REASON = "只读模式下不能写入";
 
@@ -54,20 +64,34 @@ export function statusToneTextClass(tone: SemanticTone): string {
 
 /** 已经在资产库里，只是查不到来源：没有可收录的，也不能说它没备份。 */
 function isAdopted(item: EffectiveItemExt): boolean {
-  return item.reason.includes("已收录进资产库");
+  return item.inLibrary === true;
 }
 
+const SECRET_BLOCK_NOTE: Record<SecretBlock, string> = {
+  "global-layer":
+    "全局层配置里有明文密钥。方寸只迁移项目层配置里的明文，这一处要手动处理：打开这个文件手动改掉明文值，改完重新体检。",
+  "personal-layer":
+    "个人层配置里有明文密钥。方寸只迁移项目层配置里的明文，这一处要手动处理：打开这个文件手动改掉明文值，改完重新体检。",
+  "git-ignored":
+    "这个文件被 .gitignore 忽略，不会提交，方寸不迁移它里面的明文密钥。要去掉明文，打开这个文件手动改掉明文值，改完重新体检。",
+};
+
+/** 内核迁不了这一处明文时的原因和手动做法。 */
+export function secretBlockNote(block: SecretBlock): string {
+  return SECRET_BLOCK_NOTE[block];
+}
+
+/** 内核对查不到来源的项标「来源未知」；还没收录的按 6.3 写「未收录」。 */
 function itemLabel(item: EffectiveItemExt): string {
-  const raw = item.label;
-  if (isAdopted(item)) return raw;
-  if (item.state === "unknown-source" && (raw === "来源未知" || raw.includes("未收录"))) {
-    return "外部手动安装（未备份）";
+  if (item.state === "unknown-source" && item.label === "来源未知" && !isAdopted(item)) {
+    return "未收录";
   }
-  return raw.replace(/未收录/g, "外部手动安装（未备份）");
+  return item.label;
 }
 
 function toneForItem(item: ProjectItem, tool: ToolId): SemanticTone {
   if (item.hasPlaintextSecret || item.globalPlaintextSecret || item.truncated) return "danger";
+  if (hasManualSecret(item)) return "danger";
   if (item.ruleTrigger === "invalid") return "warn";
   if (item.drift) return "warn";
   if (item.update) return "info";
@@ -82,23 +106,51 @@ function toneForItem(item: ProjectItem, tool: ToolId): SemanticTone {
   return "muted";
 }
 
-export function isItemPendingIssue(item: ProjectItem, tool: ToolId): boolean {
-  if (item.drift) return true;
-  if (item.update) return true;
-  if (item.hasPlaintextSecret || item.globalPlaintextSecret) return true;
-  if (item.ruleTrigger === "invalid") return true;
-  if (item.truncated) return true;
-  if ((item.conflictGlobalVersion || item.state === "overridden") && tool !== "antigravity") {
-    return true;
+/** 这个项目、这个工具下，内核列为待处理的发现。 */
+export function pendingFindingsFor(
+  report: CheckupReport,
+  projectRoot: string,
+  tool: ToolId,
+): Finding[] {
+  return report.findings.filter(
+    (f) =>
+      f.status === "pending" &&
+      projectIdsOf(f).includes(projectRoot) &&
+      (!f.tool || f.tool === tool),
+  );
+}
+
+/** 这条发现说的是不是这一行。 */
+function concerns(f: Finding, item: ProjectItem): boolean {
+  if (f.category === "secret") {
+    // 内核只列项目层的：能迁的一条，只能手动改的一条。
+    if (item.kind !== "mcp" || item.scope !== "project") return false;
+    if (f.target === "secret-migrate") return item.hasPlaintextSecret && !item.secretBlocked;
+    // 位置是「配置键.字段」，和这一行的「文件 · 配置键」对得上才算。
+    return (item.manualSecretFields ?? []).some((field) =>
+      f.locations.some(
+        (l) =>
+          l.detail.endsWith(`.${field}`) &&
+          item.location.endsWith(` · ${l.detail.slice(0, -field.length - 1)}`),
+      ),
+    );
   }
-  return false;
+  if (f.category === "invalid-rule") {
+    return item.ruleTrigger === "invalid" && item.scope === "project";
+  }
+  return f.asset === item.name && (!f.kind || f.kind === item.kind);
+}
+
+/** 「待处理」的口径和收件箱、侧栏角标一致：内核没列出来的不算。 */
+export function isItemPendingIssue(item: ProjectItem, findings: readonly Finding[]): boolean {
+  return findings.some((f) => concerns(f, item));
 }
 
 export function mergeConflictItems(rawItems: EffectiveItemExt[], tool: ToolId): ProjectItem[] {
   const projectByKey = new Map<string, EffectiveItemExt>();
   const globalByKey = new Map<string, EffectiveItemExt>();
   for (const it of rawItems) {
-    if ((it.kind !== "skill" && it.kind !== "mcp") || it.conflictGlobalVersion) continue;
+    if (it.kind !== "skill" && it.kind !== "mcp") continue;
     const key = `${it.kind}:${it.name}`;
     if (it.scope === "project" && !projectByKey.has(key)) projectByKey.set(key, it);
     if (it.scope === "global" && !globalByKey.has(key)) globalByKey.set(key, it);
@@ -147,6 +199,7 @@ export function mergeConflictItems(rawItems: EffectiveItemExt[], tool: ToolId): 
       resident,
       counted: proj.counted || glob.counted,
       globalPlaintextSecret: glob.hasPlaintextSecret,
+      globalManualSecretFields: glob.manualSecretFields,
       drift: proj.drift ?? glob.drift,
       update: proj.update ?? glob.update,
       source: proj.source ?? glob.source,
@@ -177,6 +230,7 @@ export function describeItemState(
       item.drift ? "本地已改" : null,
       item.update ? `可更新 ↑ ${item.update.to}` : null,
       item.hasPlaintextSecret || item.globalPlaintextSecret ? "配置里有明文密钥" : null,
+      hasManualSecret(item) ? "参数或地址里有明文凭据" : null,
     ].filter(Boolean);
     return {
       on: true,
@@ -238,8 +292,8 @@ export function itemActions(item: ProjectItem, ctx: ActionContext): ItemAction[]
   const { tool, projectRoot, projectName } = ctx;
   const out: ItemAction[] = [];
 
-  // 内核只迁项目层配置里的明文（secret_migrate.rs）。
-  if (item.hasPlaintextSecret && item.kind === "mcp" && item.scope === "project") {
+  // 内核迁不了的给了原因（`secretBlocked`），不给迁移入口。
+  if (item.hasPlaintextSecret && item.kind === "mcp" && !item.secretBlocked) {
     out.push({
       key: "secret",
       label: "迁入钥匙串",
@@ -304,7 +358,6 @@ export function itemActions(item: ProjectItem, ctx: ActionContext): ItemAction[]
           kind: "backup-keep",
           asset: item.name,
           location: item.location,
-          ...(item.sharedDir ? { sharedDir: item.sharedDir } : {}),
           assetKind: item.kind,
           ...(item.scope === "global" ? {} : { projectRoot }),
         },

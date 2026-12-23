@@ -11,12 +11,12 @@ import { SearchInput } from "@/components/ui/SearchInput";
 import { SegmentedFilter } from "@/components/ui/Tabs";
 import { useActivity, useProjects, useReadOnly, useSettings } from "@/ipc/queries";
 import type { ActivityRecordExt, RecordFilter } from "@/ipc/types";
-import { copyText, errorText, fmtTime } from "@/lib/format";
+import { copyAndReport } from "@/lib/copy";
+import { errorText, fmtTime } from "@/lib/format";
 import { useListKeys } from "@/lib/useListKeys";
 import { INBOX_PATH, projectPath } from "@/shell/nav";
 import { PageHeader } from "@/shell/PageHeader";
 import { useModals } from "@/state/modals";
-import { useToast } from "@/state/toast";
 import { RecordDetail, snapshotText, statusOf } from "./RecordDetail";
 
 type KindFilter = "all" | "sync" | "upgrade" | "rollback";
@@ -177,7 +177,7 @@ export function TimeMachinePage() {
               </span>
               <InfoPopover label="了解快照保留规则">
                 <div>
-                  每次写入前自动保留一份文件快照，超过天数后清理旧备份，但每个项目至少保留设定数量。
+                  每次写入前自动保留一份文件快照，超过天数后清理旧快照，但每个项目至少保留设定数量。
                 </div>
               </InfoPopover>
             </span>
@@ -186,7 +186,7 @@ export function TimeMachinePage() {
 
         {recordParam && settled && !linked ? (
           <p role="status" className="m-0 mb-2.5 text-[12px] text-warn">
-            没有找到链接指的那条记录（{recordParam}）。它可能不在当前的项目筛选里。
+            没有找到对应记录（{recordParam}）。它可能不在当前的项目筛选里。
           </p>
         ) : null}
 
@@ -311,8 +311,6 @@ function RecordAction({ record }: { record: ActivityRecordExt }) {
   const navigate = useNavigate();
   const readOnly = useReadOnly();
   const openModal = useModals((s) => s.openModal);
-  const showToast = useToast((s) => s.show);
-  const showError = useToast((s) => s.showError);
 
   if (record.irrevocableReason || record.revertHint) {
     const command = record.revertHint;
@@ -321,12 +319,7 @@ function RecordAction({ record }: { record: ActivityRecordExt }) {
       <Button
         size="sm"
         title={command}
-        onClick={() =>
-          void copyText(command).then(
-            () => showToast(`✓ 已复制回退命令：${command}`),
-            (error) => showError(`复制回退命令失败：${errorText(error)}`),
-          )
-        }
+        onClick={() => void copyAndReport(command, `✓ 已复制回退命令：${command}`)}
       >
         <CopyIcon />
         <span>复制回退命令</span>
@@ -353,7 +346,6 @@ function RecordAction({ record }: { record: ActivityRecordExt }) {
           kind: "rollback-preview",
           recordId: record.id,
           title: record.title,
-          hasKeychain: Boolean(record.writesKeychain),
         })
       }
     >
