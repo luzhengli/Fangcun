@@ -22,7 +22,7 @@ use fangcun_core::{Error, Kernel, Result};
 use serde::Serialize;
 
 use crate::apply::{Ctx, confirm_and_apply, release};
-use crate::cli::{Cli, Command, DriftAction, ExportFormat, KindArg, ModeArg, SecretAction};
+use crate::cli::{Cli, Command, DriftAction, ExportFormat, ModeArg, SecretAction};
 use crate::names;
 use crate::status::status;
 
@@ -209,12 +209,8 @@ fn execute(kernel: &Kernel, cwd: &Path, cli: Cli, out: &mut dyn Write) -> Result
                 }
             }
         }
-        Command::Add { asset, kind } => {
-            let kind = kind.map(|k| match k {
-                KindArg::Skill => AssetKind::Skill,
-                KindArg::Mcp => AssetKind::Mcp,
-            });
-            confirm_and_apply(&ctx, &|| kernel.plan_add_kind(root, &asset, kind), out)?;
+        Command::Add { asset } => {
+            confirm_and_apply(&ctx, &|| kernel.plan_add(root, &asset), out)?;
         }
         Command::Remove {
             assets,

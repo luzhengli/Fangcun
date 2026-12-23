@@ -7,6 +7,7 @@ use std::path::Path;
 
 use fangcun_core::Kernel;
 use fangcun_core::global::GlobalItemRef;
+use fangcun_core::journal::RecordFilter;
 use fangcun_core::kernel::GlobalRemoveScope;
 use fangcun_core::manifest::ManifestEdit;
 use fangcun_core::materializer::ChangePlan;
@@ -235,7 +236,7 @@ fn every_conflict_dialog_write_can_be_rolled_back_by_its_record_id() {
     let k = f.kernel(&roots);
     undo(
         &k,
-        k.plan_demote_global(&["harness".to_owned()], &[other.clone()])
+        k.plan_demote_global(&["harness".to_owned()], std::slice::from_ref(&other))
             .unwrap(),
     );
     let k = f.kernel(&roots);
@@ -327,6 +328,15 @@ fn plan_add_takes_the_kind_to_tell_same_named_assets_apart() {
         !text.contains("[skills]") || !text.contains("dup = { source"),
         "{text}"
     );
+    // 命令行的 `fangcun add` 只收名称、同名时取 Skill：加 MCP 的这一条给不出同样的命令。
+    let last = || k.log(&RecordFilter::default()).unwrap()[0].command.clone();
+    assert_eq!(last(), None);
+    k.apply(
+        &k.plan_add_kind(&root, "dup", Some(AssetKind::Skill))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(last().as_deref(), Some("fangcun add dup"));
 
     // 指定了种类但没有那一种时报错，不拿另一种顶替。
     let error = k

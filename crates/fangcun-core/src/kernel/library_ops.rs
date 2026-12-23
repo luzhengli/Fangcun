@@ -1165,12 +1165,17 @@ impl Kernel {
             format!("把 {name} 加进 {project_name}"),
             RecordKind::Sync,
             SnapshotScope::Project(project_root.to_path_buf()),
-        )
-        .command(match kind {
-            Some(AssetKind::Skill) => format!("fangcun add {asset} --kind skill"),
-            Some(AssetKind::Mcp) => format!("fangcun add {asset} --kind mcp"),
-            _ => format!("fangcun add {asset}"),
-        });
+        );
+        // 命令行的 `fangcun add` 只收名称、同名时取 Skill（设计文档第 5 节）：要加的是被挡住的
+        // MCP 时给不出同样的命令。
+        let shadowed = matches!(addition, Addition::Mcp(..))
+            && library
+                .entries()?
+                .iter()
+                .any(|e| e.kind == AssetKind::Skill && e.name == name);
+        if !shadowed {
+            builder = builder.command(format!("fangcun add {asset}"));
+        }
         builder.subject(name.clone(), None);
         let declared = match &addition {
             Addition::Skill(..) => project.manifest.skills.contains_key(&name),

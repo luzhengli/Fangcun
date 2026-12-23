@@ -160,17 +160,3 @@ fn doctor_points_secrets_to_the_desktop_and_lists_missing_projects() {
         .fail()
         .has("目录不存在");
 }
-
-#[test]
-fn add_takes_a_kind_so_same_names_can_be_told_apart() {
-    let env = Env::new("add-kind");
-    env.adopted_project("link");
-    env.run(&["--yes", "add", "gamma", "--kind", "mcp"])
-        .fail()
-        .has("MCP");
-    env.run(&["--yes", "add", "local:my-skills@harness", "--kind", "mcp"])
-        .fail()
-        .has("Skill 的写法");
-    env.run(&["--yes", "add", "harness", "--kind", "skill"])
-        .ok();
-}
