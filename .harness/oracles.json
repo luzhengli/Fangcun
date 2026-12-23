@@ -54,6 +54,14 @@
     },
     {
       "group": "正确性",
+      "dimension": "界面显示的和真实内核给的一致",
+      "oracle": "ui_snapshot.rs 生成的真实数据 + realkernel/pages.test.tsx、fixtureShape.test.ts",
+      "grade": "机判",
+      "when": "提交前、CI",
+      "trust": "只在 macOS 跑；机器上有系统级 skill 目录时误报过期"
+    },
+    {
+      "group": "正确性",
       "dimension": "命令行和界面行为一致",
       "oracle": "没有",
       "grade": "无",
