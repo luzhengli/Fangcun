@@ -53,7 +53,7 @@ const handlers: Partial<Commands> = {
     fixtureStore.planAdoptAndRemoveGlobal({ type: "single-tool", tool }, items),
   plan_demote_global: ({ assets, projects }) => fixtureStore.planDemoteGlobal(assets, projects),
   search_assets: ({ query, market }) => fixtureStore.searchAssets(query, market),
-  plan_add: ({ projectRoot, asset }) => fixtureStore.planAdd(projectRoot, asset),
+  plan_add: ({ projectRoot, asset, kind }) => fixtureStore.planAdd(projectRoot, asset, kind),
   plan_adopt_and_remove_global: ({ scope, items }) =>
     fixtureStore.planAdoptAndRemoveGlobal(scope, items),
   plan_unregister_project: ({ projectRoot }) => fixtureStore.planUnregisterProject(projectRoot),

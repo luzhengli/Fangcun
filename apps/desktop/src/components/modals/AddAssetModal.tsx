@@ -27,13 +27,7 @@ import {
   looksLikeSensitiveEnvKey,
   normalizeSecretRefName,
 } from "@/lib/format";
-import {
-  addBlockReason,
-  classifySource,
-  isShadowedMcp,
-  librarySkillNames,
-  SHADOWED_BY_SKILL,
-} from "@/pages/shared/addable";
+import { addBlockReason, classifySource } from "@/pages/shared/addable";
 import { projectPath } from "@/shell/nav";
 import { useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
@@ -44,6 +38,8 @@ export interface AddAssetModalProps {
   onClose: () => void;
   /** 从某一项点进来时预选它。 */
   asset?: string;
+  /** 同名的 Skill 与 MCP 靠它区分；缺省按名称认。 */
+  assetKind?: AssetKind;
 }
 
 type AddTab = "local" | "market" | "custom-mcp";
@@ -73,9 +69,8 @@ function hitKey(hit: AssetHit): string {
   return `${hit.origin}:${hit.kind}:${hit.add ?? hit.source ?? hit.name}`;
 }
 
-function hitBlockReason(hit: AssetHit, skillNames: ReadonlySet<string>): string | null {
-  if (hit.add === null) return "来源未知，加不进项目清单。";
-  return hit.origin === "library" && isShadowedMcp(hit, skillNames) ? SHADOWED_BY_SKILL : null;
+function hitBlockReason(hit: AssetHit): string | null {
+  return hit.add === null ? "来源未知，加不进项目清单。" : null;
 }
 
 /**
@@ -86,6 +81,7 @@ export function AddAssetModal({
   defaultProjectRoot,
   defaultTab = "local",
   asset,
+  assetKind,
   onClose,
 }: AddAssetModalProps) {
   const navigate = useNavigate();
@@ -106,24 +102,22 @@ export function AddAssetModal({
   // ── 本机已有 ──
   const libraryQuery = useLibraryOverview();
   const libraryRows = libraryQuery.data?.rows ?? [];
-  const skillNames = librarySkillNames(libraryRows);
   const [localQuery, setLocalQuery] = useState("");
   // `undefined`：还没动过选择，跟着 `asset` 预选。
   const [picked, setPicked] = useState<string | null | undefined>(undefined);
+  const isAsked = (r: LibraryRow) => r.name === asset && (!assetKind || r.kind === assetKind);
   const preselected = asset
-    ? libraryRows.find((r) => r.name === asset && addBlockReason(r, skillNames) === null)
+    ? libraryRows.find((r) => isAsked(r) && addBlockReason(r) === null)
     : undefined;
   const pickedId = picked === undefined ? (preselected?.id ?? null) : picked;
   const visibleRows = filterLocal(libraryRows, localQuery);
-  const localRow = visibleRows.find(
-    (r) => r.id === pickedId && addBlockReason(r, skillNames) === null,
-  );
+  const localRow = visibleRows.find((r) => r.id === pickedId && addBlockReason(r) === null);
   // 预选不上时说原因，不换成别的项。
-  const assetRow = asset ? libraryRows.find((r) => r.name === asset) : undefined;
+  const assetRow = asset ? libraryRows.find(isAsked) : undefined;
   const preselectFailure =
     asset && picked === undefined && libraryQuery.data && !preselected
       ? assetRow
-        ? `「${asset}」现在不能加入项目：${addBlockReason(assetRow, skillNames)}`
+        ? `「${asset}」现在不能加入项目：${addBlockReason(assetRow)}`
         : `本机技能库里没有「${asset}」。`
       : null;
 
@@ -154,12 +148,7 @@ export function AddAssetModal({
     gcTime: 0,
   });
   const hits = searchQuery.data ?? [];
-  const hitSkillNames = new Set(
-    hits.filter((h) => h.origin === "library" && h.kind === "skill").map((h) => h.name),
-  );
-  const hit = hits.find(
-    (h) => hitKey(h) === pickedHit && hitBlockReason(h, hitSkillNames) === null,
-  );
+  const hit = hits.find((h) => hitKey(h) === pickedHit && hitBlockReason(h) === null);
 
   const changeInput = (value: string) => {
     setInput(value);
@@ -215,24 +204,25 @@ export function AddAssetModal({
   if (target) {
     const root = target.id;
     if (tab === "local" && localRow) {
-      const { id, name } = localRow;
+      const { id, name, kind } = localRow;
       selection = {
         queryKey: ["add-plan", root, "local", id],
         name,
-        plan: () => kernel.planAdd(root, name),
+        plan: () => kernel.planAdd(root, name, kind),
       };
     } else if (tab === "market") {
+      // 手输的来源写法不知道类型，交给内核认。
       const chosen = hit?.add
-        ? { ref: hit.add, name: hit.name }
+        ? { ref: hit.add, name: hit.name, kind: hit.kind }
         : source.type === "ref"
-          ? source
+          ? { ref: source.ref, name: source.name, kind: undefined }
           : null;
       if (chosen) {
-        const { ref, name } = chosen;
+        const { ref, name, kind } = chosen;
         selection = {
-          queryKey: ["add-plan", root, "market", ref],
+          queryKey: ["add-plan", root, "market", ref, kind ?? null],
           name,
-          plan: () => kernel.planAdd(root, ref),
+          plan: () => kernel.planAdd(root, ref, kind),
         };
       }
     } else if (tab === "custom-mcp" && mcpReason === null) {
@@ -316,7 +306,7 @@ export function AddAssetModal({
 
   const handleOnboardFirst = async () => {
     try {
-      const directory = await kernel.pickDirectory();
+      const directory = await kernel.pickDirectory("选择要接入的项目目录");
       if (!directory) return;
       openModal({
         kind: "onboard",
@@ -432,7 +422,7 @@ export function AddAssetModal({
               ) : (
                 <div className={CHOICE_LIST_CLASS}>
                   {visibleRows.map((row) => {
-                    const reason = addBlockReason(row, skillNames);
+                    const reason = addBlockReason(row);
                     const selected = row.id === localRow?.id;
                     return (
                       <div key={row.id} ref={selected ? pickedRef : undefined}>
@@ -535,7 +525,7 @@ export function AddAssetModal({
                   </div>
                   <div className={CHOICE_LIST_CLASS}>
                     {data.map((h) => {
-                      const reason = hitBlockReason(h, hitSkillNames);
+                      const reason = hitBlockReason(h);
                       return (
                         <ChoiceCard
                           key={hitKey(h)}

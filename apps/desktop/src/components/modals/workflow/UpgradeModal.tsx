@@ -10,6 +10,7 @@ import { kernel } from "@/ipc/commands";
 import { useEffectiveContext } from "@/ipc/queries";
 import type { UpdateInfo } from "@/ipc/types";
 import { agentDisplayName } from "@/lib/format";
+import type { WriteResult } from "@/state/modals";
 import { useUi } from "@/state/ui";
 import { diffEntries } from "./diff";
 import { PlanSection, usePlanWrite } from "./planWrite";
@@ -29,10 +30,17 @@ export interface UpgradeModalProps {
   asset: string;
   itemName: string;
   onClose: () => void;
+  onApplied?: (result: WriteResult) => void;
 }
 
 /** 升级：先列清单再写入；有脚本变更时要展开复核这一组 `from→to`；默认只选当前项目。 */
-export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeModalProps) {
+export function UpgradeModal({
+  projectRoot,
+  asset,
+  itemName,
+  onClose,
+  onApplied,
+}: UpgradeModalProps) {
   const tool = useUi((s) => s.tool);
   const ctxQuery = useEffectiveContext(projectRoot, tool);
   const matches = ctxQuery.data?.items.filter((i) => i.name === asset || i.name === itemName) ?? [];
@@ -63,7 +71,10 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
     subject: `升级 ${itemName} 失败`,
     scope: { projects: targets, kind: "sync" },
     onClose,
-    onApplied: (applied, plan) => showWritten(`已升级 ${itemName}`, applied, plan),
+    onApplied: (applied, plan) => {
+      const result = showWritten(`已升级 ${itemName}`, applied, plan);
+      onApplied?.(result);
+    },
   });
 
   const waiting = !ctxQuery.data

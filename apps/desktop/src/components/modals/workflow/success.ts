@@ -1,5 +1,5 @@
 import type { Applied, ChangePlanExt } from "@/ipc/types";
-import { useModals } from "@/state/modals";
+import { useModals, type WriteResult } from "@/state/modals";
 import { useToast } from "@/state/toast";
 
 /** 成功提示里的快照号：超过三个写第一个加数量。 */
@@ -10,22 +10,24 @@ function snapshotText(applied: Applied): string {
   return ` · 快照 ${ids.map((id) => `#${id}`).join(" · ")}`;
 }
 
-/** 写入成功的提示：做了什么、快照号；能用快照撤销的带「预览撤销」。 */
-export function showWritten(message: string, applied: Applied, plan: ChangePlanExt) {
+/**
+ * 写入成功的提示：做了什么、快照号；能用快照撤销的带「预览撤销」。
+ * 返回同一份结果，弹窗用它回传给打开它的页面。
+ */
+export function showWritten(message: string, applied: Applied, plan: ChangePlanExt): WriteResult {
   const { show } = useToast.getState();
-  const text = `✓ ${message}${snapshotText(applied)}`;
+  const done = `${message}${snapshotText(applied)}`;
   if (plan.irrevocable) {
-    show(text);
-    return;
+    show(`✓ ${done}`);
+    return { message: done };
   }
-  show(text, {
-    actionLabel: "预览撤销",
-    onAction: () =>
-      useModals.getState().openModal({
-        kind: "rollback-preview",
-        recordId: applied.record,
-        title: plan.title,
-        hasKeychain: plan.writesKeychain,
-      }),
-  });
+  const undo = () =>
+    useModals.getState().openModal({
+      kind: "rollback-preview",
+      recordId: applied.record,
+      title: plan.title,
+      hasKeychain: plan.writesKeychain,
+    });
+  show(`✓ ${done}`, { actionLabel: "预览撤销", onAction: undo });
+  return { message: done, undo };
 }

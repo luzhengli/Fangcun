@@ -282,8 +282,16 @@ afterEach(() => {
 /* ==================== 本地改动 ==================== */
 
 describe("DriftModal", () => {
-  const open = (onClose = vi.fn()) =>
-    renderModal(<DriftModal projectRoot="/p/demo" asset="tdd" itemName="tdd" onClose={onClose} />);
+  const open = (onClose = vi.fn(), onApplied = vi.fn()) =>
+    renderModal(
+      <DriftModal
+        projectRoot="/p/demo"
+        asset="tdd"
+        itemName="tdd"
+        onClose={onClose}
+        onApplied={onApplied}
+      />,
+    );
 
   const mockContext = (drift: DriftInfo = DRIFT) =>
     vi.spyOn(kernel, "effectiveContext").mockResolvedValue(context([item({ drift })]));
@@ -325,7 +333,8 @@ describe("DriftModal", () => {
     const { made } = mockPlans();
     const apply = vi.spyOn(kernel, "applyPlan").mockResolvedValue(APPLIED);
     const onClose = vi.fn();
-    open(onClose);
+    const onApplied = vi.fn();
+    open(onClose, onApplied);
 
     fireEvent.click(await screen.findByRole("radio", { name: /还原锁定版/ }));
     expect(await screen.findByText("discard-1.md")).toBeInTheDocument();
@@ -338,6 +347,13 @@ describe("DriftModal", () => {
     expect(apply.mock.calls[0]?.[0]).toBe(made[0]);
     expect(useToast.getState().toast?.message).toContain("快照 #127");
     expect(useToast.getState().toast?.actionLabel).toBe("预览撤销");
+    // 结果明确回传给打开它的页面，带撤销入口。
+    expect(onApplied).toHaveBeenCalledWith({
+      message: expect.stringContaining("快照 #127"),
+      undo: expect.any(Function),
+    });
+    act(() => onApplied.mock.calls[0]?.[0].undo());
+    expect(useModals.getState().modal).toMatchObject({ kind: "rollback-preview" });
   });
 
   it("换选项时旧清单消失、旧计划不能写入，换回去也重新出计划", async () => {
@@ -421,7 +437,8 @@ describe("DriftModal", () => {
     mockPlans();
     vi.spyOn(kernel, "applyPlan").mockResolvedValue(APPLIED);
     const onClose = vi.fn();
-    open(onClose);
+    const onApplied = vi.fn();
+    open(onClose, onApplied);
 
     const radio = await screen.findByRole("radio", { name: /写回源仓库/ });
     expect(radio.closest("label")).toHaveTextContent("不能用快照撤销");
@@ -433,6 +450,7 @@ describe("DriftModal", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(useToast.getState().toast?.message).toContain("写回");
     expect(useToast.getState().toast?.actionLabel).toBeUndefined();
+    expect(onApplied).toHaveBeenCalledWith({ message: expect.stringContaining("写回") });
   });
 
   it("来源有未提交改动时照实显示内核原因，不能写入", async () => {

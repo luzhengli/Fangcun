@@ -14,6 +14,7 @@ import {
   looksLikePlaintextSecret,
   normalizeSecretRefName,
 } from "@/lib/format";
+import type { WriteResult } from "@/state/modals";
 import { PlanSection, usePlanWrite } from "./planWrite";
 import { showWritten } from "./success";
 
@@ -35,10 +36,16 @@ export interface SecretMigrateModalProps {
   findingId: string;
   title: string;
   onClose: () => void;
+  onApplied?: (result: WriteResult) => void;
 }
 
 /** 明文密钥迁入钥匙串。这里只有名称和位置，密钥的值不经过界面。 */
-export function SecretMigrateModal({ findingId, title, onClose }: SecretMigrateModalProps) {
+export function SecretMigrateModal({
+  findingId,
+  title,
+  onClose,
+  onApplied,
+}: SecretMigrateModalProps) {
   const statusQuery = useQuery({
     queryKey: keys.secretFindingStatus(findingId),
     queryFn: () => kernel.secretFindingStatus(findingId),
@@ -81,14 +88,16 @@ export function SecretMigrateModal({ findingId, title, onClose }: SecretMigrateM
     subject: "迁入钥匙串失败",
     scope: { projects: projectRoots, kind: "finding" },
     onClose,
-    onApplied: (applied, plan) =>
-      showWritten(
+    onApplied: (applied, plan) => {
+      const result = showWritten(
         `已迁入钥匙串（${entries.length} 处）${
           manual.length > 0 ? `，另有 ${manual.length} 处需要手动处理` : ""
         }`,
         applied,
         plan,
-      ),
+      );
+      onApplied?.(result);
+    },
   });
 
   const update = (id: string, edit: Edit) => setEdits((prev) => ({ ...prev, [id]: edit }));

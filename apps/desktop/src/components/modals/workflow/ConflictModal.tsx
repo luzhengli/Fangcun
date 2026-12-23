@@ -7,6 +7,7 @@ import { combineQueries, QueryState } from "@/components/ui/QueryState";
 import { kernel } from "@/ipc/commands";
 import { useGlobalOverview, useProjects } from "@/ipc/queries";
 import { agentDisplayName } from "@/lib/format";
+import type { WriteResult } from "@/state/modals";
 import { useUi } from "@/state/ui";
 import { PlanSection, usePlanWrite } from "./planWrite";
 import { showWritten } from "./success";
@@ -18,6 +19,7 @@ export interface ConflictModalProps {
   globalVer?: string | null;
   projectVer?: string | null;
   onClose: () => void;
+  onApplied?: (result: WriteResult) => void;
 }
 
 /** 技能的同名冲突：移出全局层（在用的项目写进清单），或移除本项目那一份。 */
@@ -28,6 +30,7 @@ export function ConflictModal({
   globalVer,
   projectVer,
   onClose,
+  onApplied,
 }: ConflictModalProps) {
   const tool = useUi((s) => s.tool);
   const globalQuery = useGlobalOverview(tool);
@@ -70,12 +73,14 @@ export function ConflictModal({
     subject: `解决 ${itemName} 的同名冲突失败`,
     scope: { projects: [projectRoot, ...moveTo], kind: "finding" },
     onClose,
-    onApplied: (applied, plan) =>
-      showWritten(
+    onApplied: (applied, plan) => {
+      const result = showWritten(
         pick === "move" ? `已把全局层的 ${itemName} 移出` : `已移除本项目的 ${itemName}`,
         applied,
         plan,
-      ),
+      );
+      onApplied?.(result);
+    },
   });
 
   const globalLabel = globalVer ?? row?.version;

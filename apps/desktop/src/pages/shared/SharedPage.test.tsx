@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IpcError } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
-import type { GlobalRow, LibraryRow } from "@/ipc/types";
+import type { GlobalRow, LibraryRow, ToolId, ToolInfo } from "@/ipc/types";
 import { useModals } from "@/state/modals";
 import { useUi } from "@/state/ui";
 import { SharedPage } from "./SharedPage";
@@ -58,6 +58,60 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("共享目录", () => {
+  const at = (tool: ToolId, toolName: string, path: string) => ({
+    tool,
+    toolName,
+    path,
+    label: "实体文件",
+    present: true,
+  });
+  const tool = (id: ToolId, name: string, detected: boolean): ToolInfo => ({
+    id,
+    name,
+    support: detected ? "full" : "scan-only",
+    detected,
+  });
+
+  it("本机几个工具读同一处的才标，写内核给的工具名和位置", async () => {
+    setup([
+      globalRow("wide", {
+        location: "~/.agents/skills/wide",
+        distribution: [
+          at("claude-code", "Claude Code", "~/.claude/skills/wide"),
+          at("codex", "Codex", "~/.agents/skills/wide"),
+          at("antigravity", "Antigravity", "~/.agents/skills/wide"),
+          at("cursor", "Cursor", "~/.agents/skills/wide"),
+        ],
+      }),
+      globalRow("solo", {
+        location: "~/.agents/skills/solo",
+        distribution: [
+          at("codex", "Codex", "~/.agents/skills/solo"),
+          at("opencode", "opencode", "~/.agents/skills/solo"),
+        ],
+      }),
+    ]);
+    vi.spyOn(kernel, "tools").mockResolvedValue([
+      tool("claude-code", "Claude Code", true),
+      tool("codex", "Codex", true),
+      tool("antigravity", "Antigravity", true),
+      tool("cursor", "Cursor", false),
+      tool("opencode", "opencode", false),
+    ]);
+    open();
+    act(() => useUi.setState({ globalTool: "codex" }));
+    const wide = await globalItem("wide");
+    await waitFor(() => expect(wide).toHaveTextContent("共享目录"));
+    fireEvent.click(within(wide).getByRole("button", { name: "查看共享目录联动说明" }));
+    expect(
+      await screen.findByText(/由 Codex、Antigravity 共同读取/, { exact: false }),
+    ).toHaveTextContent("~/.agents/skills/wide");
+    // 只有一个装了的工具读它：不算共享。
+    expect(await globalItem("solo")).not.toHaveTextContent("共享目录");
+  });
 });
 
 describe("全局与技能库：四种状态（J-05）", () => {
@@ -351,14 +405,16 @@ describe("技能库：动作", () => {
     fireEvent.click(within(await libraryItem("ctx")).getByRole("button", { name: "收录" }));
     expect(modal()).toMatchObject({ kind: "backup-keep", asset: "ctx", assetKind: "mcp" });
     expect(await libraryItem("figma")).toHaveTextContent("暂不支持备份入本地技能库");
-    for (const [name, index, reason] of [
-      ["dup", 1, /同名的 Skill/],
-      ["AGENTS.md", 0, /指令文件不能从这里加入项目/],
-    ] as const) {
-      const card = await libraryItem(name, index);
-      expect(card).toHaveTextContent(reason);
-      expect(within(card).queryByRole("button", { name: "添加到项目" })).not.toBeInTheDocument();
-    }
+    const instructions = await libraryItem("AGENTS.md", 0);
+    expect(instructions).toHaveTextContent(/指令文件不能从这里加入项目/);
+    expect(
+      within(instructions).queryByRole("button", { name: "添加到项目" }),
+    ).not.toBeInTheDocument();
+    // 同名的 Skill 不再挡住 MCP：按类型加。
+    const add = within(await libraryItem("dup", 1)).getByRole("button", { name: "添加到项目" });
+    await waitFor(() => expect(add).toBeEnabled());
+    fireEvent.click(add);
+    expect(modal()).toMatchObject({ kind: "add-asset", asset: "dup", assetKind: "mcp" });
     expect(screen.queryByRole("button", { name: /纳入管理/ })).not.toBeInTheDocument();
   });
 });

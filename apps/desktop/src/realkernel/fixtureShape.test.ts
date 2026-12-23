@@ -32,11 +32,10 @@ const allFilter = { filter: { kind: null, project: null } };
 
 describe("示例数据不比内核多字段", () => {
   /*
-   * 下面列出的是界面在读、示例数据在给、内核从来不给的字段：接上真实内核后它们永远是空的。
-   * 只许变少。去掉一个要同时改读它的页面。
+   * 内核从来不给的字段，示例数据也不许给：接上真实内核后读它的界面永远是空的。
    */
   it("生效项", () => {
-    expect(extra(fixtureItems(), realItems())).toEqual(["conflictGlobalVersion", "sharedDir"]);
+    expect(extra(fixtureItems(), realItems())).toEqual([]);
   });
 
   it("生效上下文", () => {
@@ -46,19 +45,13 @@ describe("示例数据不比内核多字段", () => {
     const fixture = fixtureStore
       .projects()
       .flatMap((p) => FULL_TOOLS.map((tool) => fixtureStore.effectiveContext(p.id, tool)));
-    expect(extra(fixture, real)).toEqual(["codexTrusted"]);
+    expect(extra(fixture, real)).toEqual([]);
   });
 
   it("全局页的行", () => {
     const real = FULL_TOOLS.flatMap((tool) => daily.result("global_overview", { tool }).rows);
     const fixture = FULL_TOOLS.flatMap((tool) => fixtureStore.globalOverview(tool).rows);
-    expect(extra(fixture, real)).toEqual([
-      "builtin",
-      "cannotRemoveReason",
-      "externalWarning",
-      "sharedDir",
-      "sharedTools",
-    ]);
+    expect(extra(fixture, real)).toEqual([]);
   });
 
   it("项目、技能库、活动记录、发现", () => {
@@ -69,10 +62,8 @@ describe("示例数据不比内核多字段", () => {
     // `revertHint` 内核有这个字段，只是这组数据里没有不能撤销的记录。
     expect(
       extra(fixtureStore.activity(allFilter.filter), daily.result("activity", allFilter)),
-    ).toEqual(["revertHint", "writesKeychain"]);
-    expect(extra(fixtureStore.checkup().findings, daily.result("checkup").findings)).toEqual([
-      "projectRoot",
-    ]);
+    ).toEqual(["revertHint"]);
+    expect(extra(fixtureStore.checkup().findings, daily.result("checkup").findings)).toEqual([]);
   });
 });
 

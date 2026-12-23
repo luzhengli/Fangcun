@@ -47,6 +47,8 @@ export type Entry =
   /** 一个项目一份计划的弹窗；多个项目时先选。 */
   | { type: "modal"; modal: ProjectModal; asset: string; projects: string[] }
   | { type: "library" }
+  /** 没有页面能看到它（读不出来的文件）：就地展开位置和原因。 */
+  | { type: "expand" }
   /** 全局页。`projects` 非空时这条也涉及项目，让用户选去哪。 */
   | { type: "global"; tool?: ToolId; projects: string[] }
   | { type: "project"; tool?: ToolId; projects: string[]; alsoGlobal: boolean; note?: string }
@@ -54,6 +56,8 @@ export type Entry =
 
 export function entryFor(f: Finding): Entry {
   const projects = projectIdsOf(f);
+  // 读不出来的文件在项目页和全局页都不出现，跳过去看不到。
+  if (f.category === "unreadable") return { type: "expand" };
   switch (f.target) {
     case "adopt":
       return f.ready && f.asset ? { type: "adopt", asset: f.asset } : { type: "library" };

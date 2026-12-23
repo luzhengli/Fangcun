@@ -66,10 +66,9 @@ export function PageHeader({ children, right, agentSlot, searchSlot, className }
         data-page-header=""
         className={cn(
           "fc-drag-region fc-glass-bar box-border flex h-[52px] shrink-0 flex-nowrap items-center gap-2.5 border-b border-line bg-glass-header px-5 transition-[padding-left,background-color] duration-base ease-out-quart max-[960px]:px-3.5",
-          atTop && "fc-main-header-mobile-safe",
           atTop && tauriOverlay && "max-[960px]:pl-[82px]",
           atTop && sidebarCollapsed && "fc-main-header-safe",
-          atTop && sidebarCollapsed && tauriOverlay && "min-[961px]:pl-[82px]",
+          atTop && sidebarCollapsed && tauriOverlay && "min-[960px]:pl-[82px]",
           className,
         )}
       >

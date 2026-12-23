@@ -346,7 +346,6 @@ function RecordAction({ record }: { record: ActivityRecordExt }) {
           kind: "rollback-preview",
           recordId: record.id,
           title: record.title,
-          hasKeychain: Boolean(record.writesKeychain),
         })
       }
     >

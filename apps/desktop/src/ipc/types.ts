@@ -42,6 +42,7 @@ import type { Record as ActivityRecord } from "./bindings/Record";
 import type { RecordFilter } from "./bindings/RecordFilter";
 import type { RuleTrigger } from "./bindings/RuleTrigger";
 import type { Scope } from "./bindings/Scope";
+import type { SecretBlock } from "./bindings/SecretBlock";
 import type { SecretFindingItem } from "./bindings/SecretFindingItem";
 import type { SecretInfo } from "./bindings/SecretInfo";
 import type { SecretRefOverride } from "./bindings/SecretRefOverride";
@@ -97,6 +98,7 @@ export type {
   RecordFilter,
   RuleTrigger,
   Scope,
+  SecretBlock,
   SecretFindingItem,
   SecretInfo,
   SecretRefOverride,
@@ -111,28 +113,16 @@ export type {
   UpstreamReport,
 };
 
-/** 兼容别称（便于组件按需消费额外 UI 衍生元数据）。 */
-export type FindingExt = Finding & { projectRoot?: string | null };
-export type EffectiveItemExt = EffectiveItem & {
-  conflictGlobalVersion?: string | null;
-  sharedDir?: string | null;
-};
-export type EffectiveContextExt = Omit<EffectiveContext, "items"> & {
-  items: EffectiveItemExt[];
-  codexTrusted?: boolean;
-};
+/** 兼容别称（示例数据与页面沿用的名字，和内核类型一致）。 */
+export type FindingExt = Finding;
+export type EffectiveItemExt = EffectiveItem;
+export type EffectiveContextExt = EffectiveContext;
 export type ChangeExt = Change;
 export type ChangePlanExt = ChangePlan;
-export type ActivityRecordExt = ActivityRecord & { writesKeychain?: boolean };
+export type ActivityRecordExt = ActivityRecord;
 export type ProjectSummaryExt = ProjectSummary;
-export type GlobalRowExt = GlobalRow & {
-  sharedDir?: string | null;
-  sharedTools?: string[];
-  externalWarning?: string | null;
-  cannotRemoveReason?: string | null;
-  builtin?: boolean;
-};
-export type GlobalOverviewExt = Omit<GlobalOverview, "rows"> & { rows: GlobalRowExt[] };
+export type GlobalRowExt = GlobalRow;
+export type GlobalOverviewExt = GlobalOverview;
 export type LibraryRowExt = LibraryRow;
 export type LibraryOverviewExt = LibraryOverview;
 export type ManifestEditExt = ManifestEdit;

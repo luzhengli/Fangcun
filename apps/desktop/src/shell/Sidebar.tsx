@@ -102,7 +102,7 @@ export function Sidebar() {
     if (readOnly) return;
     setMobileOpen(false);
     try {
-      const picked = await kernel.pickDirectory();
+      const picked = await kernel.pickDirectory("选择要接入的项目目录");
       if (!picked) return;
       const found = projects.find((p) => p.id === picked);
       openModal({
@@ -144,7 +144,7 @@ export function Sidebar() {
         data-sidebar-collapsed={desktopCollapsed ? "true" : "false"}
         className={cn(
           "z-20 flex min-h-0 shrink-0 flex-col overflow-hidden border-r border-line bg-side transition-[width,border-color,transform] duration-base ease-out-quart",
-          desktopCollapsed ? "min-[961px]:w-0 min-[961px]:border-r-0" : "w-[224px]",
+          desktopCollapsed ? "min-[960px]:w-0 min-[960px]:border-r-0" : "w-[224px]",
           "max-[960px]:fc-glass-modal max-[960px]:fixed max-[960px]:top-0 max-[960px]:bottom-0 max-[960px]:left-0 max-[960px]:w-[224px] max-[960px]:bg-glass-side max-[960px]:duration-slow max-[960px]:ease-out-expo",
           // 收起时不带阴影，否则会漏到窗口左缘
           mobileOpen
@@ -156,7 +156,7 @@ export function Sidebar() {
           className={cn(
             "flex min-h-0 w-[224px] shrink-0 flex-1 flex-col overflow-y-auto overflow-x-hidden transition-[opacity,transform] duration-base ease-out-quart",
             desktopCollapsed &&
-              "min-[961px]:pointer-events-none min-[961px]:-translate-x-3 min-[961px]:opacity-0",
+              "min-[960px]:pointer-events-none min-[960px]:-translate-x-3 min-[960px]:opacity-0",
           )}
         >
           {/* 52px 锁定高度顶栏：Tauri Overlay 下左留 80px 红绿灯安全区，全栏可拖拽，滚入半透明磨砂，与主区底线零像素对齐 */}

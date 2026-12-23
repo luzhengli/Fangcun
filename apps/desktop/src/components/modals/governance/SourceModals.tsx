@@ -49,7 +49,7 @@ function useLocalSourceForm() {
 
   const pick = async () => {
     try {
-      const picked = await kernel.pickDirectory();
+      const picked = await kernel.pickDirectory("选择本地来源目录");
       if (!picked) return;
       setDir(picked);
       setFailure(null);

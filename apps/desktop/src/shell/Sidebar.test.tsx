@@ -77,6 +77,14 @@ describe("侧栏（7.7）", () => {
     expect(useToast.getState().errors[0]?.onRetry).toBeTypeOf("function");
   });
 
+  it("收起样式从 960 起生效，和抽屉的 max-[960px] 互补", () => {
+    useUi.setState({ sidebarCollapsed: true });
+    const aside = renderSidebar();
+    // `max-[960px]` 是小于 960；顶栏在 960 起显示「展开侧栏」，侧栏这时也要收起。
+    expect(aside.className).toContain("min-[960px]:w-0");
+    expect(aside.innerHTML + aside.className).not.toContain("min-[961px]");
+  });
+
   it("窄窗收起时不带阴影", async () => {
     const aside = renderSidebar();
     expect(aside.className).not.toContain("shadow-pop");

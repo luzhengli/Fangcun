@@ -105,7 +105,7 @@ describe("添加资产：装的就是选中的那个（J-02）", () => {
     const spies = setup();
     open({ asset: "tdd" });
     await enabled();
-    expect(spies.planAdd.mock.calls).toEqual([[DEMO, "tdd"]]);
+    expect(spies.planAdd.mock.calls).toEqual([[DEMO, "tdd", "skill"]]);
     expect(radio("tdd").checked).toBe(true);
     expect(primary()).toHaveTextContent("安装 tdd");
     fireEvent.click(primary());
@@ -141,7 +141,8 @@ describe("添加资产：装的就是选中的那个（J-02）", () => {
     await enabled();
     fireEvent.click(primary());
     await waitFor(() => expect(spies.planAdd).toHaveBeenCalled());
-    expect(spies.planAdd.mock.calls).toEqual([[DEMO, "acme/skills@lint"]]);
+    // 手输的来源写法不知道类型，交给内核认。
+    expect(spies.planAdd.mock.calls).toEqual([[DEMO, "acme/skills@lint", undefined]]);
     await ready("安装 lint");
   });
 
@@ -188,19 +189,29 @@ describe("添加资产：装的就是选中的那个（J-02）", () => {
     expect(spies.planAdd).not.toHaveBeenCalled();
   });
 
-  it("MCP 和 Skill 同名时不能按名称添加那个 MCP；预选落在 Skill 上", async () => {
-    setup([
-      libraryRow("dup"),
-      libraryRow("dup", { kind: "mcp", source: "npx -y dup", resident: null }),
-    ]);
+  const DUP = [
+    libraryRow("dup"),
+    libraryRow("dup", { kind: "mcp", source: "npx -y dup", resident: null }),
+  ];
+  const checked = () => (screen.getAllByRole("radio") as HTMLInputElement[]).map((r) => r.checked);
+
+  it("MCP 和 Skill 同名时两个都能选，出计划带类型", async () => {
+    const spies = setup(DUP);
     open({ asset: "dup" });
     await ready("安装 dup");
+    expect(spies.planAdd).toHaveBeenLastCalledWith(DEMO, "dup", "skill");
     const radios = screen.getAllByRole("radio") as HTMLInputElement[];
-    expect(radios.map((r) => [r.checked, r.disabled])).toEqual([
-      [true, false],
-      [false, true],
-    ]);
-    expect(screen.getByText(/同名的 Skill/)).toBeInTheDocument();
+    expect(radios.map((r) => r.disabled)).toEqual([false, false]);
+    fireEvent.click(radios[1] as HTMLInputElement);
+    await waitFor(() => expect(spies.planAdd).toHaveBeenLastCalledWith(DEMO, "dup", "mcp"));
+  });
+
+  it("从同名的 MCP 点进来时预选那个 MCP", async () => {
+    const spies = setup(DUP);
+    open({ asset: "dup", assetKind: "mcp" });
+    await ready("安装 dup");
+    expect(checked()).toEqual([false, true]);
+    expect(spies.planAdd.mock.calls).toEqual([[DEMO, "dup", "mcp"]]);
   });
 
   it("重新打开不用上一次缓存的计划", async () => {

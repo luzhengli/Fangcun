@@ -16,15 +16,11 @@ export function DemoteModal({
   assets,
   title,
   usedByProjects,
-  sharedDir,
-  externalWarning,
   onClose,
 }: {
   assets: string[];
   title: string;
   usedByProjects: string[];
-  sharedDir?: string | null;
-  externalWarning?: string | null;
   onClose: () => void;
 }) {
   const openModal = useModals((s) => s.openModal);
@@ -75,16 +71,6 @@ export function DemoteModal({
       notReady={notReady}
       primaryLabel={targetRoots.length > 0 ? `下沉到 ${targetRoots.length} 个项目` : "下沉"}
       failureSubject={`下沉 ${title} 失败`}
-      extraWarnings={(plan) =>
-        // 内核在各工具一起移除时不出这条警告，这里补上；内核给了就不重复。
-        plan && sharedDir && !plan.notes.some((n) => n.text.includes("共享"))
-          ? [
-              `${sharedDir} 是多个工具读的共享目录；移出全局后，这些工具都不再全局加载所选项。${
-                externalWarning ? `另外被 ${externalWarning} 引用。` : ""
-              }`,
-            ]
-          : []
-      }
       scope={{ kind: "demote" }}
       onApplied={(applied, plan) =>
         showWritten(

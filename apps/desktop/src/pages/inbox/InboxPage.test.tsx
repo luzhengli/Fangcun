@@ -13,7 +13,7 @@ import type {
   SettingsForm,
   ToolInfo,
 } from "@/ipc/types";
-import { useModals } from "@/state/modals";
+import { useModals, type WriteResult } from "@/state/modals";
 import { useToast } from "@/state/toast";
 import { useUi } from "@/state/ui";
 import { InboxPage } from "./InboxPage";
@@ -419,6 +419,15 @@ describe("处理完停在原处", () => {
     expect(modal()).toMatchObject({ kind: "rollback-preview", recordId: "rec-9" });
   });
 
+  /** 弹窗写成功后回传结果再关掉（回传本身在各弹窗的测试里）。 */
+  const applied = (result: WriteResult) => {
+    const open = modal();
+    act(() => {
+      if (open && "onApplied" in open) open.onApplied?.(result);
+      useModals.getState().closeModal();
+    });
+  };
+
   it("处理后内核不再报这一条，它仍留在原来的位置", async () => {
     findings = [data.secretMcp, data.drift, data.globalTax];
     const { client } = renderInbox();
@@ -427,13 +436,7 @@ describe("处理完停在原处", () => {
     await waitFor(() => expect(modal()?.kind).toBe("drift"));
     const undo = vi.fn();
     findings = [data.secretMcp, data.globalTax];
-    act(() => {
-      useModals.getState().closeModal();
-      useToast.getState().show("已把 tdd 还原为锁定版 · 快照 #7", {
-        actionLabel: "预览撤销",
-        onAction: undo,
-      });
-    });
+    applied({ message: "已把 tdd 还原为锁定版 · 快照 #7", undo });
     await act(() => client.invalidateQueries({ queryKey: ["checkup"] }));
 
     await waitFor(() => expect(row(data.drift.id)).toHaveTextContent("已处理"));
@@ -454,10 +457,7 @@ describe("处理完停在原处", () => {
     await press(data.drift.id, "处理本地改动");
     await waitFor(() => expect(modal()?.kind).toBe("drift"));
     findings = [];
-    act(() => {
-      useModals.getState().closeModal();
-      useToast.getState().show("已把 tdd 写回源仓库");
-    });
+    applied({ message: "已把 tdd 写回源仓库" });
     await act(() => client.invalidateQueries({ queryKey: ["checkup"] }));
     await waitFor(() => expect(row(data.drift.id)).toHaveTextContent("已处理"));
     expect(within(row(data.drift.id)).queryByRole("button", { name: "撤销" })).toBeNull();

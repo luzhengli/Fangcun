@@ -58,7 +58,6 @@ interface FixtureProjectItem {
   agyNoProjectDisable?: boolean;
   agyManualOnly?: boolean;
   touchesOutsideProject?: boolean;
-  sharedDir?: string | null;
   members?: string[];
   command?: string | null;
   files: string[];
@@ -121,7 +120,7 @@ interface FixtureProject {
   committers: number;
   targets: ToolId[];
   budget: number;
-  codexTrusted: boolean;
+  codexUntrusted?: boolean;
   items: FixtureProjectItem[];
   observed: FixtureObserved[];
 }
@@ -141,8 +140,6 @@ interface FixtureGlobalItem {
   sharedDir?: string | null;
   sharedTools?: string[];
   externalWarning?: string | null;
-  cannotRemoveReason?: string | null;
-  builtin?: boolean;
   status: GlobalStatus;
   statusLabel: string;
   agents: ToolId[];
@@ -160,6 +157,9 @@ interface PendingPlanAction {
   };
 }
 
+/** `writesKeychain` 只给示例里的回滚计划用，不随记录给界面（内核的记录没有它）。 */
+type FixtureRecord = ActivityRecordExt & { writesKeychain?: boolean };
+
 interface FixtureState {
   settings: SettingsForm;
   projects: FixtureProject[];
@@ -169,7 +169,7 @@ interface FixtureState {
   secrets: SecretInfo[];
   secretFindingActive: boolean;
   secretFindingConflict: boolean;
-  records: ActivityRecordExt[];
+  records: FixtureRecord[];
   revertActions: Record<string, () => void>;
   pendingPlans: Map<number, PendingPlanAction>;
   nextPlanId: number;
@@ -204,7 +204,6 @@ function makeLarkProjectItems(
     resident: sk.resident,
     enabled: true,
     disableable: true,
-    sharedDir: "~/.agents/skills/",
     members: [sk.name],
     files: [`~/.agents/skills/${sk.name}`],
     location: `~/.agents/skills/${sk.name}`,
@@ -284,7 +283,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         committers: 1,
         targets: ["claude-code", "codex", "antigravity"],
         budget: 20000,
-        codexTrusted: true,
         items: [
           {
             id: "inst-agents",
@@ -538,7 +536,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
             agyManualOnly: true,
             enabled: true,
             disableable: true,
-            sharedDir: "~/.agents/skills/",
             files: ["~/.agents/skills/grill-me"],
             location: "~/.agents/skills/grill-me",
             usage: { "claude-code": 0, codex: 18, antigravity: 6 },
@@ -564,11 +561,10 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
             resident: 300,
             enabled: true,
             disableable: false,
-            sharedDir: "~/.agents/skills/",
             files: ["~/.agents/skills/pr-review"],
             location: "~/.agents/skills/pr-review",
             usage: { "claude-code": 12, codex: 4, antigravity: 9 },
-            statusText: "外部手动安装（未备份）",
+            statusText: "未收录",
             state: "unknown-source",
             reason: "直接存在于全局目录，备份纳入管理后可安全追踪与撤销。",
           },
@@ -703,7 +699,7 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         committers: 3,
         targets: ["claude-code", "codex", "antigravity"],
         budget: 20000,
-        codexTrusted: false,
+        codexUntrusted: true,
         items: [
           {
             id: "fc-inst-agents",
@@ -767,7 +763,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         committers: 4,
         targets: ["claude-code", "antigravity"],
         budget: 24000,
-        codexTrusted: true,
         items: [
           ...makeLarkProjectItems(
             "acme",
@@ -789,7 +784,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         committers: 1,
         targets: ["claude-code", "codex", "antigravity"],
         budget: 20000,
-        codexTrusted: true,
         items: [
           {
             id: "lab-tdd",
@@ -820,7 +814,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         committers: 1,
         targets: ["claude-code", "antigravity"],
         budget: 20000,
-        codexTrusted: true,
         items: [
           {
             id: "ls-inst",
@@ -911,7 +904,7 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         sharedDir: "~/.agents/skills/",
         sharedTools: ["Codex", "Antigravity"],
         status: "every-project",
-        statusLabel: "全部项目在用 · 外部手动安装",
+        statusLabel: "全部项目在用 · 未收录",
         agents: ["claude-code", "codex", "antigravity"],
       },
       {
@@ -927,7 +920,7 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         version: null,
         location: "~/.claude.json",
         status: "never-used",
-        statusLabel: "从未使用 · 外部未备份",
+        statusLabel: "从未使用 · 未收录",
         agents: ["claude-code", "codex", "antigravity"],
       },
       {
@@ -942,7 +935,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         source: "https://mcp.linear.app/sse",
         version: null,
         location: "~/.gemini/config/mcp_config.json",
-        cannotRemoveReason: "远程地址型 MCP 暂不支持自动备份，请直接编辑对应配置文件",
         status: "always-loaded",
         statusLabel: "远程地址 · 需手动管理",
         agents: ["claude-code", "antigravity"],
@@ -959,8 +951,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         source: "builtin:antigravity",
         version: null,
         location: "~/.gemini/antigravity/builtin/skills/",
-        cannotRemoveReason: "应用内置技能，不可移出",
-        builtin: true,
         status: "always-loaded",
         statusLabel: "应用内置 · 不可移出",
         agents: ["antigravity"],
@@ -977,8 +967,6 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         source: "builtin:codex",
         version: null,
         location: "~/.codex/skills/.system/",
-        cannotRemoveReason: "Codex 系统内置技能，不可移出",
-        builtin: true,
         status: "always-loaded",
         statusLabel: "系统内置 · 不可移出",
         agents: ["codex"],
@@ -1138,7 +1126,7 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         resident: 300,
         hasScripts: false,
         store: null,
-        summary: "外部手动安装的全局技能，绑定来源后可加入项目清单",
+        summary: "未收录的全局技能，绑定来源后可加入项目清单",
         recent: [],
         adoptable: true,
         canBindSource: true,
@@ -1197,13 +1185,13 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
         resident: null,
         hasScripts: false,
         store: null,
-        summary: "全局外部手动安装的文档查询 MCP",
+        summary: "全局未收录的文档查询 MCP",
         recent: [],
         adoptable: true,
         canBindSource: false,
         versions: [
           {
-            label: "全局未备份",
+            label: "全局未收录",
             hash: "context7-mcp",
             tag: "unadopted",
             note: "外部安装",
@@ -1347,7 +1335,7 @@ function assertWritable(): void {
   if (state.settings.readOnly) {
     throw {
       code: "read-only",
-      message: "当前处于只读保护模式，已拦截写入与联网检查更新。",
+      message: "当前处于只读模式，已拦截写入与联网检查更新。",
     } satisfies ErrorPayload;
   }
 }
@@ -1390,7 +1378,6 @@ function computeFindings(): FindingExt[] {
           project: p.id,
           projects: [p.id],
           command: `cd ${p.id} && fangcun drift ${it.name}`,
-          projectRoot: p.id,
         });
       }
       if (it.update?.active) {
@@ -1422,7 +1409,6 @@ function computeFindings(): FindingExt[] {
           project: p.id,
           projects: [p.id],
           command: `fangcun update ${it.name} --dry-run`,
-          projectRoot: p.id,
         });
       }
       if (it.isConflict) {
@@ -1447,7 +1433,6 @@ function computeFindings(): FindingExt[] {
           project: p.id,
           projects: [p.id],
           command: `cd ${p.id} && fangcun why ${it.name}`,
-          projectRoot: p.id,
         });
       }
       if (it.ruleTrigger === "invalid") {
@@ -1471,7 +1456,6 @@ function computeFindings(): FindingExt[] {
           tool: "antigravity",
           project: p.id,
           projects: [p.id],
-          projectRoot: p.id,
         });
       }
       if (it.truncated) {
@@ -1495,7 +1479,6 @@ function computeFindings(): FindingExt[] {
           kind: "instruction",
           project: p.id,
           projects: [p.id],
-          projectRoot: p.id,
         });
       }
     }
@@ -1539,7 +1522,6 @@ function secretFinding(): FindingExt | null {
     kind: "mcp",
     project: only,
     projects,
-    projectRoot: only,
   };
 }
 
@@ -1574,7 +1556,7 @@ function buildEffectiveItem(
   if (!enabled) {
     stateVal = null;
   } else if (it.isConflict) {
-    stateVal = tool === "antigravity" ? "synced" : "overridden";
+    stateVal = tool === "antigravity" ? "synced" : tool === "codex" ? null : "overridden";
     label =
       tool === "antigravity"
         ? `项目 ${it.conflictProjectVer} 生效（自动覆盖全局 ${it.conflictGlobalVer}）`
@@ -1613,7 +1595,7 @@ function buildEffectiveItem(
     bundle: null,
     state: stateVal,
     label,
-    resident: it.isConflict && tool === "codex" ? 400 : resident,
+    resident,
     counted,
     location: it.location,
     linkTarget:
@@ -1707,7 +1689,7 @@ function buildEffectiveItem(
           ],
         }
       : null,
-    overriddenBy: it.isConflict && tool === "claude-code" ? "global" : null,
+    overriddenBy: it.isConflict && tool === "claude-code" ? `${it.id}-global` : null,
     disable,
     ruleTrigger: it.ruleTrigger ?? null,
     ruleGlobs: it.ruleGlobs ?? null,
@@ -1717,9 +1699,53 @@ function buildEffectiveItem(
     lazy: Boolean(it.kind === "mcp" && tool === "antigravity"),
     toolUsage: usageArr,
     hasPlaintextSecret: Boolean(it.hasPlaintextSecret && state.secretFindingActive),
-    conflictGlobalVersion: it.isConflict ? (it.conflictGlobalVer ?? null) : null,
-    sharedDir: it.sharedDir ?? null,
   };
+}
+
+/** 同名两份时内核给两行。全局那一行由项目那一行推出来。 */
+function buildEffectiveItems(
+  project: FixtureProject,
+  it: FixtureProjectItem,
+  tool: ToolId,
+): EffectiveItemExt[] {
+  const mine = buildEffectiveItem(project, it, tool);
+  if (!it.isConflict) return [mine];
+  // 三工具的覆盖顺序不同：Claude Code 全局生效，Antigravity 项目生效，Codex 两份都加载。
+  const globalLoses = tool === "antigravity";
+  const theirs: EffectiveItemExt = {
+    ...mine,
+    id: `${it.id}-global`,
+    scope: "global",
+    version: it.conflictGlobalVer ?? null,
+    location: `~/.claude/skills/${it.name}`,
+    linkTarget: null,
+    state: globalLoses ? "overridden" : null,
+    label: globalLoses ? "被项目层同名项覆盖" : "全局层加载",
+    counted: !globalLoses && mine.counted,
+    overriddenBy: globalLoses ? it.id : null,
+    declared: [],
+  };
+  return [{ ...mine, counted: tool !== "claude-code" && mine.counted }, theirs];
+}
+
+/** 这一项在三个完整支持的工具里各放在哪。共享目录那几项，Codex 与 Antigravity 读同一处。 */
+function globalDistribution(g: FixtureGlobalItem): GlobalRowExt["distribution"] {
+  if (g.kind !== "skill") return [];
+  return fixtureStore
+    .tools()
+    .filter((t) => t.support === "full")
+    .map((t) => {
+      const present = g.agents.includes(t.id);
+      const path =
+        g.sharedDir && t.id === "claude-code" ? `~/.claude/skills/${g.name}` : g.location;
+      return {
+        tool: t.id,
+        toolName: t.name,
+        path: present ? path : null,
+        label: present ? "实体文件" : "未分发",
+        present,
+      };
+    });
 }
 
 function registerPlan(
@@ -1817,7 +1843,13 @@ export const fixtureStore = {
     }
     const items = p.items
       .filter((i) => i.agents.includes(tool))
-      .map((i) => buildEffectiveItem(p, i, tool));
+      .flatMap((i) => buildEffectiveItems(p, i, tool))
+      // 不受信任时内核把原因写在各项的说明里，没有单独的字段。
+      .map((item) =>
+        tool === "codex" && p.codexUntrusted && item.disable
+          ? { ...item, disable: { ...item.disable, note: "项目没有标为受信任" } }
+          : item,
+      );
 
     let instructions = 0;
     let skills = 0;
@@ -1852,7 +1884,6 @@ export const fixtureStore = {
         .filter((o) => o.agents.includes(tool))
         .map(({ agents: _, preview: __, ...rest }) => rest),
       observedMissing: [],
-      codexTrusted: p.codexTrusted,
     };
   },
 
@@ -1900,17 +1931,12 @@ export const fixtureStore = {
         mark: "used",
         triggers: 12,
       })),
-      distribution: [],
+      distribution: globalDistribution(g),
       summary: g.statusLabel,
-      advice: g.cannotRemoveReason ?? "",
+      advice: "",
       actions: [],
       inLibrary: g.inLibrary,
       recent: [],
-      sharedDir: g.sharedDir ?? null,
-      sharedTools: g.sharedTools ?? [],
-      externalWarning: g.externalWarning ?? null,
-      cannotRemoveReason: g.cannotRemoveReason ?? null,
-      builtin: Boolean(g.builtin),
     }));
 
     return {
@@ -1950,7 +1976,7 @@ export const fixtureStore = {
   },
 
   activity(filter: RecordFilter): ActivityRecordExt[] {
-    return state.records.filter((r) => {
+    const matched = state.records.filter((r) => {
       if (filter.project && r.project !== filter.project) return false;
       if (filter.kind) {
         if (filter.kind === "upgrade" && r.kind !== "upgrade" && r.kind !== "updatable") {
@@ -1960,6 +1986,7 @@ export const fixtureStore = {
       }
       return true;
     });
+    return matched.map(({ writesKeychain: _, ...record }) => record);
   },
 
   manifestView(projectRoot: string): ManifestView | null {
@@ -2267,7 +2294,6 @@ export const fixtureStore = {
             committers: 1,
             targets: ["claude-code", "codex", "antigravity"],
             budget: 20000,
-            codexTrusted: true,
             items: [
               {
                 id: `inst-${Date.now()}`,
@@ -2477,13 +2503,13 @@ export const fixtureStore = {
           revert: () => {
             if (g) {
               g.inLibrary = false;
-              g.statusLabel = "全部项目在用 · 外部手动安装";
+              g.statusLabel = "全部项目在用 · 未收录";
             }
             for (const p of state.projects) {
               for (const it of p.items) {
                 if (it.name === asset) {
                   it.unadopted = true;
-                  it.statusText = "外部手动安装（未备份）";
+                  it.statusText = "未收录";
                   it.state = "unknown-source";
                 }
               }
@@ -2818,7 +2844,7 @@ export const fixtureStore = {
     ];
   },
 
-  planAdd(projectRoot: string, asset: string): ChangePlanExt {
+  planAdd(projectRoot: string, asset: string, kind?: AssetKind): ChangePlanExt {
     assertWritable();
     const p = state.projects.find((x) => x.id === projectRoot);
     const shortName = asset.includes("/") ? (asset.split("/").pop() ?? asset) : asset;
@@ -2839,7 +2865,7 @@ export const fixtureStore = {
           p.items.push({
             id: `added-${Date.now()}`,
             name: shortName,
-            kind: "skill",
+            kind: kind ?? "skill",
             scope: "project",
             agents: ["claude-code", "codex", "antigravity"],
             version: "v2.1.0",
@@ -3014,7 +3040,7 @@ export const fixtureStore = {
     if (result.revert) {
       state.revertActions[recId] = result.revert;
     }
-    const newRecord: ActivityRecordExt = {
+    const newRecord: FixtureRecord = {
       id: recId,
       at: "刚刚",
       kind: plan.title.includes("回滚")

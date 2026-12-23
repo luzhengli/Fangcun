@@ -21,7 +21,17 @@ export interface GlobalRemoveSelection {
   members: string[];
   inLibrary: boolean;
   location: string;
-  sharedDir?: string | null;
+}
+
+/** 一次写入的结果：弹窗写完回传给打开它的页面。不能撤销的写入没有 `undo`。 */
+export interface WriteResult {
+  message: string;
+  undo?: () => void;
+}
+
+/** 写完回传结果的弹窗。取消和失败不回传。 */
+interface Reports {
+  onApplied?: (result: WriteResult) => void;
 }
 
 export type ActiveModalState =
@@ -31,11 +41,13 @@ export type ActiveModalState =
       defaultTab?: "local" | "market" | "custom-mcp";
       /** 从某一项点进来时预选它。 */
       asset?: string;
+      /** 同名的 Skill 与 MCP 靠它区分；缺省按名称认。 */
+      assetKind?: AssetKind;
     }
   | { kind: "onboard"; projectRoot: string; projectName?: string; projectPath?: string }
-  | { kind: "drift"; projectRoot: string; asset: string; itemName: string }
-  | { kind: "upgrade"; projectRoot: string; asset: string; itemName: string }
-  | {
+  | ({ kind: "drift"; projectRoot: string; asset: string; itemName: string } & Reports)
+  | ({ kind: "upgrade"; projectRoot: string; asset: string; itemName: string } & Reports)
+  | ({
       kind: "conflict";
       projectRoot: string;
       asset: string;
@@ -43,28 +55,25 @@ export type ActiveModalState =
       globalVer?: string | null;
       projectVer?: string | null;
       usedByProjects?: string[];
-    }
-  | { kind: "secret-migrate"; findingId: string; title: string; projectRoot?: string }
+    } & Reports)
+  | ({ kind: "secret-migrate"; findingId: string; title: string; projectRoot?: string } & Reports)
   | {
       kind: "demote";
       assets: string[];
       title: string;
       usedByProjects: string[];
-      sharedDir?: string | null;
-      externalWarning?: string | null;
     }
   | { kind: "global-remove"; tool: ToolId; items: GlobalRemoveSelection[] }
-  | {
+  | ({
       kind: "backup-keep";
       asset: string;
       location: string;
-      sharedDir?: string | null;
       findingId?: string | null;
       /** 缺省按 skill 说明；MCP 改的是配置条目，不换软链。 */
       assetKind?: AssetKind;
       /** 只收这个项目里的那一份。 */
       projectRoot?: string | null;
-    }
+    } & Reports)
   | { kind: "bind-source"; asset: string; assetKind: AssetKind; currentSource?: string | null }
   /** 登记一个本地技能目录作为来源。 */
   | { kind: "local-source" }

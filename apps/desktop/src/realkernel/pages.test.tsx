@@ -112,8 +112,8 @@ describe("收件箱", () => {
     expect(element('[data-item-row=".agents/rules/big.md"]')).toHaveTextContent("截断");
   });
 
-  // 缺陷 1：两个工具都截断时发现不带 tool，停在当前工具（Claude Code）上，页面里看不到截断。
-  it.fails("超长指令文件点过去，看得到被截断", async () => {
+  // 两个工具都截断时发现不带 tool：当前工具（Claude Code）读不到那一行，换到读得到的工具。
+  it("超长指令文件点过去，看得到被截断", async () => {
     open("daily", "/inbox");
     await screen.findByTestId("inbox-conclusion");
     const finding = pendingFindings().find((f) => f.category === "truncated" && !f.tool);
@@ -121,16 +121,51 @@ describe("收件箱", () => {
     fireEvent.click(within(row).getByRole("button", { name: "查看指令文件" }));
     await contextLoaded();
     expect(element('[data-item-row="AGENTS.md"]')).toHaveTextContent("截断");
+    expect(useUi.getState().tool).not.toBe("claude-code");
   });
 
-  // 缺陷 2：项目页不显示读不出来的文件，点过去什么也看不到。
-  it.fails("读不出来的文件点过去，看得到是哪个文件", async () => {
-    open("daily", "/inbox");
+  it("当前工具读得到超长文件时，不换工具", async () => {
+    open("daily", "/inbox", "codex");
+    await screen.findByTestId("inbox-conclusion");
+    const finding = pendingFindings().find((f) => f.category === "truncated" && !f.tool);
+    const row = element(`[data-finding="${finding?.id}"]`);
+    fireEvent.click(within(row).getByRole("button", { name: "查看指令文件" }));
+    await contextLoaded();
+    expect(useUi.getState().tool).toBe("codex");
+    expect(element('[data-item-row="AGENTS.md"]')).toBeInTheDocument();
+  });
+
+  it("读不出来的文件就地展开位置、原因和怎么修，不跳走", async () => {
+    const { router } = open("daily", "/inbox");
     await screen.findByTestId("inbox-conclusion");
     const row = element('[data-finding="unreadable:files"]');
     fireEvent.click(within(row).getByRole("button", { name: "查看文件位置" }));
-    await contextLoaded();
-    expect(element("main")).toHaveTextContent(".mcp.json");
+    expect(router.state.location.pathname).toBe("/inbox");
+    expect(row).toHaveTextContent("scratch/.mcp.json");
+    expect(row).toHaveTextContent("格式解析失败");
+    expect(row).toHaveTextContent("修好之后重新体检。");
+    // 已经展开，不留一个按了没反应的按钮。
+    expect(within(row).queryByRole("button", { name: "查看文件位置" })).toBeNull();
+  });
+
+  it("有命令的发现展开后写命令、能复制；没有的不显示", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    open("daily", "/inbox");
+    await screen.findByTestId("inbox-conclusion");
+    for (const finding of pendingFindings()) {
+      const row = element(`[data-finding="${finding.id}"]`);
+      fireEvent.click(within(row).getByRole("button", { name: /^展开详情/ }));
+      if (finding.command) {
+        expect(row, finding.id).toHaveTextContent(finding.command);
+        fireEvent.click(within(row).getByRole("button", { name: "复制命令" }));
+        await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(finding.command));
+      } else {
+        expect(within(row).queryByRole("button", { name: "复制命令" }), finding.id).toBeNull();
+      }
+    }
+    expect(pendingFindings().some((f) => f.command)).toBe(true);
+    expect(pendingFindings().some((f) => !f.command)).toBe(true);
   });
 
   it("启动参数里的明文凭据点过去，认得出是哪一项", async () => {
@@ -254,16 +289,28 @@ describe("项目页", () => {
     expect(kernel.misses).toEqual([]);
   });
 
-  // 缺陷 3：被 git 忽略的配置里的密钥内核不迁（secretBlocked = git-ignored），仍给迁移按钮。
-  it.fails("迁不了的密钥不给迁移按钮", async () => {
+  it("迁不了的密钥不给迁移按钮，写明原因和手动做法", async () => {
     open("daily", projectPath(CLIENT), "antigravity");
     await contextLoaded();
     const row = element('[data-item-row="slack"]');
     expect(within(row).queryByRole("button", { name: "迁入钥匙串" })).toBeNull();
+    expect(row).toHaveTextContent("配置里有明文密钥");
+    fireEvent.click(within(row).getByRole("button", { name: "为什么不能迁入钥匙串" }));
+    expect(await screen.findByText(/被 \.gitignore 忽略，不会提交/)).toBeInTheDocument();
   });
 
-  // 缺陷 4：全局层的明文密钥算进「待处理」，这一行没有任何处理入口，收件箱里也没有这一条。
-  it.fails("「待处理」里的每一项都有处理入口", async () => {
+  it("全局层的明文密钥：详情写明原因和手动做法", async () => {
+    open("daily", projectPath(CLIENT));
+    await contextLoaded();
+    const row = element('[data-item-row="github"]');
+    fireEvent.click(within(row).getByText("github"));
+    const drawer = await screen.findByRole("dialog");
+    expect(drawer).toHaveTextContent("全局层配置里有明文密钥");
+    expect(drawer).toHaveTextContent("手动改掉明文值");
+    expect(within(drawer).queryByRole("button", { name: "迁入钥匙串" })).toBeNull();
+  });
+
+  it("「待处理」里的每一项都有处理入口", async () => {
     open("daily", projectPath(CLIENT));
     await contextLoaded();
     fireEvent.click(screen.getByTestId("project-filter-issues"));
@@ -275,6 +322,32 @@ describe("项目页", () => {
         .filter((b) => b.getAttribute("aria-label") !== "查看详情" && b.tabIndex !== -1);
       expect(actions.length, row.dataset.itemRow).toBeGreaterThan(0);
     }
+  });
+
+  it("「待处理」只数内核列为待处理的项，别的明文照样标出", async () => {
+    open("daily", projectPath(CLIENT));
+    await contextLoaded();
+    expect(element('[data-item-row="github"]')).toHaveTextContent("明文");
+    const names = () =>
+      [...document.querySelectorAll<HTMLElement>("[data-item-row]")].map((e) => e.dataset.itemRow);
+    await waitFor(() => expect(screen.getByTestId("project-filter-issues")).toHaveTextContent("2"));
+    fireEvent.click(screen.getByTestId("project-filter-issues"));
+    expect(names().sort()).toEqual(["notify", "stripe"]);
+    const project = kernel.result("projects").find((p) => p.id === CLIENT);
+    expect(element('[data-project-pending="client"]')).toHaveTextContent(String(project?.pending));
+  });
+
+  it("同一项的几条发现只算一行，多出来的条数写明是本项目的", async () => {
+    open("daily", projectPath(DEMO));
+    await contextLoaded();
+    const project = kernel.result("projects").find((p) => p.id === DEMO);
+    const filter = screen.getByTestId("project-filter-issues");
+    await waitFor(() => expect(filter).toHaveTextContent(`本项目共 ${project?.pending} 件`));
+    fireEvent.click(filter);
+    const names = [...document.querySelectorAll<HTMLElement>("[data-item-row]")].map(
+      (e) => e.dataset.itemRow,
+    );
+    expect(names.sort()).toEqual(["harness", "helper", "review"]);
   });
 
   it("目录没了的项目写明原因", async () => {
@@ -349,15 +422,13 @@ describe("设置文件坏了（只读）", () => {
     expect(screen.getByRole("button", { name: /接入本地项目/ })).toBeDisabled();
   });
 
-  // 缺陷 5：内核这时 `settings` 查询报错，全局与技能库页一直说「正在读取设置」。
-  it.fails("全局与技能库页的按钮不说「正在读取设置」", async () => {
+  it("全局与技能库页的按钮写设置读取失败的原因", async () => {
     open("broken-settings", "/shared");
     await screen.findByText(/共 \d+ 项全局资产/);
+    const add = screen.getByRole("button", { name: "添加" });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "安装" })).not.toHaveAttribute(
-        "title",
-        "正在读取设置",
-      ),
+      expect(add.getAttribute("title")).toMatch(/^读取设置失败：解析 .*settings\.toml 失败/),
     );
+    expect(add).toBeDisabled();
   });
 });

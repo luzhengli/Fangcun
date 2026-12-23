@@ -30,24 +30,15 @@ const CASES: [string, Finding, Entry, string][] = [
     { type: "modal", modal: "conflict", asset: "tdd", projects: [ALPHA] },
     "解决冲突",
   ],
-  [
-    "读不出来 · 全局",
-    data.unreadable,
-    { type: "global", tool: undefined, projects: [] },
-    "查看文件位置",
-  ],
+  // 读不出来的文件哪个页面都看不到，不管内核给什么 target 都就地展开。
+  ["读不出来 · 全局", data.unreadable, { type: "expand" }, "查看文件位置"],
   [
     "读不出来 · 单个项目",
     of(data.unreadable, { ...one, target: "project" }),
-    { type: "project", tool: undefined, projects: [ALPHA], alsoGlobal: false },
+    { type: "expand" },
     "查看文件位置",
   ],
-  [
-    "读不出来 · 多个项目",
-    of(data.unreadable, many),
-    { type: "global", tool: undefined, projects: [ALPHA, BETA] },
-    "查看文件位置",
-  ],
+  ["读不出来 · 多个项目", of(data.unreadable, many), { type: "expand" }, "查看文件位置"],
   [
     "规则有误 · 全局加一个项目",
     data.invalidRuleMixed,

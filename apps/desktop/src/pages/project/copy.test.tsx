@@ -1,7 +1,6 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kernel } from "@/ipc/commands";
-import type { EffectiveContext } from "@/ipc/types";
 import { useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
 import { useUi } from "@/state/ui";
@@ -41,8 +40,12 @@ describe("复制不了时不说已复制", () => {
   });
 
   it("Codex 信任配置片段", async () => {
+    // 内核没有单独的字段，原因写在各项的说明里（adapters/codex.toml 的 `unmet`）。
+    const note = "项目没有标为受信任，Codex 不读项目里的 .codex/config.toml";
     mockKernel({
-      context: makeContext([], { tool: "codex", codexTrusted: false } as Partial<EffectiveContext>),
+      context: makeContext([makeItem({ name: "linear", kind: "mcp", reason: note })], {
+        tool: "codex",
+      }),
     });
     useUi.setState({ tool: "codex" });
     renderProject();

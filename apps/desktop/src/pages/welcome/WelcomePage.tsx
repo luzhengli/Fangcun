@@ -18,7 +18,7 @@ export function WelcomePage() {
 
   const onboard = async () => {
     try {
-      const picked = await kernel.pickDirectory();
+      const picked = await kernel.pickDirectory("选择要接入的项目目录");
       if (!picked) return;
       openModal({
         kind: "onboard",

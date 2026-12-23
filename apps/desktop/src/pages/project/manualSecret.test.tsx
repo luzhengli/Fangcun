@@ -1,7 +1,8 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kernel } from "@/ipc/commands";
 import type { EffectiveItem } from "@/ipc/types";
+import { finding } from "@/pages/inbox/testData";
 import { useModals } from "@/state/modals";
 import {
   makeContext,
@@ -24,8 +25,24 @@ const manual = (patch: Partial<EffectiveItem> = {}) =>
     ...patch,
   });
 
+/** 内核只把项目层的这类凭据列为待处理。 */
+const inline = finding({
+  id: "secret-inline:mcp",
+  category: "secret",
+  target: "project",
+  kind: "mcp",
+  project: ROOT,
+  projects: [ROOT],
+  locations: [
+    { path: "demo/.mcp.json", detail: "mcpServers.search.args[1]", note: "明文", tone: null },
+  ],
+});
+
 async function openProject(items: EffectiveItem[]) {
-  mockKernel({ context: makeContext([...items, makeItem({ name: "tdd" })]) });
+  mockKernel({
+    context: makeContext([...items, makeItem({ name: "tdd" })]),
+    findings: [inline],
+  });
   renderProject();
   await screen.findByTestId("budget-strip");
 }
@@ -49,6 +66,7 @@ describe("只能手动改的明文凭据", () => {
   it("这一行标红，并进「待处理」筛选", async () => {
     await openProject([manual()]);
     expect(row("search").querySelector(".text-danger")).not.toBeNull();
+    await waitFor(() => expect(screen.getByTestId("project-filter-issues")).toHaveTextContent("1"));
     fireEvent.click(screen.getByTestId("project-filter-issues"));
     expect(document.querySelector('[data-item-row="search"]')).not.toBeNull();
     expect(document.querySelector('[data-item-row="tdd"]')).toBeNull();
@@ -75,8 +93,10 @@ describe("只能手动改的明文凭据", () => {
     await openProject([mine, theirs]);
     const card = document.querySelector('[data-item-row="search"], [data-conflict-card]');
     expect(card).toHaveTextContent("参数或地址里有明文凭据");
+    // 全局层的这一处内核不列为待处理，这里也不算；行上照样写明。
     fireEvent.click(screen.getByTestId("project-filter-issues"));
-    expect(screen.queryByText("没有待处理的项")).toBeNull();
+    expect(await screen.findByText("没有待处理的项")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
 
     const drawer = await openDrawer(mine.id);
     expect(drawer).toHaveTextContent(
