@@ -775,9 +775,13 @@ fn content_hash(path: &Path) -> Option<Option<ContentHash>> {
     }
 }
 
-/// 权限之类的读写错误，而要改的文件都还是原样（一个没写成，或写过的已经还原）：在原因后面说清楚。
+/// 要改的文件都还是原样（一个没写成，或写过的已经还原）：在原因后面说清楚。
+/// 原因里已经说过的不再重复。
 pub(crate) fn unchanged(error: Error) -> Error {
+    let said = |text: &str| text.contains("没有变化") || text.contains("没有改动");
     match error {
+        Error::Secret(text) if !said(&text) => Error::Secret(format!("{text}。磁盘没有变化")),
+        Error::Source(text) if !said(&text) => Error::Source(format!("{text}。磁盘没有变化")),
         Error::Io { path, source } => Error::Io {
             path,
             source: std::io::Error::new(source.kind(), format!("{source}。磁盘没有变化")),
@@ -1188,7 +1192,7 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
                     comp_errs.join("；")
                 )));
             }
-            return Err(error);
+            return Err(unchanged(error));
         }
         let op_and_title = if existed.is_some() {
             (SecretOp::Replace, format!("替换钥匙串里的 {}", write.name))

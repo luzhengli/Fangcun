@@ -3,6 +3,7 @@ import { LockIcon } from "@/components/Icons";
 import { Button } from "@/components/ui/Button";
 import { InfoPopover, PopRow } from "@/components/ui/InfoPopover";
 import { useSaveSettings, useSettings } from "@/ipc/queries";
+import { errorText } from "@/lib/format";
 import { useToast } from "@/state/toast";
 
 /** 窗口最顶部常驻只读保护横幅：开启只读时始终可见，一刀切禁用写入口与检查更新。 */
@@ -10,6 +11,7 @@ export function ReadOnlyBanner() {
   const settings = useSettings().data;
   const save = useSaveSettings();
   const showToast = useToast((s) => s.show);
+  const showError = useToast((s) => s.showError);
   const client = useQueryClient();
 
   if (!settings?.readOnly) return null;
@@ -24,7 +26,7 @@ export function ReadOnlyBanner() {
           showToast("✓ 已关闭只读保护");
         },
         onError: (err) => {
-          showToast(`关闭只读保护失败：${err instanceof Error ? err.message : String(err)}`);
+          showError(`关闭只读保护失败：${errorText(err)}`, { onRetry: handleExit });
         },
       },
     );

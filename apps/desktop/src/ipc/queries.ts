@@ -355,6 +355,27 @@ export function useObservedInspection(path: string | undefined, projectRoot?: st
   });
 }
 
+const UPSTREAM_STATUS_KEY = ["upstream-status"] as const;
+
+/** 上次检查更新的时间（没查过为空）和没查到的来源。检查更新后要让它失效。 */
+export function useUpstreamStatus() {
+  return useQuery({
+    queryKey: UPSTREAM_STATUS_KEY,
+    queryFn: async () => {
+      const [checkedAt, errors] = await Promise.all([
+        kernel.lastUpstreamCheck(),
+        kernel.upstreamErrors(),
+      ]);
+      return { checkedAt, errors };
+    },
+  });
+}
+
+/** 设置文件坏了时的说明；正常时为空。 */
+export function useSettingsIssue() {
+  return useQuery({ queryKey: ["settings", "issue"], queryFn: kernel.settingsIssue });
+}
+
 export function useRescan() {
   const client = useQueryClient();
   return useMutation({

@@ -301,49 +301,17 @@ export function CheckIcon({ size = "sm", className, ...rest }: IconProps) {
   );
 }
 
-export function AgentIcon({
-  tool,
-  size = "sm",
-  className,
-}: {
-  tool: string;
-  size?: IconSize;
-  className?: string;
-}) {
-  if (tool === "claude-code") {
-    return (
-      <svg
-        aria-hidden="true"
-        {...baseProps(size, cn("stroke-tool-cc", className))}
-        stroke={undefined}
-      >
-        <path d="M8 2.2v11.6M2.2 8h11.6M3.9 3.9l8.2 8.2M12.1 3.9l-8.2 8.2" />
-      </svg>
-    );
-  }
-  if (tool === "codex") {
-    return (
-      <svg aria-hidden="true" {...baseProps(size, className)} strokeWidth={1.25}>
-        <circle cx="8" cy="8" r="5.5" />
-        <path d="M8 2.5v11M3.2 5.3l9.6 5.4M12.8 5.3l-9.6 5.4" />
-      </svg>
-    );
-  }
-  if (tool === "antigravity") {
-    return (
-      <svg
-        aria-hidden="true"
-        {...baseProps(size, cn("stroke-tool-agy", className))}
-        stroke={undefined}
-      >
-        <path d="M8 2.3 13 12.8 8 10.2 3 12.8 8 2.3Z" />
-      </svg>
-    );
-  }
+/** 目标工具标识（7.10）：所有工具同一个自画图标，旁边总写工具名称，不单独出现。 */
+export function AgentIcon({ size = "sm", className, ...rest }: IconProps) {
   return (
-    <svg aria-hidden="true" {...baseProps(size, className)}>
-      <rect x="3" y="3" width="10" height="10" rx="2.5" />
-      <circle cx="8" cy="8" r="1.5" />
+    <svg
+      aria-hidden="true"
+      data-icon="agent"
+      {...baseProps(size, cn("text-tx-2", className))}
+      {...rest}
+    >
+      <rect x="2.8" y="5" width="10.4" height="8.4" rx="2.4" />
+      <path d="M8 5V2.8M6 8.6v1.2M10 8.6v1.2" />
     </svg>
   );
 }

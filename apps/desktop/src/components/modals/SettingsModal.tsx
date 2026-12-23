@@ -30,7 +30,7 @@ export function SettingsModal() {
     readOnly: true,
     snapshotDays: 30,
     snapshotKeep: 20,
-    notifyDrift: true,
+    notifyDrift: false,
   };
 
   const patchSettings = (patch: Partial<typeof form>) => {

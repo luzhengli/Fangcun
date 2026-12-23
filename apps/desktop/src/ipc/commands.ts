@@ -36,6 +36,7 @@ import type {
   SettingsForm,
   SnapshotId,
   SyncMode,
+  Timestamp,
   ToolId,
   ToolInfo,
   UpstreamReport,
@@ -55,7 +56,14 @@ export interface Commands {
   plan_sync: (args: { projectRoot: string; edits: ManifestEditExt[] }) => ChangePlanExt;
   suggest_mode: (args: { projectRoot: string }) => ModeSuggestion;
   plan_init: (args: { projectRoot: string; mode: SyncMode }) => ChangePlanExt;
-  plan_adopt: (args: { asset: string; globalOnly?: boolean }) => ChangePlanExt;
+  /** `project` 只收那个项目里的一份，`globalOnly` 只收全局层；两个不能同时给。 */
+  plan_adopt: (args: { asset: string; globalOnly?: boolean; project?: string }) => ChangePlanExt;
+  unregistered_targets: (args: { targets: string[] }) => string[];
+  /** 从没检查过时为空。 */
+  last_upstream_check: () => Timestamp | null;
+  upstream_errors: () => string[];
+  /** 设置文件坏了时的说明，有值时应用是只读的。 */
+  settings_issue: () => string | null;
   plan_rollback: (args: { projectRoot: string; snapshot: SnapshotId }) => ChangePlanExt;
   plan_rollback_record: (args: { recordId: string }) => ChangePlanExt;
   apply_plan: (args: { plan: ChangePlanExt }) => Applied;
@@ -124,6 +132,12 @@ export const kernel = {
   planDrift: (projectRoot: string, asset: string, choice: DriftChoice) =>
     call("plan_drift", { projectRoot, asset, choice }),
   checkUpstream: () => call("check_upstream"),
+  lastUpstreamCheck: () => call("last_upstream_check"),
+  upstreamErrors: () => call("upstream_errors"),
+  settingsIssue: () => call("settings_issue"),
+  unregisteredTargets: (targets: string[]) => call("unregistered_targets", { targets }),
+  /** 只收某个项目里的那一份。 */
+  planAdoptInProject: (asset: string, project: string) => call("plan_adopt", { asset, project }),
   planRemoveGlobal: (tool: ToolId, items: GlobalItemRef[]) =>
     call("plan_remove_global", { tool, items }),
   planDemoteGlobal: (assets: string[], projects: string[]) =>

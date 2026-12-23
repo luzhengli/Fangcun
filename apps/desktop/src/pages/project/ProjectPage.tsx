@@ -12,6 +12,7 @@ import { SegmentedFilter } from "@/components/ui/Tabs";
 import { useCheckup, useEffectiveContext, useProjects, useReadOnly, useTools } from "@/ipc/queries";
 import type { EffectiveItemExt, ToolId } from "@/ipc/types";
 import { buildAgentOptions, copyText, fmtK } from "@/lib/format";
+import { useListKeys } from "@/lib/useListKeys";
 import { WelcomePage } from "@/pages/welcome/WelcomePage";
 import { TIMEMACHINE_PATH } from "@/shell/nav";
 import { PageHeader } from "@/shell/PageHeader";
@@ -169,6 +170,8 @@ export function ProjectPage() {
   const tool = useUi((s) => s.tool);
   const setTool = useUi((s) => s.setTool);
   const openDrawer = useModals((s) => s.openDrawer);
+  const drawer = useModals((s) => s.drawer);
+  const list = useListKeys();
   const openModal = useModals((s) => s.openModal);
   const toggleDisable = useDrafts((s) => s.toggleDisable);
   const showToast = useToast((s) => s.show);
@@ -232,6 +235,13 @@ export function ProjectPage() {
   }
 
   const effectiveRawItems = rawItems ?? [];
+  const selectedItemId =
+    drawer?.kind === "item" && drawer.projectRoot === activeProject?.id ? drawer.itemId : null;
+  const openItem = (itemId: string) => {
+    if (activeProject) {
+      openDrawer({ kind: "item", projectRoot: activeProject.id, itemId, tool });
+    }
+  };
 
   // 当前项目的明文密钥发现 ID（用于点击 MCP 行「迁入钥匙串」直达迁移弹层）
   const secretFinding = (checkupQuery.data?.findings ?? []).find(
@@ -329,25 +339,21 @@ export function ProjectPage() {
               <div
                 key={it.id}
                 data-conflict-card={it.id}
+                {...list.rowProps(() => openItem(it.id))}
                 className={cn(
                   "my-1.5 overflow-hidden rounded-md border transition-[border-color,box-shadow] duration-fast ease-out-quart",
+                  "[&:active:not(:has(button:active))]:bg-fill-2",
                   isAgy
                     ? "border-ok-border/80 bg-ok-weak/30 dark:bg-ok-weak/25"
                     : "border-warn-border/80 bg-warn-weak/30 dark:bg-warn-weak/25",
+                  selectedItemId === it.id && "bg-fill-1 dark:bg-fill-1",
                 )}
               >
                 <div className="fc-ctx-grid px-2.5 py-[9px]">
                   <button
                     type="button"
-                    onClick={() =>
-                      activeProject &&
-                      openDrawer({
-                        kind: "item",
-                        projectRoot: activeProject.id,
-                        itemId: it.id,
-                        tool,
-                      })
-                    }
+                    tabIndex={-1}
+                    onClick={() => openItem(it.id)}
                     className="flex w-full min-w-0 flex-col gap-px border-0 bg-transparent p-0 text-left"
                   >
                     <span className="flex flex-wrap items-center gap-1.5">
@@ -646,22 +652,18 @@ export function ProjectPage() {
             <div
               key={it.id}
               data-item-row={it.name}
+              {...list.rowProps(() => openItem(it.id))}
               className={cn(
-                "fc-ctx-grid border-b border-line px-2.5 py-[9px] transition-colors duration-micro ease-fc hover:bg-fill-1",
+                "fc-ctx-grid border-b border-line px-2.5 py-[9px] transition-colors duration-micro ease-fc hover:bg-fill-1 focus-visible:-outline-offset-2",
+                "[&:active:not(:has(button:active))]:bg-fill-2",
+                selectedItemId === it.id && "bg-fill-1",
                 !on && "opacity-60",
               )}
             >
               <button
                 type="button"
-                onClick={() =>
-                  activeProject &&
-                  openDrawer({
-                    kind: "item",
-                    projectRoot: activeProject.id,
-                    itemId: it.id,
-                    tool,
-                  })
-                }
+                tabIndex={-1}
+                onClick={() => openItem(it.id)}
                 className="flex w-full min-w-0 flex-col gap-px border-0 bg-transparent p-0 text-left"
               >
                 <span className="flex flex-wrap items-center gap-1.5">
@@ -830,7 +832,10 @@ export function ProjectPage() {
           </div>
         </PageHeader>
 
-        <div className="px-6 pt-3.5 pb-[124px] max-[960px]:px-3.5 max-[960px]:pt-3 max-[960px]:pb-[104px]">
+        <div
+          data-project-body=""
+          className="px-6 pt-3.5 pb-[calc(var(--fc-dock-height,0px)+24px)] max-[960px]:px-3.5 max-[960px]:pt-3"
+        >
           {contextQuery.isLoading && !ctx ? (
             <div className="py-10 text-center text-[13px] text-tx-3">正在读取项目上下文…</div>
           ) : ctx && activeProject ? (
@@ -917,73 +922,81 @@ export function ProjectPage() {
                   ) : null}
                 </div>
 
-                <div className="fc-ctx-grid border-b border-line px-2.5 py-1.5 text-[11px] font-semibold text-tx-3">
-                  <span>名称</span>
-                  <span>来源</span>
-                  <span>状态</span>
-                  <span className="text-right">估算常驻</span>
-                  <span className="text-right">操作</span>
-                </div>
-
-                {renderRowGroup(tool === "antigravity" ? "指令与规则" : "指令文件", instItems)}
-                {renderRowGroup("Skills", skillItems)}
-                {renderRowGroup("MCP 服务", mcpItems)}
-
-                {visibleItems.length === 0 ? (
-                  <div className="py-10 text-center text-[12.5px] text-tx-3">
-                    当前筛选条件下没有匹配项
+                <div {...list.listProps} className="fc-ctx-container">
+                  <div className="fc-ctx-grid border-b border-line px-2.5 py-1.5 text-[11px] font-semibold text-tx-3">
+                    <span>名称</span>
+                    <span>来源</span>
+                    <span>状态</span>
+                    <span className="text-right">估算常驻</span>
+                    <span className="text-right">操作</span>
                   </div>
-                ) : null}
 
-                {observed.length > 0 ? (
-                  <div>
-                    <div className="flex items-center justify-between px-0.5 pt-[13px] pb-[5px] text-[11.5px] font-semibold text-tx-3">
-                      <span>其他已加载 · 只读</span>
-                      <span className="text-[11px] font-medium">点击整行查看脱敏内容</span>
+                  {renderRowGroup(tool === "antigravity" ? "指令与规则" : "指令文件", instItems)}
+                  {renderRowGroup("Skills", skillItems)}
+                  {renderRowGroup("MCP 服务", mcpItems)}
+
+                  {visibleItems.length === 0 ? (
+                    <div className="py-10 text-center text-[12.5px] text-tx-3">
+                      当前筛选条件下没有匹配项
                     </div>
-                    {observed.map((obs) => (
-                      <button
-                        key={`${obs.kind}:${obs.location}:${obs.name}`}
-                        type="button"
-                        data-observed-row={obs.name}
-                        onClick={() =>
-                          openDrawer({
-                            kind: "observed",
-                            projectRoot: activeProject.id,
-                            name: obs.name,
-                            obsKind: observedKindLabel(obs.kind),
-                            scope: obs.scope,
-                            location: obs.location,
-                            note: obs.note,
-                          })
-                        }
-                        className="fc-ctx-grid w-full cursor-pointer border-0 border-b border-line bg-transparent px-2.5 py-[9px] text-left transition-colors duration-micro ease-fc hover:bg-fill-1"
-                      >
-                        <div className="flex min-w-0 flex-col gap-px">
-                          <span className="flex flex-wrap items-center gap-1.5">
-                            <Pill>{observedKindLabel(obs.kind)}</Pill>
-                            <span className="font-semibold text-tx-1">{obs.name}</span>
+                  ) : null}
+
+                  {observed.length > 0 ? (
+                    <div>
+                      <div className="flex items-center justify-between px-0.5 pt-[13px] pb-[5px] text-[11.5px] font-semibold text-tx-3">
+                        <span>其他已加载 · 只读</span>
+                        <span className="text-[11px] font-medium">点击整行查看脱敏内容</span>
+                      </div>
+                      {observed.map((obs) => (
+                        <button
+                          key={`${obs.kind}:${obs.location}:${obs.name}`}
+                          type="button"
+                          data-observed-row={obs.name}
+                          {...list.rowProps(() =>
+                            openDrawer({
+                              kind: "observed",
+                              projectRoot: activeProject.id,
+                              name: obs.name,
+                              obsKind: observedKindLabel(obs.kind),
+                              scope: obs.scope,
+                              location: obs.location,
+                              note: obs.note,
+                            }),
+                          )}
+                          className={cn(
+                            "fc-ctx-grid w-full border-0 border-b border-line bg-transparent px-2.5 py-[9px] text-left transition-colors duration-micro ease-fc hover:bg-fill-1 active:bg-fill-2 focus-visible:-outline-offset-2",
+                            drawer?.kind === "observed" &&
+                              drawer.location === obs.location &&
+                              drawer.name === obs.name &&
+                              "bg-fill-1",
+                          )}
+                        >
+                          <div className="flex min-w-0 flex-col gap-px">
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              <Pill>{observedKindLabel(obs.kind)}</Pill>
+                              <span className="font-semibold text-tx-1">{obs.name}</span>
+                            </span>
+                            <span className="truncate font-mono text-[11.5px] text-tx-3">
+                              {obs.location}
+                            </span>
+                          </div>
+                          <span>
+                            <Pill variant={obs.scope === "global" ? "global" : "project"}>
+                              {obs.scope === "global" ? "全局" : "本项目"}
+                            </Pill>
                           </span>
-                          <span className="truncate font-mono text-[11.5px] text-tx-3">
-                            {obs.location}
+                          <span className="truncate text-[12px] text-tx-2">
+                            {obs.note ?? "只读观察项 · 点开查看"}
                           </span>
-                        </div>
-                        <span>
-                          <Pill variant={obs.scope === "global" ? "global" : "project"}>
-                            {obs.scope === "global" ? "全局" : "本项目"}
-                          </Pill>
-                        </span>
-                        <span className="truncate text-[12px] text-tx-2">
-                          {obs.note ?? "只读观察项 · 点开查看"}
-                        </span>
-                        <span className="text-right text-[11.5px] text-tx-3">不计入</span>
-                        <span className="flex items-center justify-end text-tx-3">
-                          <ChevronRightIcon />
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
+                          <span className="text-right text-[11.5px] text-tx-3">不计入</span>
+                          <span className="flex items-center justify-end text-tx-3">
+                            <ChevronRightIcon />
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
               </>
             )
           ) : null}

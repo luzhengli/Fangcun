@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { CloseIcon } from "../Icons";
 import { Button } from "./Button";
 import { cn } from "./cn";
+import { keepOpenForToast } from "./Dialog";
 
 export interface SheetProps {
   open: boolean;
@@ -31,6 +32,7 @@ export function Sheet({ open, onOpenChange, eyebrow, title, children, className 
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-veil-soft backdrop-blur-[4px]" />
         <DialogPrimitive.Content
+          onInteractOutside={keepOpenForToast}
           onCloseAutoFocus={(event) => {
             const target = previousFocusRef.current;
             if (target?.isConnected) {

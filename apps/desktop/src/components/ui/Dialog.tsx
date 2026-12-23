@@ -1,8 +1,28 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
 import { CloseIcon } from "../Icons";
+import { NoticeRow } from "./Badge";
 import { Button } from "./Button";
 import { cn } from "./cn";
+
+export interface DialogPrimaryAction {
+  label: ReactNode;
+  /** 处理中的文字，例如「写入中…」。 */
+  busyLabel?: string;
+  busy?: boolean;
+  disabled?: boolean;
+  /** 为什么点不了；`disabled` 时显示在底栏。 */
+  disabledReason?: string;
+  /** 点击和 `⌘↩` 走的同一个函数。 */
+  onAction: () => void;
+  /** 缺省 `primary`。 */
+  tone?: "primary" | "danger";
+}
+
+export interface DialogError {
+  message: ReactNode;
+  onRetry?: () => void;
+}
 
 export interface ModalDialogProps {
   open: boolean;
@@ -11,17 +31,46 @@ export interface ModalDialogProps {
   subtitle?: ReactNode;
   children: ReactNode;
   footerLeft?: ReactNode;
+  /** 底栏右侧，放「取消」等次要按钮；`primaryAction` 排在它后面。 */
   footerRight?: ReactNode;
+  primaryAction?: DialogPrimaryAction;
+  /** 失败留在原处：显示在弹窗底部，弹窗不关。 */
+  error?: DialogError | null;
   hideFooter?: boolean;
   compact?: boolean;
   className?: string;
+}
+
+/** 打开着的弹窗，后开的在后。只有最后一个响应 `⌘↩`。 */
+const openDialogs: symbol[] = [];
+
+/** 点提示条（在弹窗之外）不算点到外面，弹窗不关。 */
+export function keepOpenForToast(event: {
+  target: EventTarget | null;
+  preventDefault: () => void;
+}) {
+  if (event.target instanceof Element && event.target.closest("[data-fc-toast]")) {
+    event.preventDefault();
+  }
 }
 
 /**
  * 居中浮现弹层：
  * - 决策确认弹层默认 720px 宽，粘底操作栏；
  * - 设置浮现页与轻量确认使用 `compact`（460px 宽），悬浮于当前页面之上，不跳转路由；
- * - 记录打开前的焦点元素并在关闭后稳妥恢复。
+ * - 打开后焦点落在弹窗容器，关闭后回到打开它的元素（7.9）。
+ *
+ * 写入类弹窗这样用：
+ *
+ * ```tsx
+ * <ModalDialog open onOpenChange={close} title="移除技能"
+ *   footerRight={<Button onClick={close}>取消</Button>}
+ *   primaryAction={{ label: "移除", busyLabel: "写入中…", busy, disabled: !plan,
+ *     disabledReason: "正在计算会改哪些文件", onAction: submit }}
+ *   error={failure ? { message: failure, onRetry: replan } : null}>
+ *   <ChangeSummary changes={plan?.changes} />
+ * </ModalDialog>
+ * ```
  */
 export function ModalDialog({
   open,
@@ -31,11 +80,17 @@ export function ModalDialog({
   children,
   footerLeft,
   footerRight,
+  primaryAction,
+  error,
   hideFooter = false,
   compact = false,
   className,
 }: ModalDialogProps) {
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const actionRef = useRef(primaryAction);
+  actionRef.current = primaryAction;
+  const reasonId = useId();
 
   useEffect(() => {
     if (open) {
@@ -46,11 +101,41 @@ export function ModalDialog({
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const id = Symbol("dialog");
+    openDialogs.push(id);
+    // 捕获阶段处理：焦点在搜索框、「取消」按钮上时，也只触发主按钮。
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+      const action = actionRef.current;
+      if (!action || openDialogs[openDialogs.length - 1] !== id) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat && !action.disabled && !action.busy) action.onAction();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      openDialogs.splice(openDialogs.indexOf(id), 1);
+    };
+  }, [open]);
+
+  const reason =
+    primaryAction?.disabled && !primaryAction.busy ? primaryAction.disabledReason : undefined;
+  const showFooter = !hideFooter && Boolean(footerLeft || footerRight || primaryAction);
+
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-veil backdrop-blur-[6px]" />
         <DialogPrimitive.Content
+          ref={contentRef}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            contentRef.current?.focus();
+          }}
+          onInteractOutside={keepOpenForToast}
           onCloseAutoFocus={(event) => {
             const target = previousFocusRef.current;
             if (target?.isConnected) {
@@ -90,10 +175,51 @@ export function ModalDialog({
             {children}
           </div>
 
-          {!hideFooter && (footerLeft || footerRight) ? (
+          {error ? (
+            <div className="max-h-[30vh] shrink-0 overflow-y-auto border-t border-line px-5 py-2.5">
+              <NoticeRow
+                tone="danger"
+                density="compact"
+                role="alert"
+                action={
+                  error.onRetry ? (
+                    <Button size="sm" onClick={error.onRetry}>
+                      重试
+                    </Button>
+                  ) : undefined
+                }
+              >
+                {error.message}
+              </NoticeRow>
+            </div>
+          ) : null}
+
+          {showFooter ? (
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-line bg-insp/80 px-5 py-3">
-              <div className="text-[12px] text-tx-3">{footerLeft}</div>
-              <div className="flex items-center gap-2">{footerRight}</div>
+              <div className="min-w-0 text-[12px] text-tx-3">
+                {footerLeft}
+                {reason ? (
+                  <div id={reasonId} className="text-tx-2">
+                    {reason}
+                  </div>
+                ) : null}
+              </div>
+              <div className="ml-auto flex items-center gap-2">
+                {footerRight}
+                {primaryAction ? (
+                  <Button
+                    variant={primaryAction.tone ?? "primary"}
+                    data-dialog-primary=""
+                    busy={primaryAction.busy}
+                    busyLabel={primaryAction.busyLabel}
+                    disabled={primaryAction.disabled}
+                    aria-describedby={reason ? reasonId : undefined}
+                    onClick={() => actionRef.current?.onAction()}
+                  >
+                    {primaryAction.label}
+                  </Button>
+                ) : null}
+              </div>
             </div>
           ) : null}
         </DialogPrimitive.Content>

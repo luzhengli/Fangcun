@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routes } from "@/app/router";
@@ -97,6 +97,36 @@ describe("项目上下文工作台（方案 B Round 2 + Antigravity 原生支持
     const larkRow = document.querySelector('[data-item-row^="lark-doc"]') as HTMLElement;
     const sw = within(larkRow).getByRole("switch");
     expect(sw).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("整行可点并用底色标选中，行内开关不打开抽屉，↑↓ 移动、↩ 打开", async () => {
+    renderProject();
+    await screen.findByTestId("budget-strip");
+    const row = document.querySelector('[data-item-row="lark-doc"]') as HTMLElement;
+
+    fireEvent.click(within(row).getByRole("switch"));
+    expect(useModals.getState().drawer).toBeNull();
+
+    // 真实浏览器里点可聚焦的行会先聚焦它
+    row.focus();
+    fireEvent.click(row);
+    expect(useModals.getState().drawer).toMatchObject({ kind: "item" });
+    await waitFor(() => expect(row.className).toContain(" bg-fill-1"));
+    act(() => useModals.getState().closeDrawer());
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(document.activeElement).toBe(row));
+    // 选中底色只在抽屉打开时有
+    expect(row.className).not.toContain(" bg-fill-1");
+
+    const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-list-row]"));
+    const at = rows.indexOf(row);
+    row.focus();
+    fireEvent.keyDown(row, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(rows[at + 1]);
+    fireEvent.keyDown(rows[at + 1] as HTMLElement, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(row);
+    fireEvent.keyDown(row, { key: "Enter" });
+    expect(useModals.getState().drawer).toMatchObject({ kind: "item" });
   });
 
   it("停用全局技能 → 实时更新预算预览 → 落盘后立即移出预算条并支持 1 步真撤销", async () => {
