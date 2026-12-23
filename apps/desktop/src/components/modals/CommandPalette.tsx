@@ -8,7 +8,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { QueryState } from "@/components/ui/QueryState";
 import { SearchInput } from "@/components/ui/SearchInput";
 import { kernel } from "@/ipc/commands";
-import { keys, useCheckup, useProjects, useReadOnly } from "@/ipc/queries";
+import { keys, useCheckup, useProjects, useReadOnly, useReadOnlyReason } from "@/ipc/queries";
 import type { AssetHit } from "@/ipc/types";
 import { INBOX_PATH, projectPath, SHARED_PATH, TIMEMACHINE_PATH } from "@/shell/nav";
 import { useModals } from "@/state/modals";
@@ -73,6 +73,7 @@ function PaletteBody() {
   const setSharedTab = useUi((s) => s.setSharedTab);
   const openModal = useModals((s) => s.openModal);
   const readOnly = useReadOnly();
+  const readOnlyReason = useReadOnlyReason("只读模式下不能添加");
   const projectsQuery = useProjects();
   const checkupQuery = useCheckup();
   // 一次取全部本机资产，在界面里筛；`market` 为假，输入内容不联网。
@@ -115,7 +116,7 @@ function PaletteBody() {
       id: "add-asset",
       title: "添加技能或 MCP",
       desc: "从技能库、skills.sh、GitHub 或自定义 MCP 安装",
-      disabledReason: readOnly ? "只读模式下不能添加" : undefined,
+      disabledReason: readOnly ? readOnlyReason : undefined,
       run: closeAnd(() => openModal({ kind: "add-asset", defaultProjectRoot: target?.id ?? null })),
     },
     {

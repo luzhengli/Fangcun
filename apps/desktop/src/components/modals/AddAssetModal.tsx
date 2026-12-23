@@ -15,7 +15,14 @@ import { SearchInput } from "@/components/ui/SearchInput";
 import { Tabs, UnderlineTabsList, UnderlineTabTrigger } from "@/components/ui/Tabs";
 import { keepToastOnNavigate } from "@/components/ui/Toast";
 import { kernel } from "@/ipc/commands";
-import { useLibraryOverview, useProjects, useSecrets, useSettings } from "@/ipc/queries";
+import {
+  useLibraryOverview,
+  useProjects,
+  useReadOnly,
+  useReadOnlyReason,
+  useSecrets,
+  useSettings,
+} from "@/ipc/queries";
 import type { AssetHit, AssetKind, ChangePlan, CustomMcpInput, LibraryRow } from "@/ipc/types";
 import { copyAndReport } from "@/lib/copy";
 import {
@@ -89,8 +96,10 @@ export function AddAssetModal({
   const openModal = useModals((s) => s.openModal);
 
   const settingsQuery = useSettings();
-  const readOnly = settingsQuery.data?.readOnly === true;
-  const canWrite = settingsQuery.data !== undefined && !readOnly;
+  const canWrite = !useReadOnly();
+  // 设置还没读到时先不说是只读。
+  const readOnly = settingsQuery.data !== undefined && !canWrite;
+  const readOnlyReason = useReadOnlyReason("只读模式下不联网搜索。");
 
   const projectsQuery = useProjects();
   const targets = (projectsQuery.data ?? []).filter((p) => p.registered && !p.missing);
@@ -496,7 +505,7 @@ export function AddAssetModal({
             </div>
 
             {readOnly ? (
-              <div className="text-[12px] text-tx-2">只读模式下不联网搜索。</div>
+              <div className="text-[12px] text-tx-2">{readOnlyReason}</div>
             ) : source.type === "path" ? (
               <div className="text-[12px] text-tx-2">
                 本机路径不会发给 skills.sh。本机目录要先添加为本地来源。
