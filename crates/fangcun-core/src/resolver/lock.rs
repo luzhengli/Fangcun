@@ -2,8 +2,9 @@
 //!
 //! - 约束没变的 skill（来源、`pin`/`track`、`path` 都和锁里一样）沿用锁里的版本，不联网。
 //!   新增的、换了约束的重新解析；清单里删掉的从锁里去掉。升级跟随的项在 M1-16（`update`）。
-//! - 例外：`local:` 来源没写 `pin`/`track` 时跟着来源目录走，写锁时目录内容变了就锁到新内容。
-//!   开发模式的项不动；本机读不到来源时沿用锁里的版本。
+//! - 例外：`local:` 来源没写 `pin`/`track` 时跟着来源目录走。只有调用方打开
+//!   [`Sources::refreshing_local`]（用户明确要求重新写锁）时，目录内容变了才锁到新内容；
+//!   改策略、移除、添加等顺带的重算沿用锁里的版本。开发模式的项不动；本机读不到来源时沿用锁里的版本。
 //! - MCP 记启动配置的哈希：命令、参数、环境变量（值只是 `secret:` 引用）。
 //! - 指令记正本的内容哈希。
 
@@ -55,7 +56,7 @@ pub fn resolve_lock(
             None
         });
         let locked = match kept {
-            Some(old) if dev.contains(name) => old,
+            Some(old) if dev.contains(name) || !sources.refreshes_local() => old,
             Some(old) => refresh_local(name, item, old, sources, library)?,
             None => resolve_skill(name, item, sources, library)?,
         };

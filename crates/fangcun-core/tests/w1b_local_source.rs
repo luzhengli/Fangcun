@@ -4,9 +4,13 @@ mod w1b_common;
 
 use std::fs;
 
+use fangcun_core::library::Library;
 use fangcun_core::library::diff::DiffKind;
+use fangcun_core::library::source::Sources;
+use fangcun_core::manifest::{Lock, ManifestEdit, load_project};
 use fangcun_core::materializer::drift::DriftChoice;
-use fangcun_core::model::ProjectId;
+use fangcun_core::model::{AssetKind, ProjectId};
+use fangcun_core::resolver::resolve_lock;
 use w1b_common::*;
 
 const V2: &str = "---\nname: harness\n---\nline one\nline 2 changed\n";
@@ -15,9 +19,18 @@ fn installed(f: &Fixture) -> String {
     read(&f.proj.join(".claude/skills/harness/SKILL.md"))
 }
 
-fn relock_and_sync(f: &Fixture, k: &fangcun_core::Kernel) {
-    k.apply(&k.plan_lock(&f.proj).unwrap()).unwrap();
-    k.apply(&k.plan_sync(&f.proj).unwrap()).unwrap();
+/// 明确要求重新写锁时解出来的锁（`fangcun lock` 的接线见 `plan_lock`）。
+fn refreshed_lock(f: &Fixture) -> Lock {
+    let project = load_project(&f.proj, &f.home).unwrap().unwrap();
+    let library = Library::open(&f.home).unwrap();
+    let sources = Sources::open(&f.home).refreshing_local();
+    resolve_lock(&project, Some(&lock(&f.proj)), &sources, &library).unwrap()
+}
+
+fn update(f: &Fixture, k: &fangcun_core::Kernel) {
+    let project = ProjectId(f.proj.to_string_lossy().into_owned());
+    k.apply(&k.plan_update(Some("harness"), &[project]).unwrap())
+        .unwrap();
 }
 
 fn committed_update_reaches_the_project(mode: &str) {
@@ -38,7 +51,7 @@ fn committed_update_reaches_the_project(mode: &str) {
     assert_eq!(report.items[0].to, &second[..7]);
     assert_eq!(k.status(&f.proj).unwrap().updatable.len(), 1);
 
-    relock_and_sync(&f, &k);
+    update(&f, &k);
     assert_eq!(
         lock(&f.proj).skills["harness"].commit.as_deref(),
         Some(second.as_str())
@@ -85,24 +98,12 @@ fn uncommitted_content_is_locked_by_hash_and_upgradable() {
     assert_eq!(installed(&f), V2);
     assert!(k.status(&f.proj).unwrap().updatable.is_empty());
 
-    // 之后在来源里提交了同样的内容：再写一次锁把提交记上。
+    // 之后在来源里提交了同样的内容：重新写锁时把提交记上。
     let second = commit_all(&f.mine, "two");
-    relock_and_sync(&f, &k);
     assert_eq!(
-        lock(&f.proj).skills["harness"].commit.as_deref(),
+        refreshed_lock(&f).skills["harness"].commit.as_deref(),
         Some(second.as_str())
     );
-}
-
-#[test]
-fn lock_also_takes_uncommitted_content() {
-    let f = fixture("lock-dirty");
-    let k = kernel(&f);
-    lock_and_sync(&k, &f.proj, &manifest("link", HARNESS));
-    write(&f.mine.join("harness/SKILL.md"), V2);
-    relock_and_sync(&f, &k);
-    assert_eq!(lock(&f.proj).skills["harness"].commit, None);
-    assert_eq!(installed(&f), V2);
 }
 
 #[test]
@@ -117,7 +118,7 @@ fn dev_mode_keeps_the_team_lock_and_is_not_reported_as_updatable() {
     let before = read(&f.proj.join("fangcun.lock"));
     write(&f.mine.join("harness/SKILL.md"), V2);
     assert!(k.check_upstream().unwrap().items.is_empty());
-    assert!(k.plan_lock(&f.proj).unwrap().changes.is_empty());
+    assert_eq!(refreshed_lock(&f), lock(&f.proj));
     assert_eq!(read(&f.proj.join("fangcun.lock")), before);
 }
 
@@ -127,7 +128,7 @@ fn a_machine_without_the_source_keeps_the_locked_version() {
     let k = kernel(&f);
     lock_and_sync(&k, &f.proj, &manifest("vendor", HARNESS));
     fs::rename(&f.mine, f.base.join("moved")).unwrap();
-    assert!(k.plan_lock(&f.proj).unwrap().changes.is_empty());
+    assert_eq!(refreshed_lock(&f), lock(&f.proj));
 }
 
 /// 锁里没有提交（旧锁、或锁的时候没提交），来源之后又有了新提交，Agent 在项目里加了一行。
@@ -212,5 +213,43 @@ fn when_the_original_is_gone_the_reason_is_given() {
     assert!(
         error.contains("不是 git 仓库") && error.contains("没有改动任何文件"),
         "{error}"
+    );
+}
+
+/// 两个本地 skill；来源里 `harness` 有了新提交。移除 `other` 会重算锁，`harness` 不该跟着换内容。
+#[test]
+fn relocking_for_something_else_keeps_local_content() {
+    let f = fixture("relock-other");
+    write(
+        &f.mine.join("other/SKILL.md"),
+        "---\nname: other\n---\nother\n",
+    );
+    commit_all(&f.mine, "other");
+    let k = kernel(&f);
+    let both = format!("{HARNESS}\nother = {{ source = \"local:mine\" }}");
+    lock_and_sync(&k, &f.proj, &manifest("vendor", &both));
+    let locked = lock(&f.proj).skills["harness"].clone();
+
+    write(&f.mine.join("harness/SKILL.md"), V2);
+    let second = commit_all(&f.mine, "two");
+    let remove = ManifestEdit::Remove {
+        kind: AssetKind::Skill,
+        name: "other".to_owned(),
+    };
+    k.apply(&k.plan_sync_with(&f.proj, &[remove]).unwrap())
+        .unwrap();
+    assert!(!lock(&f.proj).skills.contains_key("other"));
+    assert_eq!(lock(&f.proj).skills["harness"], locked);
+    assert_eq!(installed(&f), SKILL);
+
+    // 只有明确要求重新写锁时才带进来。
+    let project = load_project(&f.proj, &f.home).unwrap().unwrap();
+    let library = Library::open(&f.home).unwrap();
+    let previous = lock(&f.proj);
+    let by_default = resolve_lock(&project, Some(&previous), &Sources::open(&f.home), &library);
+    assert_eq!(by_default.unwrap(), previous);
+    assert_eq!(
+        refreshed_lock(&f).skills["harness"].commit.as_deref(),
+        Some(second.as_str())
     );
 }

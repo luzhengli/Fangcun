@@ -99,6 +99,8 @@ pub struct Sources {
     deferred: Option<Arc<Mutex<Vec<crate::library::PendingIngest>>>>,
     /// 解析时要告诉用户的话（例如本地来源有未提交的改动），由 [`Sources::take_notes`] 取走。
     notes: Arc<Mutex<BTreeSet<String>>>,
+    /// 打开 [`Sources::refreshing_local`] 后，写锁时把本地来源的新内容带进锁。
+    refresh_local: bool,
 }
 
 /// 本地来源工作目录里一个 skill 现在的样子。
@@ -183,7 +185,20 @@ impl Sources {
             fetched: None,
             deferred: None,
             notes: Arc::default(),
+            refresh_local: false,
         }
+    }
+
+    /// 写锁时让没写版本的本地来源跟上来源目录现在的内容。只有用户明确要求重新写锁时才打开；
+    /// 其他顺带重算锁的操作沿用锁里的版本。
+    #[must_use]
+    pub fn refreshing_local(mut self) -> Self {
+        self.refresh_local = true;
+        self
+    }
+
+    pub(crate) fn refreshes_local(&self) -> bool {
+        self.refresh_local
     }
 
     /// 标记只读模式（B17）：禁止联网拉取或新建 git 缓存目录。
@@ -706,7 +721,7 @@ impl Sources {
     }
 
     /// 来源仓库里这一项的目录是不是干净的（没有未提交、没跟踪的改动）。只读。
-    pub(crate) fn is_clean(pending: &PendingPromotion) -> Result<bool> {
+    fn is_clean(pending: &PendingPromotion) -> Result<bool> {
         let path = if pending.path.is_empty() {
             "."
         } else {
@@ -717,6 +732,49 @@ impl Sources {
             &["--no-optional-locks", "status", "--porcelain", "--", path],
         )?
         .is_empty())
+    }
+
+    /// 写回会用 `from` 覆盖来源工作目录里的这一项。那里有未提交的改动、内容又和 `from`
+    /// 不一样时拒绝；内容完全一样时覆盖不丢东西，放行。只读。
+    pub(crate) fn guard_uncommitted(pending: &PendingPromotion) -> Result<()> {
+        const UNTOUCHED: &str = "源仓库和项目都没有改动";
+        let dir = pending.repo.join(&pending.path);
+        let clean = Self::is_clean(pending).map_err(|e| {
+            Error::Source(format!(
+                "写回源仓库：查看 {} 里未提交的改动失败（{e}）。{UNTOUCHED}",
+                pending.repo.display()
+            ))
+        })?;
+        let contents = |dir: &Path| -> Vec<(String, Vec<u8>)> {
+            hashed_files(dir)
+                .into_iter()
+                .map(|f| (f.rel, f.bytes))
+                .collect()
+        };
+        if clean || contents(&dir) == contents(&pending.from) {
+            return Ok(());
+        }
+        Err(Error::Blocked(format!(
+            "写回源仓库：源仓库 {} 里的 {} 有还没提交的改动，写回会覆盖它们。先提交或撤掉这些改动再写回。{UNTOUCHED}",
+            pending.repo.display(),
+            if pending.path.is_empty() {
+                "这一项"
+            } else {
+                &pending.path
+            }
+        )))
+    }
+
+    /// 来源当前提交里这一项的内容哈希；取不出来（例如提交里已经没有这个目录）时为空。只读。
+    pub(crate) fn committed_hash(pending: &PendingPromotion) -> Option<ContentHash> {
+        let top = git::run_text(Some(&pending.repo), &["rev-parse", "--show-toplevel"]).ok()?;
+        let dir = repo_path(&pending.repo, &pending.path).ok()?;
+        let staging = os_staging().ok()?;
+        let hash = git::export(Path::new(&top), &pending.parent, &dir, &staging)
+            .is_ok()
+            .then(|| hash_dir(&staging));
+        let _ = fs::remove_dir_all(&staging);
+        hash
     }
 
     /// 回流的提交会改哪些文件（相对 skill 目录）：和父提交里这个目录比。计划里的行和应用时写的
@@ -784,6 +842,8 @@ impl Sources {
 
     /// 在 `apply` 阶段把干跑校验好的 [`PendingPromotion`] 真正写进源仓库 git 对象，返回包含真实 commit SHA 的 [`Promotion`]。
     pub fn execute_prepare_promote(pending: &PendingPromotion) -> Result<Promotion> {
+        // 预览之后才出现的未提交改动同样阻断；这时项目和源仓库都还没写过。
+        Self::guard_uncommitted(pending)?;
         Self::build_promotion(pending).map_err(|e| {
             Error::Source(format!(
                 "写回源仓库：在 {} 生成提交失败（{e}）。源仓库的分支和工作区没有改动，项目文件没有改动",

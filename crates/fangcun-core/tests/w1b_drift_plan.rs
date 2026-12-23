@@ -4,8 +4,10 @@ mod w1b_common;
 
 use std::fs;
 
-use fangcun_core::Kernel;
+use fangcun_core::materializer::ChangePlan;
 use fangcun_core::materializer::drift::DriftChoice;
+use fangcun_core::model::NoteTone;
+use fangcun_core::{Error, Kernel};
 use w1b_common::*;
 
 /// Agent 改正文、加文件和脚本、删掉参考文档、留下一个缓存目录。
@@ -171,4 +173,91 @@ fn a_missing_source_directory_says_nothing_was_changed() {
         error.contains("没有找到：目录") && error.contains("源仓库和项目都没有改动"),
         "{error}"
     );
+}
+
+fn edit_in_project(f: &Fixture) {
+    write(
+        &f.proj.join(".agents/skills/harness/SKILL.md"),
+        &format!("{SKILL}agent line\n"),
+    );
+}
+
+#[test]
+fn promote_is_blocked_when_the_source_has_uncommitted_changes_to_the_item() {
+    for (name, file) in [
+        ("dirty-modified", "SKILL.md"),
+        ("dirty-untracked", "mine.md"),
+    ] {
+        let f = fixture(name);
+        let k = kernel(&f);
+        lock_and_sync(&k, &f.proj, &manifest("vendor", HARNESS));
+        edit_in_project(&f);
+        write(&f.mine.join("harness").join(file), "work in progress\n");
+        let existing = objects(&f);
+        let before = tree(&f, &existing);
+        let head = git(&f.mine, &["rev-parse", "HEAD"]);
+
+        let error = k
+            .plan_drift(&f.proj, "harness", DriftChoice::Promote)
+            .unwrap_err();
+        assert!(matches!(error, Error::Blocked(_)), "{error:?}");
+        let text = error.to_string();
+        assert!(
+            text.contains(&f.mine.display().to_string())
+                && text.contains("还没提交")
+                && text.contains("源仓库和项目都没有改动"),
+            "{text}"
+        );
+        assert_eq!(tree(&f, &existing), before);
+        assert_eq!(objects(&f), existing);
+        assert_eq!(git(&f.mine, &["rev-parse", "HEAD"]), head);
+    }
+}
+
+#[test]
+fn promote_checks_the_source_again_when_applying() {
+    let f = fixture("dirty-after-preview");
+    let k = kernel(&f);
+    lock_and_sync(&k, &f.proj, &manifest("vendor", HARNESS));
+    edit_in_project(&f);
+    let plan = k
+        .plan_drift(&f.proj, "harness", DriftChoice::Promote)
+        .unwrap();
+    // 预览之后来源里多了一个没跟踪的文件：计划里没有它，过期检查看不到。
+    write(&f.mine.join("harness/mine.md"), "work in progress\n");
+    let existing = objects(&f);
+    let before = tree(&f, &existing);
+    let head = git(&f.mine, &["rev-parse", "HEAD"]);
+
+    let error = k.apply(&plan).unwrap_err();
+    assert!(matches!(error, Error::Blocked(_)), "{error:?}");
+    assert!(error.to_string().contains("还没提交"), "{error}");
+    assert_eq!(tree(&f, &existing), before);
+    assert_eq!(git(&f.mine, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn promote_warns_when_the_source_has_a_newer_commit() {
+    let f = fixture("promote-newer");
+    let k = kernel(&f);
+    lock_and_sync(&k, &f.proj, &manifest("vendor", HARNESS));
+    edit_in_project(&f);
+    let warned = |plan: &ChangePlan| {
+        plan.notes
+            .iter()
+            .any(|n| n.tone == NoteTone::Warning && n.text.contains("和锁定版不同"))
+    };
+    let plan = k
+        .plan_drift(&f.proj, "harness", DriftChoice::Promote)
+        .unwrap();
+    assert!(!warned(&plan), "{:?}", plan.notes);
+
+    write(&f.mine.join("harness/docs/ref.md"), "newer\n");
+    let newer = commit_all(&f.mine, "someone else");
+    let plan = k
+        .plan_drift(&f.proj, "harness", DriftChoice::Promote)
+        .unwrap();
+    assert!(!plan.blocked && warned(&plan), "{:?}", plan.notes);
+    apply_exactly(&f, &k, &plan);
+    assert_eq!(git(&f.mine, &["rev-parse", "HEAD~1"]), newer);
 }

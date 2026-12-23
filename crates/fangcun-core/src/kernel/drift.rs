@@ -425,6 +425,7 @@ impl Kernel {
                     &modified,
                     &format!("fangcun: 从 {name} 写回 {asset}"),
                 )?;
+                Sources::guard_uncommitted(&pending_promo)?;
                 let src_dir = sources.local_dir(&local)?.join(&locked.path);
                 let committed = Sources::promote_changes(&pending_promo).map_err(|e| {
                     Error::Source(format!(
@@ -432,7 +433,6 @@ impl Kernel {
                         pending_promo.repo.display()
                     ))
                 })?;
-                let dirty = !Sources::is_clean(&pending_promo)?;
                 drift::replace_dir(
                     &mut builder,
                     &src_dir,
@@ -445,9 +445,11 @@ impl Kernel {
                     pending_promo.branch,
                     committed.len()
                 )));
-                if dirty {
+                if !committed.is_empty()
+                    && Sources::committed_hash(&pending_promo).as_ref() != Some(&locked.hash)
+                {
                     builder.note(PlanNote::warning(
-                        "源仓库里这一项的目录有还没提交的改动，写回会用本项目的内容覆盖它们",
+                        "源仓库当前提交里这一项和锁定版不同（例如有人提交过更新的版本），写回会覆盖它；原内容仍在源仓库的 git 历史里",
                     ));
                 }
                 promoted_files = Some((src_dir, committed));
