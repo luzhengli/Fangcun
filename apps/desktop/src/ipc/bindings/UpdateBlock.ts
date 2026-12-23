@@ -3,4 +3,4 @@
 /**
  * 升级时一个项目的一项为什么会被跳过。
  */
-export type UpdateBlock = "local-changes" | "dev-mode" | "no-update" | "bundle";
+export type UpdateBlock = "local-changes" | "dev-mode" | "no-update" | "bundle" | "unavailable";

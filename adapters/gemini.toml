@@ -12,6 +12,9 @@ id = "gemini"
 name = "Gemini CLI"
 support = "scan-only"
 
+[detect]
+commands = ["gemini"]
+
 [[instructions]]
 scope = "global"
 names = ["~/.gemini/GEMINI.md"]

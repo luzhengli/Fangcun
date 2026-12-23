@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use crate::adapter::Adapter;
 use crate::journal::{JournalSnapshot, Record};
-use crate::materializer::ledger::{KeyKind, Ledger, PathKind};
-use crate::model::{AssetKind, Scope};
+use crate::materializer::ledger::{Adopted, KeyKind, Ledger, PathKind};
+use crate::model::{AssetKind, AssetState, Scope};
 use crate::resolver::{EffectiveContext, EffectiveItem, ItemActivity};
 
 /// 「最近活动」最多列几条。
@@ -32,6 +32,34 @@ pub(super) fn attach(
         let names = names_of(item);
         item.files = written(item, &names, ledger, library);
         item.recent = recent_in_project(item, &names, snapshot, &wanted_root, &mut canon_cache);
+    }
+}
+
+/// 解析器按路径形状认「已收录」，拷入仓库时保留的实体文件认不出来：按收录台账补认，
+/// 「为什么在这里」不再说它没收录。内容变了就不算收录时的那一份。
+pub(super) fn recognize_adopted(context: &mut EffectiveContext, adopted: &Adopted) {
+    for item in &mut context.items {
+        if item.kind != AssetKind::Skill || item.state != Some(AssetState::UnknownSource) {
+            continue;
+        }
+        let Some(dir) = item.id.strip_prefix(&format!("skill:{}:", item.name)) else {
+            continue;
+        };
+        let kept = adopted.links.iter().any(|link| {
+            link.asset == item.name
+                && link.path == Path::new(dir)
+                && item.version.as_deref() == Some(crate::scanner::short_hash(&link.hash).as_str())
+        });
+        if !kept {
+            continue;
+        }
+        item.label = "来源未知".to_owned();
+        for said in [
+            "但内容哈希与任何已知来源都不匹配",
+            "但尚未纳入资产库，无法追踪来源与版本",
+        ] {
+            item.reason = item.reason.replace(said, "已收录进资产库，但来源未知");
+        }
     }
 }
 

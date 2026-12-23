@@ -54,6 +54,20 @@ pub struct Adapter {
     /// `disabledMcpServers`。没有这种列表、但服务表里有停用字段的工具（Codex），按项目停用写那个字段。
     #[serde(default)]
     pub mcp_switches: Vec<McpSwitches>,
+    /// 这台机器装没装这个工具怎么判断。没写表示判断不了，按没检测到处理。
+    pub detect: Option<Detect>,
+}
+
+/// 任一目录存在、或任一命令能找到且可执行，就算检测到。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Detect {
+    /// 只写这个工具自己生成、别的工具和方寸都不会建的目录。
+    #[serde(default)]
+    pub dirs: Vec<String>,
+    /// 命令名。只看文件在不在、能不能执行，绝不运行。
+    #[serde(default)]
+    pub commands: Vec<String>,
 }
 
 impl Adapter {
@@ -140,6 +154,10 @@ pub struct ToolInfo {
     pub id: ToolId,
     pub name: String,
     pub support: SupportLevel,
+    /// 这台机器上检测到了这个工具（`[detect]`）。适配器文件里不写，由内核在查询时填。
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
+    pub detected: bool,
 }
 
 /// 首批完整支持 Claude Code 与 Codex，其余工具在 M0 只读扫描（9.2）。
