@@ -41,7 +41,7 @@ export function AgentDropdown({
           )}
         >
           <span className="inline-flex min-w-0 items-center gap-1.5">
-            {current ? <AgentIcon tool={current.id} /> : null}
+            {current ? <AgentIcon /> : null}
             <span className="truncate">{current?.name ?? value}</span>
           </span>
           <ChevronDownIcon className="shrink-0 text-tx-3" />
@@ -61,13 +61,13 @@ export function AgentDropdown({
                 key={opt.id}
                 onSelect={() => onChange(opt.id)}
                 className={cn(
-                  "flex w-full cursor-pointer items-center gap-2 rounded-sm px-[9px] py-[7px] text-left text-[12.5px] outline-none transition-colors duration-fast ease-out-quart",
+                  "flex w-full items-center gap-2 rounded-sm px-[9px] py-[7px] text-left text-[12.5px] outline-none transition-colors duration-fast ease-out-quart active:bg-fill-2",
                   selected
                     ? "bg-accent-weak font-semibold text-accent"
                     : "text-tx-1 hover:bg-fill-1 focus:bg-fill-1",
                 )}
               >
-                <AgentIcon tool={opt.id} />
+                <AgentIcon />
                 <span className="flex min-w-0 flex-1 flex-col gap-px">
                   <span>{opt.name}</span>
                   <span className="text-[11px] font-normal text-tx-3">{opt.desc}</span>

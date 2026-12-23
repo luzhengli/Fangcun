@@ -1,15 +1,15 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NoticeRow, Pill } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
-import { FileChangeLine } from "@/components/ui/Card";
+import { ChangeSummary } from "@/components/ui/ChangeSummary";
 import { cn } from "@/components/ui/cn";
 import { InfoPopover, PopMuted, PopRow } from "@/components/ui/InfoPopover";
 import { IpcError } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
 import { invalidateAfterWrite, useReadOnly, useSyncPlan } from "@/ipc/queries";
 import type { ChangeExt, EffectiveContextExt, ToolId } from "@/ipc/types";
-import { agentDisplayName, fmtK, mapChangeOp } from "@/lib/format";
+import { agentDisplayName, describeWriteFailure, fmtK } from "@/lib/format";
 import {
   draftToManifestEdits,
   getDraftChangeCount,
@@ -57,6 +57,24 @@ function isUnexpectedDraftChange(ch: ChangeExt): boolean {
   return false;
 }
 
+/** 条的实际高度写到根元素的 `--fc-dock-height`，页面底部留白和提示条按它让位。 */
+function useDockHeight() {
+  const [node, setNode] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() =>
+      root.style.setProperty("--fc-dock-height", `${node.offsetHeight}px`),
+    );
+    observer.observe(node, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--fc-dock-height");
+    };
+  }, [node]);
+  return setNode;
+}
+
 /**
  * 项目级独立底部待写入确认条：
  * - 严格按 `projectRoot` 隔离，切换项目互不干扰
@@ -65,19 +83,24 @@ function isUnexpectedDraftChange(ch: ChangeExt): boolean {
  *   自动禁止折叠直写并升格为「核对并写入」弹层确认
  * - 外部编辑器改动配置文件触发冲突时，暂停写入并提供「按最新配置重算」保留全部开关意图
  * - 单项目纯文件轻写入成功后，提供 8 秒 Toast 真「一键撤销」
+ * - 文件清单只来自内核计划，默认展开，写入前就能看到全部路径；收起后路径一变即重新展开
+ * - 最高 `calc(100vh - 68px)`，警告和清单在内部滚动，按钮始终可见
  */
 export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
   const readOnly = useReadOnly();
   const sidebarCollapsed = useUi((s) => s.sidebarCollapsed);
   const draft = useProjectDraft(projectRoot);
-  const setExpanded = useDrafts((s) => s.setExpanded);
   const markStale = useDrafts((s) => s.markStale);
   const clearAppliedEdits = useDrafts((s) => s.clearAppliedEdits);
   const clearProject = useDrafts((s) => s.clearProject);
   const openModal = useModals((s) => s.openModal);
   const showToast = useToast((s) => s.show);
+  const showError = useToast((s) => s.showError);
   const client = useQueryClient();
   const [applying, setApplying] = useState(false);
+  const [collapsedFor, setCollapsedFor] = useState<string | null>(null);
+  const dockRef = useDockHeight();
+  const live = useRef<{ projectRoot: string; apply: () => Promise<void> } | null>(null);
 
   const count = getDraftChangeCount(draft);
   const edits = useMemo(() => draftToManifestEdits(draft), [draft]);
@@ -154,42 +177,6 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
     return { warnings: warnList, needsConfirmModal: escalate };
   }, [draft, plan, context.targets]);
 
-  const changes: ChangeExt[] = useMemo(() => {
-    if (plan?.changes && plan.changes.length > 0) return plan.changes;
-    const fallback: ChangeExt[] = [{ op: "modify", path: "fangcun.toml", detail: "更新项目清单" }];
-    if (!draft) return fallback;
-    for (const t of Object.values(draft.disables)) {
-      if (t.kind === "skill") {
-        fallback.push({
-          op: "modify",
-          path: ".claude/settings.json",
-          detail: `${t.nextEnabled ? "恢复" : "停用"} ${t.itemName.split(" ")[0]}`,
-        });
-        if (context.targets.includes("codex")) {
-          fallback.push({
-            op: "modify",
-            path: ".codex/config.toml",
-            detail: `${t.nextEnabled ? "恢复" : "停用"} ${t.itemName.split(" ")[0]}`,
-          });
-        }
-        if (context.targets.includes("antigravity")) {
-          fallback.push({
-            op: "modify",
-            path: ".agents/skills.json",
-            detail: `${t.nextEnabled ? "移出" : "加入"} exclude 列表`,
-          });
-        }
-      } else if (t.kind === "mcp") {
-        fallback.push({
-          op: "modify",
-          path: "~/.claude.json",
-          detail: `在 Claude Code 中仅本机${t.nextEnabled ? "恢复" : "停用"} ${t.itemName}`,
-        });
-      }
-    }
-    return fallback;
-  }, [plan, draft, context.targets]);
-
   const executeOneStepUndo = useCallback(
     async (recordId: string) => {
       try {
@@ -207,10 +194,12 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
         await invalidateAfterWrite(client, { project: projectRoot, kind: "rollback" });
         showToast("✓ 已撤销刚才的改动，磁盘文件已恢复原状");
       } catch (err) {
-        showToast(`撤销失败：${err instanceof Error ? err.message : String(err)}`);
+        showError(describeWriteFailure("撤销失败", err), {
+          onRetry: () => void executeOneStepUndo(recordId),
+        });
       }
     },
-    [client, openModal, projectRoot, showToast],
+    [client, openModal, projectRoot, showError, showToast],
   );
 
   const handleApply = useCallback(async () => {
@@ -241,7 +230,28 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
         return;
       }
 
-      const applied = await kernel.applyPlan(freshPlan);
+      let applied: Awaited<ReturnType<typeof kernel.applyPlan>>;
+      try {
+        applied = await kernel.applyPlan(freshPlan);
+      } catch (err) {
+        if (
+          err instanceof IpcError &&
+          (err.code === "stale-plan" || err.code === "plan-not-found")
+        ) {
+          markStale(projectRoot, true);
+          return;
+        }
+        // 计划用过即作废：先换一份新的，「重试」走新计划。
+        await syncPlanQuery.refetch();
+        const message = describeWriteFailure(`写入 ${context.projectName} 的改动失败`, err);
+        showError(message, {
+          onRetry: () => {
+            if (live.current?.projectRoot === projectRoot) void live.current.apply();
+            else showError(`${message}。回到 ${context.projectName} 的项目页，在待写入条里写入`);
+          },
+        });
+        return;
+      }
       clearAppliedEdits(projectRoot, appliedSnapshot);
       await invalidateAfterWrite(client, { project: projectRoot, kind: "sync" });
       showToast(`✓ 已写入 ${count} 项改动 · 快照 #${applied.snapshots[0] ?? applied.record}`, {
@@ -250,12 +260,6 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
           void executeOneStepUndo(applied.record);
         },
       });
-    } catch (err) {
-      if (err instanceof IpcError && (err.code === "stale-plan" || err.code === "plan-not-found")) {
-        markStale(projectRoot, true);
-      } else {
-        showToast(`写入失败：${err instanceof Error ? err.message : String(err)}`);
-      }
     } finally {
       setApplying(false);
     }
@@ -275,15 +279,27 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
     planReady,
     projectRoot,
     readOnly,
+    showError,
     showToast,
+    syncPlanQuery.refetch,
     warnings,
   ]);
+
+  useEffect(() => {
+    live.current = { projectRoot, apply: handleApply };
+  });
+  useEffect(
+    () => () => {
+      live.current = null;
+    },
+    [],
+  );
 
   // ⌘↩ 仅提交当前激活项目的待写入草稿（弹层打开时交给弹层处理）
   useEffect(() => {
     if (count === 0) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key !== "Enter") return;
+      if (!(e.metaKey || e.ctrlKey) || e.key !== "Enter" || e.repeat) return;
       if (document.querySelector('[role="dialog"]')) return;
       e.preventDefault();
       void handleApply();
@@ -297,14 +313,32 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
 
   if (!draft || count === 0) return null;
 
-  const isExpanded = draft.expanded || needsConfirmModal;
+  const computing = syncPlanQuery.isFetching || syncPlanQuery.isPlaceholderData;
+  const previewOff = readOnly
+    ? "只读保护中，不计算会改哪些文件"
+    : !context.hasManifest
+      ? "这个项目还没有 fangcun.toml，算不出会改哪些文件"
+      : null;
+  // 收起只对当前这组路径有效：路径一变就重新展开，写入前总能看到全部路径。
+  const pathsKey = [projectRoot, ...(plan?.changes ?? []).map((c) => c.path).sort()].join("\n");
+  const listOpen = needsConfirmModal || collapsedFor !== pathsKey;
+
+  const recompute = async () => {
+    const res = await syncPlanQuery.refetch();
+    // 失败原因由清单区写出，附「重试」
+    if (res.isError || !res.data) return;
+    if (!draft.stale) return;
+    markStale(projectRoot, false);
+    showToast("✓ 已按最新配置文件重算，你的开关改动已保留");
+  };
 
   return (
     <section
+      ref={dockRef}
       aria-label="待写入改动确认条"
       data-testid="apply-dock"
       className={cn(
-        "fc-glass-float fixed right-6 bottom-4 z-25 flex flex-col gap-2 rounded-md border bg-glass-raised px-3.5 py-[11px] shadow-glass-float transition-[left,border-color] duration-base ease-out-quart max-[960px]:right-3.5 max-[960px]:left-3.5",
+        "fc-glass-float fixed right-6 bottom-4 z-25 flex max-h-[calc(100vh-68px)] flex-col gap-2 rounded-md border bg-glass-raised px-3.5 py-[11px] shadow-glass-float transition-[left,border-color] duration-base ease-out-quart max-[960px]:right-3.5 max-[960px]:left-3.5",
         sidebarCollapsed ? "left-6" : "left-[248px]",
         warnings.length > 0 || draft.stale ? "border-warn-border" : "border-accent-line",
       )}
@@ -314,22 +348,9 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
           tone="danger"
           density="compact"
           role="alert"
+          className="shrink-0"
           action={
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={async () => {
-                const res = await syncPlanQuery.refetch();
-                if (res.isError || !res.data) {
-                  showToast(
-                    `重算失败：${res.error instanceof Error ? res.error.message : "请稍后再试"}`,
-                  );
-                  return;
-                }
-                markStale(projectRoot, false);
-                showToast("✓ 已按最新配置文件重算，你的开关改动已保留");
-              }}
-            >
+            <Button size="sm" variant="primary" onClick={() => void recompute()}>
               按最新配置重算
             </Button>
           }
@@ -340,76 +361,71 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
       ) : null}
 
       {warnings.length > 0 ? (
-        <NoticeRow tone="warn" density="compact">
-          <div className="flex flex-col gap-[3px]">
-            {warnings.map((w) => (
-              <div key={w}>{w}</div>
-            ))}
-          </div>
-        </NoticeRow>
+        <div data-dock-warnings="" className="min-h-[36px] overflow-y-auto">
+          <NoticeRow tone="warn" density="compact">
+            <div className="flex flex-col gap-[3px]">
+              {warnings.map((w) => (
+                <div key={w}>{w}</div>
+              ))}
+            </div>
+          </NoticeRow>
+        </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-2.5">
-        <div className="flex min-w-[220px] flex-1 flex-col gap-0.5">
-          <div className="flex flex-wrap items-center gap-[7px] text-[13px] font-semibold text-tx-1">
-            <span>
-              {context.projectName} 有 {count} 项待写入
-            </span>
-            {savedTokens > 0 ? <Pill variant="ok">预计省 {fmtK(savedTokens)} tokens</Pill> : null}
-            <InfoPopover label="查看写入快捷键与快照说明" side="top">
-              <PopRow shortcut="⌘↩" desc="一次写入全部待生效改动并留 1 个快照" />
-              <PopRow shortcut="Esc" desc="收起浮层或弹窗" />
-              <PopMuted>集中写入避免频繁弄脏 Git 状态与重复刷新 Agent 配置。</PopMuted>
-            </InfoPopover>
-          </div>
-          <div className="text-[12px] text-tx-2">
-            {syncPlanQuery.isFetching || syncPlanQuery.isPlaceholderData
-              ? "正在按当前改动重新计算涉及的文件…"
-              : syncPlanQuery.isError
-                ? `计算变更预览失败：${syncPlanQuery.error instanceof Error ? syncPlanQuery.error.message : "请重试"}`
-                : `涉及 ${changes.length} 个文件：${changes.map((c) => c.path).join("、")}`}
-          </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+        <div className="flex min-w-[220px] flex-1 flex-wrap items-center gap-[7px] text-[13px] font-semibold text-tx-1">
+          <span>
+            {context.projectName} 有 {count} 项待写入
+          </span>
+          {savedTokens > 0 ? <Pill variant="ok">预计省 {fmtK(savedTokens)} tokens</Pill> : null}
+          <InfoPopover label="查看写入快捷键与快照说明" side="top">
+            <PopRow shortcut="⌘↩" desc="一次写入全部待生效改动并留 1 个快照" />
+            <PopRow shortcut="Esc" desc="收起浮层或弹窗" />
+            <PopMuted>集中写入避免频繁弄脏 Git 状态与重复刷新 Agent 配置。</PopMuted>
+          </InfoPopover>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="sm"
-            variant="quiet"
-            onClick={() => setExpanded(projectRoot, !draft.expanded)}
-          >
-            {isExpanded ? "收起明细" : "查看明细"}
-          </Button>
-          <Button size="sm" onClick={() => clearProject(projectRoot)}>
+          {needsConfirmModal ? null : (
+            <Button
+              size="sm"
+              variant="quiet"
+              onClick={() => setCollapsedFor(listOpen ? pathsKey : null)}
+            >
+              {listOpen ? "收起明细" : "查看明细"}
+            </Button>
+          )}
+          <Button size="sm" disabled={applying} onClick={() => clearProject(projectRoot)}>
             放弃
           </Button>
-          <Button
-            variant="primary"
-            data-testid="dock-apply-btn"
-            aria-busy={syncPlanQuery.isFetching || syncPlanQuery.isPlaceholderData}
-            disabled={draft.stale || readOnly || applying || !planReady}
-            onClick={() => void handleApply()}
-          >
-            {needsConfirmModal ? "核对并写入" : "写入"}
-          </Button>
+          {draft.stale ? null : (
+            <Button
+              variant="primary"
+              data-testid="dock-apply-btn"
+              busy={applying}
+              busyLabel="写入中…"
+              disabled={readOnly || !planReady}
+              onClick={() => void handleApply()}
+            >
+              {needsConfirmModal ? "核对并写入" : "写入"}
+            </Button>
+          )}
         </div>
       </div>
 
-      {isExpanded ? (
-        <div className="flex flex-col gap-1 border-t border-line pt-2">
-          {changes.map((c) => {
-            const { badge, label } = mapChangeOp(c.op);
-            return (
-              <FileChangeLine
-                key={`${c.op}:${c.path}:${c.detail}`}
-                op={badge}
-                opLabel={label}
-                path={c.path}
-                detail={c.detail}
-              />
-            );
-          })}
-        </div>
-      ) : null}
+      <div data-dock-changes="" className="min-h-[40px] overflow-y-auto border-t border-line pt-2">
+        {previewOff ? (
+          <div className="text-[12px] text-tx-2">{previewOff}</div>
+        ) : (
+          <ChangeSummary
+            changes={plan?.changes}
+            loading={computing || (!plan && !syncPlanQuery.isError)}
+            error={syncPlanQuery.isError ? syncPlanQuery.error : undefined}
+            onRetry={() => void recompute()}
+            showList={listOpen}
+          />
+        )}
+      </div>
     </section>
   );
 }

@@ -1,6 +1,7 @@
 import type { AgentOption } from "@/components/ui/DropdownMenu";
 import type { ChangeOp } from "@/ipc/bindings/ChangeOp";
 import type { ToolInfo } from "@/ipc/bindings/ToolInfo";
+import { IpcError } from "@/ipc/client";
 
 /** 将 token 估算数格式化为 `4.3k`（始终保留 1 位小数，避免与预算上限对齐抖动）。 */
 export function fmtK(tokens: number): string {
@@ -152,4 +153,26 @@ export async function copyText(text: string): Promise<boolean> {
     // 某些非安全上下文或无头浏览器不允许 clipboard API
   }
   return false;
+}
+
+/** 取内核给的原因。只转述 `message`，不拼接请求参数（参数里可能有密钥引用）。 */
+export function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** 内核文案里已经写明磁盘现状的说法。 */
+const DISK_STATE_RE = /磁盘没有变化|请检查当前状态|补偿恢复|未执行任何写入|没有写入/;
+
+/**
+ * 写入（`applyPlan`）失败时的一句话：失败的对象、原因、磁盘现在的样子（7.8）。
+ * 内核应用失败会按快照还原，还原不了时它自己会写明；只有非内核错误说不准磁盘状态。
+ *
+ * 用法：`showError(describeWriteFailure("写入 demo 的改动失败", err))`。
+ */
+export function describeWriteFailure(subject: string, error: unknown): string {
+  const reason = errorText(error).replace(/。$/, "");
+  if (DISK_STATE_RE.test(reason)) return `${subject}：${reason}`;
+  const fromKernel = error instanceof IpcError && error.code !== "internal";
+  const disk = fromKernel ? "磁盘没有变化" : "磁盘是否已改动未知，请到时光机核对";
+  return `${subject}：${reason}。${disk}`;
 }

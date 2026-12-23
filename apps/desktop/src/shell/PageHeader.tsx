@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { MenuIcon, PanelLeftOpenIcon } from "@/components/Icons";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
@@ -25,7 +25,8 @@ export interface PageHeaderProps {
  * - 右侧固定槽位顺序：`[right 页面操作] | [agentSlot Agent 切换] [searchSlot 紧凑搜索]`，
  *   保证 `AgentDropdown` 与 `SearchInput` 跨页面与侧栏折叠均保持零像素偏移；
  * - 空白区与标题默认支持 macOS 窗口拖拽 (`data-tauri-drag-region`)，交互控件自动豁免；
- * - Tauri Overlay 下桌面侧栏收起或窄屏时自动左留 82px macOS 红绿灯安全区。
+ * - Tauri Overlay 下桌面侧栏收起或窄屏时自动左留 82px macOS 红绿灯安全区；
+ * - `⌘F` 聚焦 `searchSlot` 里的搜索框（弹窗打开时不抢焦点）。
  */
 export function PageHeader({ children, right, agentSlot, searchSlot, className }: PageHeaderProps) {
   const sidebarCollapsed = useUi((s) => s.sidebarCollapsed);
@@ -35,10 +36,29 @@ export function PageHeader({ children, right, agentSlot, searchSlot, className }
     insideTauri() ||
     (typeof document !== "undefined" && document.documentElement.dataset.tauriOverlay === "true");
   const hasFixedSlots = Boolean(agentSlot || searchSlot);
+  const headerRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const command = event.metaKey !== event.ctrlKey;
+      if (!command || event.altKey || event.shiftKey || event.key.toLowerCase() !== "f") return;
+      if (document.querySelector('[role="dialog"]')) return;
+      const input = headerRef.current?.querySelector<HTMLInputElement>(
+        "[data-header-search-slot] input",
+      );
+      if (!input) return;
+      event.preventDefault();
+      input.focus();
+      input.select();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   return (
     <div className="sticky top-0 z-20 shrink-0">
       <header
+        ref={headerRef}
         data-tauri-drag-region=""
         data-page-header=""
         className={cn(

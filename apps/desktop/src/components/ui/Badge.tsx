@@ -46,16 +46,21 @@ const DOT_TONE_CLASS: Record<SemanticTone, string> = {
   hollow: "bg-transparent border-[1.5px] border-muted-dot",
 };
 
+/**
+ * 状态圆点。旁边没有状态文字时传 `label`，读屏和悬停能读到状态名；有文字时不传。
+ */
 export function StatusDot({
   tone = "muted",
+  label,
   className,
 }: {
   tone?: SemanticTone;
+  label?: string;
   className?: string;
 }) {
   return (
     <span
-      aria-hidden="true"
+      {...(label ? { role: "img", "aria-label": label, title: label } : { "aria-hidden": true })}
       className={cn(
         "inline-block h-[7px] w-[7px] shrink-0 rounded-full",
         DOT_TONE_CLASS[tone],
