@@ -363,6 +363,12 @@ impl Kernel {
         Ok(())
     }
 
+    /// 刚克隆下来、带清单还没登记的项目在这里登记（F3）。只登记，不出同步计划，所以不读密钥、
+    /// 不联网。已经登记的什么都不做，登记不了的返回原因；只读模式下不写登记表。
+    pub fn register_cloned_project(&self, project_root: &Path) -> Result<()> {
+        self.require_registered(project_root)
+    }
+
     fn is_registered(&self, project_root: &Path) -> Result<bool> {
         Ok(crate::registry::contains(
             &crate::registry::load(&self.home)?,

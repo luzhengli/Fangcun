@@ -2,14 +2,14 @@
 //!
 //! 输出是给人看的中文纯文本，路径、哈希原样打印。估算值一律标「估算」。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use fangcun_core::error::ErrorPayload;
 use fangcun_core::global::GlobalItemRef;
 use fangcun_core::journal::{FileOp, Record, RecordFilter, RecordStatus, Trigger};
-use fangcun_core::kernel::{ProjectSummary, UpstreamReport};
+use fangcun_core::kernel::{ProjectSummary, Updatable, UpstreamReport};
 use fangcun_core::library::diff::DiffKind;
 use fangcun_core::manifest::{Lock, ManifestEdit};
 use fangcun_core::materializer::drift::DriftChoice;
@@ -473,8 +473,42 @@ fn locked_skills<'a>(roots: impl IntoIterator<Item = &'a PathBuf>) -> BTreeSet<S
         .collect()
 }
 
+/// 这些项目里可更新的项：别的项目不列，项目名和起始版本按各自的状态来。
+/// 项目可能重名，按目录查，不按名字筛。
+fn updatable_in(
+    kernel: &Kernel,
+    targets: &[PathBuf],
+    items: &[Updatable],
+) -> Result<Vec<Updatable>> {
+    let mut statuses = Vec::with_capacity(targets.len());
+    for target in targets {
+        let name = fangcun_core::scanner::project_name(target);
+        statuses.push((name, kernel.status(target)?.updatable));
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let prefix = format!("{} ", item.asset);
+        let suffix = format!(" → {}", item.to);
+        let mut by_from: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (name, lines) in &statuses {
+            if let Some(from) = lines
+                .iter()
+                .find_map(|line| line.strip_prefix(&prefix)?.strip_suffix(&suffix))
+            {
+                by_from.entry(from).or_default().push(name.clone());
+            }
+        }
+        out.extend(by_from.into_iter().map(|(from, projects)| Updatable {
+            from: from.to_owned(),
+            projects,
+            ..item.clone()
+        }));
+    }
+    Ok(out)
+}
+
 /// `fangcun update`（F6、第 5 节）：先做上游检查（联网），`--dry-run` 只列差异，否则出升级计划。
-/// `--projects` 写项目名，按已登记的项目找；不写时是当前项目。
+/// `--projects` 写项目名或目录；不写时是当前项目。写了时只列这些项目的更新。
 ///
 /// 都是最新时正常退出；有可升的但全部被跳过时，内核返回错误，原因写在里面。
 fn update(
@@ -486,11 +520,24 @@ fn update(
     out: &mut dyn Write,
 ) -> Result<()> {
     let (kernel, json) = (ctx.kernel, ctx.json);
-    let registered = fangcun_core::registry::load(kernel.home())?;
-    // 名字写错时不联网，直接说。
     if let Some(asset) = asset {
         names::reject_path(asset, "fangcun update tdd")?;
-        let known = locked_skills(registered.iter().map(|p| &p.path).chain([&ctx.root]));
+    }
+    let targets = if projects.is_empty() {
+        vec![ctx.root.clone()]
+    } else {
+        resolve_target_projects(kernel, cwd, projects)?
+    };
+    // 名字写错时不联网，直接说。目标项目可能还没登记，它的锁也算进来。
+    if let Some(asset) = asset {
+        let registered = fangcun_core::registry::load(kernel.home())?;
+        let known = locked_skills(
+            registered
+                .iter()
+                .map(|p| &p.path)
+                .chain(&targets)
+                .chain([&ctx.root]),
+        );
         if !known.contains(asset) {
             return Err(names::unknown(
                 format!("已接入项目的锁里叫 {asset} 的 skill"),
@@ -499,18 +546,9 @@ fn update(
             ));
         }
     }
-    let targets = if projects.is_empty() {
-        vec![ctx.root.clone()]
-    } else {
-        resolve_target_projects(kernel, cwd, projects)?
-    };
-    // 刚克隆下来的项目先自动登记，不然上游检查看不到它。出预览就会登记；出不了的由后面报。
+    // 刚克隆下来的项目先登记，不然上游检查看不到它。登记不了的由后面报。
     for target in &targets {
-        if !fangcun_core::registry::contains(&registered, target)
-            && target.join(fangcun_core::paths::MANIFEST_FILE).is_file()
-        {
-            let _ = kernel.plan_sync(target);
-        }
+        let _ = kernel.register_cloned_project(target);
     }
     let report = kernel.check_upstream()?;
     let errors = report.errors;
@@ -519,7 +557,7 @@ fn update(
         .into_iter()
         .filter(|i| asset.is_none_or(|a| a == i.asset))
         .collect();
-    if dry_run && json {
+    if dry_run && json && projects.is_empty() {
         return write_json(out, &UpstreamReport { items, errors });
     }
     if !json {
@@ -527,7 +565,7 @@ fn update(
             println!("! 没查到：{error}");
         }
     }
-    if dry_run {
+    if dry_run && projects.is_empty() {
         if items.is_empty() {
             println!("{}", nothing_new(&errors));
             return Ok(());
@@ -573,16 +611,25 @@ fn update(
             names(&mut targets.iter())
         )));
     }
-    let mut available = false;
-    for target in &targets {
-        let prefix = asset.map(|a| format!("{a} "));
-        available |= kernel
-            .status(target)?
-            .updatable
-            .iter()
-            .any(|line| prefix.as_ref().is_none_or(|p| line.starts_with(p)));
+    let mine = updatable_in(kernel, &targets, &items)?;
+    if dry_run {
+        if json {
+            return write_json(
+                out,
+                &UpstreamReport {
+                    items: mine,
+                    errors,
+                },
+            );
+        }
+        if mine.is_empty() {
+            println!("{}", nothing_new(&errors));
+        } else {
+            print_updatable(&mine, true);
+        }
+        return Ok(());
     }
-    if !available {
+    if mine.is_empty() {
         if json {
             return write_json(
                 out,
@@ -595,7 +642,7 @@ fn update(
             );
         }
         println!("{}", nothing_new(&errors));
-        if !items.is_empty() {
+        if projects.is_empty() && !items.is_empty() {
             let elsewhere: Vec<String> = items
                 .iter()
                 .map(|i| format!("{}（{}）", i.asset, i.projects.join("、")))
@@ -608,7 +655,7 @@ fn update(
         return Ok(());
     }
     if !json {
-        print_updatable(&items, false);
+        print_updatable(&mine, false);
     }
     let ids: Vec<ProjectId> = targets
         .iter()
@@ -625,7 +672,7 @@ fn nothing_new(errors: &[String]) -> &'static str {
     }
 }
 
-fn print_updatable(items: &[fangcun_core::kernel::Updatable], lines: bool) {
+fn print_updatable(items: &[Updatable], lines: bool) {
     for item in items {
         println!(
             "{}  {} → {}  {}{}",
@@ -966,7 +1013,7 @@ fn print_missing_projects(projects: &[ProjectSummary]) {
         println!("  ○ {}  {}  目录不存在", project.name, project.path);
     }
     println!(
-        "  移走了的在新位置运行 fangcun init；不用了的在桌面应用里打开项目页的「清单」，点「移出管理列表」。"
+        "  移走了的在新位置运行 fangcun init；不用了的在桌面应用里打开这个项目，点「移出管理列表」。"
     );
 }
 
