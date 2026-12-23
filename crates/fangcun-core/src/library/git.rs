@@ -104,6 +104,23 @@ pub(super) fn run_text(dir: Option<&Path>, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&run(dir, args)?).trim().to_owned())
 }
 
+/// 这个路径是不是被忽略规则挡住（已经跟踪的不算）。`path` 相对 `dir`。
+pub(super) fn is_ignored(dir: &Path, path: &str) -> Result<bool> {
+    let literal = format!("./{path}");
+    let output = command(Some(dir))
+        .args(["check-ignore", "-q", "--", &literal])
+        .output()
+        .map_err(|e| Error::Source(format!("运行 git 失败：{e}。请确认本机装了 git")))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(Error::Source(format!(
+            "git check-ignore 失败：{}",
+            explain(&scrub(&output.stderr))
+        ))),
+    }
+}
+
 /// 解析成提交。解析不到时是 `None`，不算错。
 pub(super) fn commit_of(repo: &Path, rev: &str) -> Option<String> {
     let spec = format!("{rev}^{{commit}}");

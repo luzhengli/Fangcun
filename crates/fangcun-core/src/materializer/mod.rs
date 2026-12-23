@@ -1010,6 +1010,9 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
         ));
     }
 
+    // 记不进活动记录的写入撤不回来：记录读不了时一个文件都不写。
+    ctx.journal.ensure_readable().map_err(unchanged)?;
+
     // 1. 范围：计划登记的项目也算；全局操作强制走 `check_global`（B04）；`implied` 路径同样记入快照（B15）。
     let mut scope = ctx.scope.clone();
     scope.add_projects(body.registers.iter().cloned());
@@ -1077,6 +1080,19 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
             return Err(Error::StalePlan(path.clone()));
         }
     }
+    // 要入库、要写回的目录：多了文件、少了文件也算过期。在留快照、写 git 对象和入库之前查完。
+    for ingest in &body.ingests {
+        if let crate::library::PendingIngest::SkillDir {
+            dir, expected_hash, ..
+        } = ingest
+            && crate::library::content::hash_dir(dir) != *expected_hash
+        {
+            return Err(Error::StalePlan(dir.clone()));
+        }
+    }
+    if let Some(pending) = body.pending_promotions.iter().find(|p| !p.unchanged()) {
+        return Err(Error::StalePlan(pending.from.clone()));
+    }
 
     // 2.5 钥匙串前置条件复核（B12）：在动任何快照/钥匙串/文件之前复核预期存在性与指纹。
     let mut keychain_prev: Vec<(&SecretWrite, Option<crate::secrets::SecretValue>)> =
@@ -1131,12 +1147,15 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
     let promoted_commit = all_promotions.first().map(|p| p.commit.as_str());
 
     // 3.6 干跑延迟入库（QA-02）：在写软链与项目文件之前先把正本落盘到资产库。
-    if !body.ingests.is_empty() {
-        let library = crate::library::Library::open(ctx.home).map_err(unchanged)?;
-        for ingest in &body.ingests {
-            library
-                .commit_ingest(ingest, promoted_commit)
-                .map_err(unchanged)?;
+    // 回流出来的那一版先只存正本，分支挪成功后才记进索引，免得索引里留下没挂到分支的提交。
+    let library = crate::library::Library::open(ctx.home).map_err(unchanged)?;
+    let mut unrecorded = Vec::new();
+    for ingest in &body.ingests {
+        if let Some(pending) = library
+            .commit_ingest(ingest, promoted_commit)
+            .map_err(unchanged)?
+        {
+            unrecorded.push(pending);
         }
     }
 
@@ -1240,6 +1259,12 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
     for entry in secret_records {
         let _ = ctx.journal.record(entry);
     }
+    // 文件和提交都写好了，索引记不上不再回退，写进活动记录。
+    let unindexed = unrecorded
+        .iter()
+        .filter_map(|pending| library.record(pending).err())
+        .map(|e| format!("技能库索引没记上新版本：{e}"))
+        .next();
 
     // 6. 把写入后的样子补进快照：回滚时据此判断后来有没有别的变更动过（6.7、N13）。
     let mut record_after_err: Option<String> = None;
@@ -1254,6 +1279,9 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
 
     // 7. 活动记录。若 `record_after` 失败则标为不可自动回滚，防止盲目覆盖后续改动（N13）。
     let mut entry = record(plan, body, &snapshots, &all_promotions, ctx.trigger);
+    if let Some(why) = unindexed {
+        entry.summary = format!("{}。{why}", entry.summary);
+    }
     if let Some(reason) = record_after_err
         && entry.irrevocable_reason.is_none()
     {

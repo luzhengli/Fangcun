@@ -1286,13 +1286,17 @@ fn entry_secrets(entry: &Value) -> Vec<(String, &str)> {
             }
         }
     }
-    if let Some(text) = entry
+    for (key, value) in entry
         .get("oauth")
-        .and_then(|o| o.get("clientSecret"))
-        .and_then(Value::as_str)
-        && secrets::looks_like_secret_in_container("oauth.clientSecret", "clientSecret", text)
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
     {
-        out.push(("oauth.clientSecret".to_owned(), text));
+        if let Some(text) = value.as_str()
+            && secrets::looks_like_secret_in_container("oauth", key, text)
+        {
+            out.push((format!("oauth.{key}"), text));
+        }
     }
     out
 }

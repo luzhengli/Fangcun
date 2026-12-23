@@ -112,6 +112,8 @@ pub struct Sources {
     refresh_local: bool,
     /// 干跑时认出的本机来源（名字 → 目录）：不写 `sources.toml`，由 [`Sources::take_bound`] 交给计划写。
     bound: Arc<Mutex<BTreeMap<String, PathBuf>>>,
+    /// `bound` 里真的解析出过东西的名字。只有它们写进 `sources.toml`。
+    used: Arc<Mutex<BTreeSet<String>>>,
 }
 
 /// 本地来源工作目录里一个 skill 现在的样子。
@@ -174,6 +176,61 @@ pub struct PendingPromotion {
     pub path: String,
     pub from: PathBuf,
     pub message: String,
+    /// 预览时 `from` 里参与哈希的文件（路径、内容、可执行位）。应用前对不上就作废。
+    pub fingerprint: ContentHash,
+}
+
+impl PendingPromotion {
+    /// 要写回的内容还是不是预览时那一份。
+    pub(crate) fn unchanged(&self) -> bool {
+        fingerprint(&self.from) == self.fingerprint
+    }
+}
+
+fn fingerprint(dir: &Path) -> ContentHash {
+    let listing: String = hashed_files(dir)
+        .iter()
+        .map(|f| {
+            format!(
+                "{}\0{}\0{}\0",
+                f.rel,
+                git_mode(&f.source),
+                super::content::hash_bytes(&f.bytes).0
+            )
+        })
+        .collect();
+    super::content::hash_bytes(listing.as_bytes())
+}
+
+/// 回流会改什么、碰不得什么。路径都相对 skill 目录。
+#[derive(Debug, Default)]
+pub(crate) struct PromoteChanges {
+    /// 写进提交、并按需改到来源工作目录里的文件。
+    pub files: Vec<(String, FileOp)>,
+    /// 改动落在软链或子模块上：写不回去。
+    pub refused: Vec<String>,
+    /// 被来源仓库的忽略规则挡住、内容又和来源里不一样：不写。
+    pub ignored: Vec<String>,
+}
+
+impl PromoteChanges {
+    /// 有写不回去的改动时整个拒绝：提交出来的内容会和锁里记的哈希对不上。
+    pub(crate) fn check(&self) -> Result<()> {
+        const UNTOUCHED: &str = "源仓库和项目都没有改动";
+        if !self.refused.is_empty() {
+            return Err(Error::Blocked(format!(
+                "写回源仓库：{} 在源仓库里是软链或子模块，方寸不改它们，这处改动写不回去。可还原锁定版或转为项目独立文件。{UNTOUCHED}",
+                self.refused.join("、")
+            )));
+        }
+        if self.files.is_empty() && !self.ignored.is_empty() {
+            return Err(Error::Blocked(format!(
+                "写回源仓库：改过的 {} 被源仓库的忽略规则挡住，没有可写回的内容。{UNTOUCHED}",
+                self.ignored.join("、")
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// 干跑回流计划里 `fangcun.lock` / `fangcun.toml` 的占位符，`apply` 生成真实 commit 后原地替换。
@@ -198,6 +255,7 @@ impl Sources {
             notes: Arc::default(),
             refresh_local: false,
             bound: Arc::default(),
+            used: Arc::default(),
         }
     }
 
@@ -280,6 +338,30 @@ impl Sources {
         if let Ok(mut notes) = self.notes.lock() {
             notes.insert(text);
         }
+    }
+
+    /// 解析结果还要核对时用的分身：解析出的东西先攒在它那里，核对过了再 [`Sources::accept`]。
+    pub(crate) fn probe(&self) -> Self {
+        Self {
+            deferred: Some(Arc::default()),
+            notes: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    /// 收下分身解析出的东西：干跑时接着攒着，否则直接入库。
+    pub(crate) fn accept(&self, library: &Library, probe: &Self) -> Result<()> {
+        for ingest in probe.take_deferred() {
+            if self.deferred.is_some() {
+                self.push_deferred(ingest);
+            } else {
+                library.commit_ingest(&ingest, None)?;
+            }
+        }
+        for note in probe.take_notes() {
+            self.note(note);
+        }
+        Ok(())
     }
 
     /// 本地来源的工作目录里这一项现在的内容。清单写了 `declared` 时就用它；否则先看上次锁的目录
@@ -492,13 +574,13 @@ impl Sources {
 
     /// `local:<名字>` 对应的目录。没记过时报「本机没有来源」；使用时重新校验安全边界，防后续软链替换（N01）。
     pub fn local_dir(&self, name: &str) -> Result<PathBuf> {
-        let dir = self
-            .read()?
-            .local
-            .get(name)
-            .cloned()
-            .or_else(|| self.bound.lock().ok()?.get(name).cloned())
-            .ok_or_else(|| Error::Source(format!("本机没有来源 {name}，请选它所在的目录")))?;
+        // 本次认出的在前：它只在原来记的目录用不了时才会有。
+        let bound = self.bound.lock().ok().and_then(|b| b.get(name).cloned());
+        let dir = match bound {
+            Some(dir) => Some(dir),
+            None => self.read()?.local.get(name).cloned(),
+        }
+        .ok_or_else(|| Error::Source(format!("本机没有来源 {name}，请选它所在的目录")))?;
         if let Some(user_home) = &self.user_home {
             Self::validate_local_dir(&dir, user_home)?;
         }
@@ -509,6 +591,9 @@ impl Sources {
     pub fn remember_local(&self, name: &str, dir: &Path) -> Result<()> {
         if !is_plain(name) {
             return Err(Error::Source(format!("来源名字不合适：{name}")));
+        }
+        if let Some(user_home) = &self.user_home {
+            Self::validate_local_dir(dir, user_home)?;
         }
         if self.deferred.is_some() {
             if let Ok(mut bound) = self.bound.lock() {
@@ -530,11 +615,14 @@ impl Sources {
 
     /// 干跑时认出的本机来源：（名字，写进 `sources.toml` 的全文）。没有新认出的时为空。
     pub(crate) fn take_bound(&self) -> Result<Option<(Vec<String>, String)>> {
-        let bound = self
+        let mut bound = self
             .bound
             .lock()
             .map(|mut b| std::mem::take(&mut *b))
             .unwrap_or_default();
+        if let Ok(used) = self.used.lock() {
+            bound.retain(|name, _| used.contains(name));
+        }
         if bound.is_empty() {
             return Ok(None);
         }
@@ -560,6 +648,23 @@ impl Sources {
     ///
     /// `path` 是清单里写的仓库内目录；不写时按名字找。
     pub fn resolve_skill(
+        &self,
+        library: &Library,
+        name: &str,
+        source: &SourceRef,
+        policy: Option<&VersionPolicy>,
+        path: Option<&str>,
+    ) -> Result<Resolved> {
+        let resolved = self.resolve_from(library, name, source, policy, path)?;
+        if let Ok(Source::Local { name: local }) = Source::parse(source)
+            && let Ok(mut used) = self.used.lock()
+        {
+            used.insert(local);
+        }
+        Ok(resolved)
+    }
+
+    fn resolve_from(
         &self,
         library: &Library,
         name: &str,
@@ -751,6 +856,7 @@ impl Sources {
             path,
             from: from.to_path_buf(),
             message: message.to_owned(),
+            fingerprint: fingerprint(from),
         })
     }
 
@@ -811,10 +917,10 @@ impl Sources {
         hash
     }
 
-    /// 回流的提交会改哪些文件（相对 skill 目录）：和父提交里这个目录比。计划里的行和应用时写的
-    /// 提交都用这一份。不参与内容哈希的文件（`metadata.json` 等）和指向别处的软链留在提交里不动。
-    /// 只读。
-    pub(crate) fn promote_changes(pending: &PendingPromotion) -> Result<Vec<(String, FileOp)>> {
+    /// 回流的提交会改哪些文件（相对 skill 目录）：和父提交里这个目录比。计划里的行、来源工作目录
+    /// 里的改写和应用时写的提交都用这一份。不参与内容哈希的文件（`metadata.json` 等）、软链、
+    /// 子模块和被忽略的文件一律不动。只读。
+    pub(crate) fn promote_changes(pending: &PendingPromotion) -> Result<PromoteChanges> {
         let repo = &pending.repo;
         let top = repo_path(repo, &pending.path)?;
         let mut args = vec!["ls-tree", "-r", "-z", "--full-tree", &pending.parent];
@@ -840,9 +946,69 @@ impl Sources {
             })
             .filter(|(rel, _)| !unhashed(rel))
             .collect();
-        let mut out = Vec::new();
-        for file in hashed_files(&pending.from) {
+        // 软链和子模块不由这里增删改。
+        let protected: Vec<(String, String)> = before
+            .iter()
+            .filter(|(_, (mode, _))| !mode.starts_with("100"))
+            .map(|(rel, (mode, _))| (rel.clone(), mode.clone()))
+            .collect();
+        before.retain(|_, (mode, _)| mode.starts_with("100"));
+        let below = |path: &str, dir: &str| {
+            path.strip_prefix(dir)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let dir = if pending.path.is_empty() {
+            repo.clone()
+        } else {
+            repo.join(&pending.path)
+        };
+        let through_link = |from: &Path, rel: &str| {
+            let mut at = from.to_path_buf();
+            Path::new(rel).components().any(|part| {
+                at.push(part);
+                fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink())
+            })
+        };
+        let linked = |rel: &str| through_link(&dir, rel);
+        let mut out = PromoteChanges::default();
+        // 这一项的目录本身经过软链：写进去就是改软链那头，整项不动。
+        if through_link(repo, &pending.path) {
+            out.refused.push(pending.path.clone());
+            return Ok(out);
+        }
+        let tracked: BTreeSet<String> = before.keys().cloned().collect();
+        let incoming = hashed_files(&pending.from);
+        for file in &incoming {
+            if file.rel.split('/').any(|part| part == ".git") {
+                continue;
+            }
+            let unchanged_there = fs::read(dir.join(&file.rel)).is_ok_and(|b| b == file.bytes);
+            let guarded = protected
+                .iter()
+                .any(|(p, _)| below(&file.rel, p) || below(p, &file.rel))
+                || linked(&file.rel);
+            if guarded {
+                before.remove(&file.rel);
+                if !unchanged_there {
+                    out.refused.push(file.rel.clone());
+                }
+                continue;
+            }
             let full = format!("{prefix}{}", file.rel);
+            let known = before.remove(&file.rel);
+            if known.is_none() {
+                let here = if pending.path.is_empty() {
+                    file.rel.clone()
+                } else {
+                    format!("{}/{}", pending.path, file.rel)
+                };
+                if git::is_ignored(repo, &here)? {
+                    if !unchanged_there {
+                        out.ignored.push(file.rel.clone());
+                    }
+                    continue;
+                }
+            }
             let blob = git::run_env(
                 repo,
                 &[
@@ -854,23 +1020,49 @@ impl Sources {
                 ],
                 &[],
             )?;
-            match before.remove(&file.rel) {
-                None => out.push((file.rel, FileOp::Add)),
+            match known {
+                None => out.files.push((file.rel.clone(), FileOp::Add)),
                 Some((mode, sha)) => {
                     if sha != blob || mode != git_mode(&file.source) {
-                        out.push((file.rel, FileOp::Modify));
+                        out.files.push((file.rel.clone(), FileOp::Modify));
                     }
                 }
             }
         }
-        out.extend(
-            before
-                .into_iter()
-                // 软链和子模块不由这里增删。
-                .filter(|(_, (mode, _))| mode.starts_with("100"))
-                .map(|(rel, _)| (rel, FileOp::Remove)),
-        );
-        out.sort_by(|a, b| a.0.cmp(&b.0));
+        // 软链在目录里指着的内容，项目里那份是实体文件：删掉它们等于删软链。
+        let links: Vec<&String> = protected
+            .iter()
+            .filter(|(_, mode)| mode == "120000")
+            .map(|(rel, _)| rel)
+            .collect();
+        if !links.is_empty() {
+            let incoming: BTreeSet<&str> = incoming.iter().map(|f| f.rel.as_str()).collect();
+            let real_dir = crate::scanner::fsutil::canonical(&dir);
+            for file in hashed_files(&dir) {
+                // 只算指着跟踪文件的：没跟踪的，项目里那份本来就可能没有。
+                let points_at_tracked = || {
+                    crate::scanner::fsutil::canonical(&file.source)
+                        .strip_prefix(&real_dir)
+                        .is_ok_and(|rel| tracked.contains(rel.to_string_lossy().as_ref()))
+                };
+                if !incoming.contains(file.rel.as_str())
+                    && links.iter().any(|p| below(&file.rel, p))
+                    && points_at_tracked()
+                {
+                    out.refused.push(file.rel);
+                }
+            }
+        }
+        for (rel, _) in before {
+            if linked(&rel) {
+                out.refused.push(rel);
+            } else {
+                out.files.push((rel, FileOp::Remove));
+            }
+        }
+        out.files.sort_by(|a, b| a.0.cmp(&b.0));
+        out.refused.sort();
+        out.ignored.sort();
         Ok(out)
     }
 
@@ -878,6 +1070,7 @@ impl Sources {
     pub fn execute_prepare_promote(pending: &PendingPromotion) -> Result<Promotion> {
         // 预览之后才出现的未提交改动同样阻断；这时项目和源仓库都还没写过。
         Self::guard_uncommitted(pending)?;
+        Self::promote_changes(pending)?.check()?;
         Self::build_promotion(pending).map_err(|e| {
             Error::Source(format!(
                 "写回源仓库：在 {} 生成提交失败（{e}）。源仓库的分支和工作区没有改动，项目文件没有改动",
@@ -889,7 +1082,7 @@ impl Sources {
     fn build_promotion(pending: &PendingPromotion) -> Result<Promotion> {
         let repo = &pending.repo;
         let parent = &pending.parent;
-        let changes = Self::promote_changes(pending)?;
+        let changes = Self::promote_changes(pending)?.files;
         let top = repo_path(repo, &pending.path)?;
         let join = |base: &str, rel: &str| {
             if base.is_empty() {

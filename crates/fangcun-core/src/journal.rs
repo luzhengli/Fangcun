@@ -528,15 +528,24 @@ impl Journal {
             .unwrap_or_else(|_| self.memory.lock().map(|m| m.len()).unwrap_or(0))
     }
 
-    /// 有没有任何一条某类记录，包括以前运行留下的。
+    /// 记录文件读得了（还没有也算）。写用户文件之前查，读不了就停下。
+    pub(crate) fn ensure_readable(&self) -> Result<()> {
+        let mut first = [0u8; 1];
+        match fs::File::open(&self.file).and_then(|mut f| f.read(&mut first)) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(Error::Io {
+                path: self.file.clone(),
+                source,
+            }),
+        }
+    }
+
+    /// 有没有任何一条某类记录，包括以前运行留下的。记录读不了时按「有」算：读不到不等于没有。
     pub fn has_kind(&self, kind: RecordKind) -> bool {
         self.read_snapshot()
             .map(|s| s.has_kind(kind))
-            .unwrap_or_else(|_| {
-                self.memory
-                    .lock()
-                    .is_ok_and(|m| m.iter().any(|r| r.kind == kind))
-            })
+            .unwrap_or(true)
     }
 
     /// 追加一行到 `journal/records.jsonl`，目录不在就建，并增量更新内存缓存。
@@ -599,8 +608,15 @@ impl Journal {
     /// 读记录文件：返回读得出的记录和跳过的坏行数。一行坏掉（写到一半中断、被改坏）
     /// 不影响其余记录。
     fn persisted(&self) -> Result<(Vec<Record>, usize)> {
-        let Ok(bytes) = fs::read(&self.file) else {
-            return Ok((Vec::new(), 0));
+        let bytes = match fs::read(&self.file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
+            Err(source) => {
+                return Err(Error::Io {
+                    path: self.file.clone(),
+                    source,
+                });
+            }
         };
         let mut out = Vec::new();
         let mut skipped = 0;

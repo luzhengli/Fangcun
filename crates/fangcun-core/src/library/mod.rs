@@ -87,6 +87,15 @@ pub(crate) enum PendingIngest {
     },
 }
 
+/// 正本已经存好、还没记进索引的一版（回流：分支挪成功后才记）。
+#[derive(Debug, Clone)]
+pub(crate) struct Unrecorded {
+    name: String,
+    origin: Origin,
+    has_scripts: bool,
+    version: Version,
+}
+
 /// 读取一个 skill 目录里参与哈希的全部文件快照（纯只读，不写任何磁盘文件）。
 pub(crate) fn snapshot_dir_files(from: &Path) -> Result<(ContentHash, bool, Vec<IngestFile>)> {
     if !from.is_dir() {
@@ -185,12 +194,26 @@ impl Library {
         index::bind_source(&self.index, name, kind, source)
     }
 
-    /// 在 `Kernel::apply` 阶段把干跑期间暂存的入库项落盘并写索引（QA-02）。
+    /// 把 [`Library::commit_ingest`] 留下的那一版记进索引。
+    pub(crate) fn record(&self, pending: &Unrecorded) -> Result<()> {
+        index::record(
+            &self.index,
+            &pending.name,
+            AssetKind::Skill,
+            pending.origin.source.as_ref(),
+            pending.has_scripts,
+            &pending.version,
+        )
+    }
+
+    /// 在 `Kernel::apply` 阶段把干跑期间暂存的入库项落盘并写索引（QA-02）。内容和预览时的哈希
+    /// 对不上的一个字节都不入库。回流的那一版只存正本，返回它，由调用方在分支挪成功后
+    /// [`Library::record`]。
     pub(crate) fn commit_ingest(
         &self,
         pending: &PendingIngest,
         override_commit: Option<&str>,
-    ) -> Result<Version> {
+    ) -> Result<Option<Unrecorded>> {
         match pending {
             PendingIngest::SkillDir {
                 name,
@@ -203,11 +226,28 @@ impl Library {
                 if *from_promotion && let Some(sha) = override_commit {
                     origin.commit = Some(sha.to_owned());
                 }
-                let version = self.ingest(name, AssetKind::Skill, dir, &origin)?;
-                if version.hash != *expected_hash {
+                if hash_dir(dir) != *expected_hash {
                     return Err(Error::StalePlan(dir.clone()));
                 }
-                Ok(version)
+                let (hash, has_scripts) = self.store_dir(dir)?;
+                if hash != *expected_hash {
+                    return Err(Error::StalePlan(dir.clone()));
+                }
+                let unrecorded = Unrecorded {
+                    name: name.clone(),
+                    version: Version {
+                        hash,
+                        commit: origin.commit.clone(),
+                        tag: origin.tag.clone(),
+                    },
+                    origin,
+                    has_scripts,
+                };
+                if *from_promotion {
+                    return Ok(Some(unrecorded));
+                }
+                self.record(&unrecorded)?;
+                Ok(None)
             }
             PendingIngest::SkillFiles {
                 name,
@@ -254,7 +294,7 @@ impl Library {
                     *has_scripts,
                     &version,
                 )?;
-                Ok(version)
+                Ok(None)
             }
             PendingIngest::McpSpec {
                 name,
@@ -262,14 +302,14 @@ impl Library {
                 origin,
                 expected_hash,
             } => {
-                let version = self.ingest_mcp(name, spec, origin)?;
-                if version.hash != *expected_hash {
+                if spec.hash()? != *expected_hash {
                     return Err(Error::Parse {
                         origin: name.clone(),
                         message: "MCP 正本哈希不一致".to_owned(),
                     });
                 }
-                Ok(version)
+                self.ingest_mcp(name, spec, origin)?;
+                Ok(None)
             }
         }
     }

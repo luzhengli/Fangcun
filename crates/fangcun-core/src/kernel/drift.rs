@@ -9,7 +9,7 @@ use super::Kernel;
 use super::upstream::{LockCache, UpstreamState};
 use crate::journal::{FileOp, Record, RecordFile, RecordKind, RecordStatus, Subject, Trigger};
 use crate::library::Library;
-use crate::library::content::hash_dir;
+use crate::library::content::{hash_dir, hashed_files};
 use crate::library::diff;
 use crate::library::source::{Source, Sources};
 use crate::manifest::{Lock, LockedSkill};
@@ -418,6 +418,10 @@ impl Kernel {
                         "{asset} 来自套装，暂不支持写回源仓库"
                     )));
                 };
+                // 预览之后这些文件再变，应用时整份作废。要在读它们的内容之前登记。
+                for file in hashed_files(&modified) {
+                    builder.depends_on(&modified.join(&file.rel));
+                }
                 // QA-02：干跑只做只读前置校验，绝不往源仓库 `.git/objects`、资产库 `objects/` 或 `index.sqlite` 落盘！
                 let pending_promo = sources.check_promote(
                     &source,
@@ -427,16 +431,25 @@ impl Kernel {
                 )?;
                 Sources::guard_uncommitted(&pending_promo)?;
                 let src_dir = sources.local_dir(&local)?.join(&locked.path);
-                let committed = Sources::promote_changes(&pending_promo).map_err(|e| {
+                let changes = Sources::promote_changes(&pending_promo).map_err(|e| {
                     Error::Source(format!(
                         "写回源仓库：对比 {} 当前提交里的内容失败（{e}）。源仓库和项目都没有改动",
                         pending_promo.repo.display()
                     ))
                 })?;
-                drift::replace_dir(
+                changes.check()?;
+                if !changes.ignored.is_empty() {
+                    builder.note(PlanNote::warning(format!(
+                        "{} 被源仓库的忽略规则挡住，不写回源仓库，本项目里保留",
+                        changes.ignored.join("、")
+                    )));
+                }
+                let committed = changes.files;
+                drift::write_listed(
                     &mut builder,
                     &src_dir,
                     &modified,
+                    &committed,
                     format!("把 {asset} 的改动写回源仓库（应用时生成新提交）"),
                 )?;
                 builder.note(PlanNote::info(format!(
