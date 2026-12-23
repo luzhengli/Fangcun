@@ -3,6 +3,7 @@
 mod w1c_common;
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 use fangcun_core::Kernel;
@@ -292,4 +293,38 @@ fn secret_counts_follow_the_projects_that_are_left() {
     assert_eq!(inline.title, "1 处 MCP 启动参数或地址里有明文凭据");
     assert_eq!(inline.metric.as_deref(), Some("1"));
     assert_eq!(inline.impact.as_deref(), Some("1 处"));
+}
+
+// ───────────── 5：同一处的几种写法 ─────────────
+
+#[test]
+fn eject_uses_the_writable_spelling_of_an_aliased_global_directory() {
+    // 别名目录在扫描里排在真实目录前面；经别名写全局层不在范围里。
+    for (real, alias) in [
+        (".claude/skills", ".agents/skills"),
+        (".agents/skills", ".claude/skills"),
+    ] {
+        let f = c::Fixture::new(&format!(
+            "f2-alias-release-{}",
+            alias.replace(['.', '/'], "")
+        ));
+        let link = f.home.join(real).join("tdd");
+        c::skill(&link, "tdd", "body");
+        let k = f.kernel(&[]);
+        k.apply(&k.plan_adopt("tdd").unwrap()).unwrap();
+        assert!(c::is_symlink(&link), "{real}");
+        symlink(f.home.join(real), f.home.join(alias)).unwrap();
+        k.rescan().unwrap();
+
+        let plans = k.plan_release(None).unwrap();
+        assert_eq!(plans.len(), 1, "{alias}");
+        assert!(
+            !plans[0].notes.iter().any(|n| n.text.contains("写入范围")),
+            "{:?}",
+            plans[0].notes
+        );
+        k.apply(&plans[0]).unwrap();
+        assert!(!c::is_symlink(&link), "{alias}");
+        assert!(c::read(&link.join("SKILL.md")).contains("body"));
+    }
 }
