@@ -2,33 +2,29 @@
 //!
 //! 输出是给人看的中文纯文本，路径、哈希原样打印。估算值一律标「估算」。
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use fangcun_core::error::ErrorPayload;
 use fangcun_core::global::GlobalItemRef;
 use fangcun_core::journal::{FileOp, Record, RecordFilter, RecordStatus, Trigger};
-use fangcun_core::kernel::UpstreamReport;
+use fangcun_core::kernel::{ProjectSummary, UpstreamReport};
 use fangcun_core::library::diff::DiffKind;
-use fangcun_core::manifest::ManifestEdit;
+use fangcun_core::manifest::{Lock, ManifestEdit};
 use fangcun_core::materializer::drift::DriftChoice;
-use fangcun_core::materializer::{Applied, ChangeOp, ChangePlan};
 use fangcun_core::model::{
-    AssetKind, NoteTone, ProjectId, Scope, SnapshotId, SyncMode, TokenEstimate, ToolId,
+    AssetKind, ProjectId, Scope, SnapshotId, SyncMode, TokenEstimate, ToolId,
 };
 use fangcun_core::resolver::{DriftInfo, EffectiveContext, Explanation, scope_name};
-use fangcun_core::scanner::{CheckupReport, FindingCategory, FindingStatus, format_k};
+use fangcun_core::scanner::{CheckupReport, Finding, FindingCategory, FindingStatus, format_k};
 use fangcun_core::{Error, Kernel, Result};
 use serde::Serialize;
 
-use crate::cli::{Cli, Command, DriftAction, ExportFormat, SecretAction};
-
-/// 写入命令在 `--json` 模式下的统一输出结构：计划 + 是否已应用及快照结果。
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PlanOutcome<'a> {
-    plan: &'a ChangePlan,
-    applied: Option<Applied>,
-}
+use crate::apply::{Ctx, confirm_and_apply, release};
+use crate::cli::{Cli, Command, DriftAction, ExportFormat, ModeArg, SecretAction};
+use crate::names;
+use crate::status::status;
 
 /// `fangcun drift --json` 列表项。
 #[derive(Serialize)]
@@ -48,7 +44,7 @@ struct SecretMutation<'a> {
     changed: bool,
 }
 
-fn write_json<T: Serialize>(out: &mut dyn Write, value: &T) -> Result<()> {
+pub fn write_json<T: Serialize>(out: &mut dyn Write, value: &T) -> Result<()> {
     let text = serde_json::to_string_pretty(value).map_err(|e| Error::Parse {
         origin: "json".to_owned(),
         message: e.to_string(),
@@ -59,19 +55,103 @@ fn write_json<T: Serialize>(out: &mut dyn Write, value: &T) -> Result<()> {
     })
 }
 
+/// 出错时要不要补一句「去哪处理」：只能在桌面应用里做的事。
+pub fn hint(message: &str) -> Option<&'static str> {
+    if message.contains("本机没有来源") || message.contains("本机路径") {
+        Some(
+            "命令行不能添加本地来源。在桌面应用「全局与技能库 → 技能库」里点「绑定来源」，弹窗里选「+ 新增本地目录来源」。",
+        )
+    } else if message.contains("来源未知") || message.contains("绑定来源") {
+        Some("命令行不能绑定来源。在桌面应用「全局与技能库 → 技能库」里点这一项的「绑定来源」。")
+    } else {
+        None
+    }
+}
+
+/// `--json` 出错时 stdout 上的那一份。
+#[derive(Serialize)]
+pub struct ErrorJson<'a> {
+    pub error: ErrorBody<'a>,
+}
+
+#[derive(Serialize)]
+pub struct ErrorBody<'a> {
+    #[serde(flatten)]
+    pub payload: ErrorPayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<&'a str>,
+}
+
+/// 记下有没有往外写过：写过 JSON 的命令出错时不能再补一份。
+struct Tracked<W> {
+    inner: W,
+    written: bool,
+}
+
+impl<W: Write> Write for Tracked<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.written = true;
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 pub fn run(cli: Cli) -> Result<()> {
+    let json = cli.json;
+    let mut out = Tracked {
+        inner: std::io::stdout().lock(),
+        written: false,
+    };
+    let result = open_and_execute(cli, &mut out);
+    if json
+        && !out.written
+        && let Err(error) = &result
+    {
+        let payload = ErrorPayload::from(error);
+        let hint = hint(&payload.message);
+        write_json(
+            &mut out,
+            &ErrorJson {
+                error: ErrorBody { payload, hint },
+            },
+        )?;
+    }
+    result
+}
+
+fn open_and_execute(cli: Cli, out: &mut dyn Write) -> Result<()> {
     let cwd = current_project()?;
     // 默认可写；`--read-only` 或设置里的只读模式打开时只读（7.5）。
     let kernel = Kernel::open_configured(cli.read_only)?
         .with_origin(Trigger::Cli)
         .with_project(&cwd);
-    let mut stdout = std::io::stdout().lock();
-    execute(&kernel, &cwd, cli, &mut stdout)
+    // 设置文件坏了时内核按只读打开；命令行直接报哪个文件坏了，免得看到的是「只读模式」。
+    if let Some(issue) = kernel.settings_issue() {
+        let what = issue.line.map_or_else(
+            || "读不了这个文件".to_owned(),
+            |line| format!("第 {line} 行写法不对"),
+        );
+        return Err(Error::Parse {
+            origin: format!("设置文件 {}", issue.path.display()),
+            message: format!("{what}。改好或删掉这个文件后再运行"),
+        });
+    }
+    execute(&kernel, &cwd, cli, out)
 }
 
 fn execute(kernel: &Kernel, cwd: &Path, cli: Cli, out: &mut dyn Write) -> Result<()> {
     let json = cli.json;
     let yes = cli.yes;
+    let ctx = Ctx {
+        kernel,
+        root: project_root_of(cwd),
+        yes,
+        json,
+    };
+    let root = ctx.root.as_path();
 
     match cli.command {
         Command::Doctor => {
@@ -80,24 +160,32 @@ fn execute(kernel: &Kernel, cwd: &Path, cli: Cli, out: &mut dyn Write) -> Result
                 write_json(out, &report)?;
             } else {
                 print_doctor(&report);
+                print_missing_projects(&kernel.projects()?);
             }
         }
-        Command::Init { from_existing } => {
-            let root = project_root_of(cwd);
-            let mode = ask_mode(kernel, &root, yes || json);
-            let plan = kernel.plan_init(&root, from_existing, mode)?;
-            confirm_and_apply(kernel, &plan, yes, json, out)?;
-        }
-        Command::Status => {
-            let root = project_root_of(cwd);
-            if json {
-                write_json(out, &kernel.status(&root)?)?;
-            } else {
-                print_status(kernel, cwd)?;
+        Command::Init {
+            from_existing,
+            mode,
+        } => {
+            let has_manifest = root.join(fangcun_core::paths::MANIFEST_FILE).is_file();
+            if mode.is_some() && has_manifest && !json {
+                println!(
+                    "! 已有 fangcun.toml，--mode 不改现有清单的同步方式。要改就改清单里的 mode，再运行 fangcun sync。"
+                );
             }
+            let mode = mode
+                .map(|m| match m {
+                    ModeArg::Link => SyncMode::Link,
+                    ModeArg::Vendor => SyncMode::Vendor,
+                })
+                .or_else(|| ask_mode(kernel, root, yes || json));
+            confirm_and_apply(&ctx, &|| kernel.plan_init(root, from_existing, mode), out)?;
         }
+        Command::Status => status(kernel, root, json, out)?,
         Command::Drift { asset, action } => {
-            let root = project_root_of(cwd);
+            if let Some(asset) = &asset {
+                names::reject_path(asset, "fangcun drift project-harness")?;
+            }
             match (asset, action) {
                 (Some(asset), Some(action)) => {
                     let choice = match action {
@@ -105,11 +193,10 @@ fn execute(kernel: &Kernel, cwd: &Path, cli: Cli, out: &mut dyn Write) -> Result
                         DriftAction::Discard => DriftChoice::Discard,
                         DriftAction::Fork => DriftChoice::Fork,
                     };
-                    let plan = kernel.plan_drift(&root, &asset, choice)?;
-                    confirm_and_apply(kernel, &plan, yes, json, out)?;
+                    confirm_and_apply(&ctx, &|| kernel.plan_drift(root, &asset, choice), out)?;
                 }
                 (asset, _) => {
-                    let report = kernel.drift_report(&root, asset.as_deref())?;
+                    let report = kernel.drift_report(root, asset.as_deref())?;
                     if json {
                         let items: Vec<DriftJson> = report
                             .into_iter()
@@ -123,8 +210,7 @@ fn execute(kernel: &Kernel, cwd: &Path, cli: Cli, out: &mut dyn Write) -> Result
             }
         }
         Command::Add { asset } => {
-            let plan = kernel.plan_add(&project_root_of(cwd), &asset)?;
-            confirm_and_apply(kernel, &plan, yes, json, out)?;
+            confirm_and_apply(&ctx, &|| kernel.plan_add(root, &asset), out)?;
         }
         Command::Remove {
             assets,
@@ -132,98 +218,119 @@ fn execute(kernel: &Kernel, cwd: &Path, cli: Cli, out: &mut dyn Write) -> Result
             tool,
             move_to,
         } => {
-            let plan = if !move_to.is_empty() {
-                let targets = resolve_target_projects(kernel, &move_to)?;
-                kernel.plan_demote_global(&assets, &targets)?
-            } else {
+            for asset in &assets {
+                names::reject_path(asset, "fangcun remove lark-doc --global")?;
+            }
+            if move_to.is_empty() {
                 let items: Vec<GlobalItemRef> = assets
                     .into_iter()
                     .map(|name| GlobalItemRef { kind: None, name })
                     .collect();
                 let tool = tool.map(ToolId);
-                kernel.plan_remove_global(tool.as_ref(), &items)?
-            };
-            confirm_and_apply(kernel, &plan, yes, json, out)?;
+                confirm_and_apply(
+                    &ctx,
+                    &|| kernel.plan_remove_global(tool.as_ref(), &items),
+                    out,
+                )?;
+            } else {
+                let targets = resolve_target_projects(kernel, cwd, &move_to)?;
+                confirm_and_apply(&ctx, &|| kernel.plan_demote_global(&assets, &targets), out)?;
+            }
         }
         Command::Disable { asset, project } => {
+            names::reject_path(&asset, "fangcun disable lark-doc")?;
             let root = resolve_project_arg(project.as_deref(), cwd);
-            let kind = kernel.infer_disable_kind(&root, &asset, false)?;
-            let plan = kernel.plan_sync_with(
-                &root,
-                &[ManifestEdit::Disable {
-                    kind,
-                    names: vec![asset],
-                }],
-            )?;
-            confirm_and_apply(kernel, &plan, yes, json, out)?;
+            require_global_asset(kernel, &asset)?;
+            confirm_and_apply(&ctx, &|| plan_switch(kernel, &root, &asset, false), out)?;
         }
         Command::Enable { asset, project } => {
+            names::reject_path(&asset, "fangcun enable lark-doc")?;
             let root = resolve_project_arg(project.as_deref(), cwd);
-            let kind = kernel.infer_disable_kind(&root, &asset, true)?;
-            let plan = kernel.plan_sync_with(
-                &root,
-                &[ManifestEdit::Enable {
-                    kind,
-                    names: vec![asset],
-                }],
-            )?;
-            confirm_and_apply(kernel, &plan, yes, json, out)?;
+            confirm_and_apply(&ctx, &|| plan_switch(kernel, &root, &asset, true), out)?;
         }
-        Command::Adopt { asset } => {
-            let plan = kernel.plan_adopt(&asset)?;
-            confirm_and_apply(kernel, &plan, yes, json, out)?;
+        Command::Adopt {
+            asset,
+            project,
+            global,
+        } => {
+            names::reject_path(&asset, "fangcun adopt project-harness")?;
+            let project = project.map(|dir| resolve_project_arg(Some(&dir), cwd));
+            confirm_and_apply(
+                &ctx,
+                &|| kernel.plan_adopt_in(&asset, project.as_deref(), global),
+                out,
+            )?;
+        }
+        Command::Eject { asset } => {
+            if let Some(asset) = &asset {
+                names::reject_path(asset, "fangcun eject tdd")?;
+            }
+            release(&ctx, asset.as_deref(), out)?;
         }
         Command::Lock => {
-            let plan = kernel.plan_lock(&project_root_of(cwd))?;
-            confirm_and_apply(kernel, &plan, yes, json, out)?;
+            confirm_and_apply(&ctx, &|| kernel.plan_lock(root), out)?;
         }
         Command::Export {
             format: ExportFormat::SkillsLock,
         } => {
-            let plan = kernel.plan_export_skills_lock(&project_root_of(cwd))?;
-            confirm_and_apply(kernel, &plan, yes, json, out)?;
+            confirm_and_apply(&ctx, &|| kernel.plan_export_skills_lock(root), out)?;
         }
         Command::Sync { frozen } => {
-            let root = project_root_of(cwd);
-            // CI 用：先校验锁与清单一致，不一致就失败，不写任何文件。
-            if frozen {
-                kernel.verify_frozen(&root)?;
-                if !json {
-                    println!("锁与清单一致。");
-                }
-            }
-            let plan = kernel.plan_sync(&root)?;
-            confirm_and_apply(kernel, &plan, yes, json, out)?;
+            confirm_and_apply(
+                &ctx,
+                &|| {
+                    // CI 用：先校验锁与清单一致、能全部还原，不行就失败，不写任何文件。
+                    if frozen {
+                        kernel.verify_frozen(root)?;
+                        if !json {
+                            println!("锁与清单一致。");
+                        }
+                    }
+                    kernel.plan_sync(root)
+                },
+                out,
+            )?;
         }
         Command::Update {
             asset,
             dry_run,
             projects,
-        } => update(
-            kernel,
-            cwd,
-            asset.as_deref(),
-            dry_run,
-            &projects,
-            yes,
-            json,
-            out,
-        )?,
-        Command::Rollback { snapshot } => {
-            let plan = kernel.plan_rollback(&project_root_of(cwd), SnapshotId(snapshot))?;
-            confirm_and_apply(kernel, &plan, yes, json, out)?;
+        } => update(&ctx, cwd, asset.as_deref(), dry_run, &projects, out)?,
+        Command::Rollback { snapshot, global } => {
+            let id = SnapshotId(snapshot);
+            confirm_and_apply(
+                &ctx,
+                &|| {
+                    if global {
+                        kernel.plan_rollback_global(id)
+                    } else {
+                        kernel.plan_rollback(root, id)
+                    }
+                },
+                out,
+            )?;
         }
         Command::Log => {
             let records = kernel.log(&RecordFilter::default())?;
+            let skipped = kernel.journal_skipped_lines()?;
             if json {
                 write_json(out, &records)?;
             } else {
                 print_log(&records);
             }
+            if skipped > 0 {
+                // `--json` 的 stdout 只放记录本身。
+                let note = format!("! 活动记录里有 {skipped} 行记录读不出来，已跳过。");
+                if json {
+                    eprintln!("{note}");
+                } else {
+                    println!("{note}");
+                }
+            }
         }
         Command::Why { asset, global } => {
-            let root = project_root_of(cwd);
-            let project = if global { None } else { Some(root.as_path()) };
+            names::reject_path(&asset, "fangcun why tdd")?;
+            let project = if global { None } else { Some(root) };
             let explanations = kernel.why(project, &asset)?;
             if json {
                 write_json(out, &explanations)?;
@@ -237,21 +344,78 @@ fn execute(kernel: &Kernel, cwd: &Path, cli: Cli, out: &mut dyn Write) -> Result
     Ok(())
 }
 
+fn plan_switch(
+    kernel: &Kernel,
+    root: &Path,
+    asset: &str,
+    enable: bool,
+) -> Result<fangcun_core::materializer::ChangePlan> {
+    let kind = kernel.infer_disable_kind(root, asset, enable)?;
+    let names = vec![asset.to_owned()];
+    let edit = if enable {
+        ManifestEdit::Enable { kind, names }
+    } else {
+        ManifestEdit::Disable { kind, names }
+    };
+    kernel.plan_sync_with(root, &[edit])
+}
+
+/// 停用的必须是某个工具全局层里真有的 skill 或 MCP（名字可带 `*`）。
+fn require_global_asset(kernel: &Kernel, asset: &str) -> Result<()> {
+    let mut known = BTreeSet::new();
+    for tool in kernel.tools() {
+        let Ok(overview) = kernel.global_overview(&tool.id) else {
+            continue;
+        };
+        for row in overview.rows {
+            if !matches!(row.kind, AssetKind::Skill | AssetKind::Mcp) {
+                continue;
+            }
+            if row.members.is_empty() {
+                known.insert(row.name);
+            } else {
+                known.extend(row.members);
+            }
+        }
+    }
+    if known
+        .iter()
+        .any(|name| fangcun_core::manifest::glob(asset, name))
+    {
+        return Ok(());
+    }
+    Err(names::unknown(
+        format!("全局层里叫 {asset} 的 skill 或 MCP"),
+        asset,
+        &known,
+    ))
+}
+
+/// 命令行给的目录：相对路径按当前目录算。
+fn absolute(cwd: &Path, dir: &Path) -> PathBuf {
+    let joined = cwd.join(dir);
+    std::fs::canonicalize(&joined).unwrap_or(joined)
+}
+
 fn resolve_project_arg(project: Option<&Path>, cwd: &Path) -> PathBuf {
-    match project {
-        Some(dir) if dir.join(fangcun_core::paths::MANIFEST_FILE).is_file() => dir.to_path_buf(),
-        Some(dir) => project_root_of(dir),
-        None => project_root_of(cwd),
+    let Some(dir) = project else {
+        return project_root_of(cwd);
+    };
+    let dir = absolute(cwd, dir);
+    if dir.join(fangcun_core::paths::MANIFEST_FILE).is_file() {
+        dir
+    } else {
+        project_root_of(&dir)
     }
 }
 
-fn resolve_target_projects(kernel: &Kernel, specs: &[String]) -> Result<Vec<PathBuf>> {
-    let mut all: Option<Vec<fangcun_core::kernel::ProjectSummary>> = None;
+fn resolve_target_projects(kernel: &Kernel, cwd: &Path, specs: &[String]) -> Result<Vec<PathBuf>> {
+    let mut all: Option<Vec<ProjectSummary>> = None;
     let mut out = Vec::with_capacity(specs.len());
     for spec in specs {
-        let candidate = Path::new(spec);
+        let candidate = absolute(cwd, Path::new(spec));
         if candidate.is_dir() {
-            out.push(candidate.to_path_buf());
+            out.push(candidate);
             continue;
         }
         let projects = match &all {
@@ -264,117 +428,227 @@ fn resolve_target_projects(kernel: &Kernel, specs: &[String]) -> Result<Vec<Path
         let found = projects
             .iter()
             .find(|p| p.registered && (p.name == *spec || p.id.0 == *spec))
-            .map(|p| PathBuf::from(&p.id.0))
             .ok_or_else(|| Error::NotFound(format!("已登记的项目 {spec}")))?;
-        out.push(found);
+        if found.missing {
+            return Err(Error::NotFound(format!(
+                "项目 {spec} 登记的目录不存在（{}）",
+                found.path
+            )));
+        }
+        out.push(PathBuf::from(&found.id.0));
     }
     Ok(out)
 }
 
+/// `--json` 下没有可升级项时的输出。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpToDate<'a> {
+    plan: Option<()>,
+    applied: Option<()>,
+    up_to_date: bool,
+    errors: &'a [String],
+}
+
+/// 这些项目的锁里有哪些 skill。
+fn locked_skills<'a>(roots: impl IntoIterator<Item = &'a PathBuf>) -> BTreeSet<String> {
+    roots
+        .into_iter()
+        .filter_map(|root| Lock::load(root).ok().flatten())
+        .flat_map(|lock| lock.skills.into_keys())
+        .collect()
+}
+
 /// `fangcun update`（F6、第 5 节）：先做上游检查（联网），`--dry-run` 只列差异，否则出升级计划。
 /// `--projects` 写项目名，按已登记的项目找；不写时是当前项目。
-#[allow(clippy::too_many_arguments)]
+///
+/// 都是最新时正常退出；有可升的但全部被跳过时，内核返回错误，原因写在里面。
 fn update(
-    kernel: &Kernel,
+    ctx: &Ctx,
     cwd: &Path,
     asset: Option<&str>,
     dry_run: bool,
     projects: &[String],
-    yes: bool,
-    json: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
+    let (kernel, json) = (ctx.kernel, ctx.json);
+    let registered = fangcun_core::registry::load(kernel.home())?;
+    // 名字写错时不联网，直接说。
+    if let Some(asset) = asset {
+        names::reject_path(asset, "fangcun update tdd")?;
+        let known = locked_skills(registered.iter().map(|p| &p.path).chain([&ctx.root]));
+        if !known.contains(asset) {
+            return Err(names::unknown(
+                format!("已登记项目的锁里叫 {asset} 的 skill"),
+                asset,
+                &known,
+            ));
+        }
+    }
+    let targets = if projects.is_empty() {
+        vec![ctx.root.clone()]
+    } else {
+        resolve_target_projects(kernel, cwd, projects)?
+    };
+    // 刚克隆下来的项目先自动登记，不然上游检查看不到它。出预览就会登记；出不了的由后面报。
+    for target in &targets {
+        if !fangcun_core::registry::contains(&registered, target)
+            && target.join(fangcun_core::paths::MANIFEST_FILE).is_file()
+        {
+            let _ = kernel.plan_sync(target);
+        }
+    }
     let report = kernel.check_upstream()?;
+    let errors = report.errors;
+    let items: Vec<_> = report
+        .items
+        .into_iter()
+        .filter(|i| asset.is_none_or(|a| a == i.asset))
+        .collect();
     if dry_run && json {
-        let filtered = UpstreamReport {
-            items: report
-                .items
-                .into_iter()
-                .filter(|i| asset.is_none_or(|a| a == i.asset))
-                .collect(),
-            errors: report.errors,
-        };
-        return write_json(out, &filtered);
+        return write_json(out, &UpstreamReport { items, errors });
     }
     if !json {
-        for error in &report.errors {
+        for error in &errors {
             println!("! 没查到：{error}");
         }
     }
-    let items: Vec<_> = report
-        .items
-        .iter()
-        .filter(|i| asset.is_none_or(|a| a == i.asset))
-        .collect();
-    if items.is_empty() {
+    if dry_run {
+        if items.is_empty() {
+            println!("{}", nothing_new(&errors));
+            return Ok(());
+        }
+        print_updatable(&items, true);
+        return Ok(());
+    }
+
+    // 没登记或没有锁的项目先说清缺什么，免得当成「都是最新」。
+    let registered = fangcun_core::registry::load(kernel.home())?;
+    let mut locked = Vec::with_capacity(targets.len());
+    for target in &targets {
+        if !fangcun_core::registry::contains(&registered, target) {
+            return Err(Error::NotFound(format!(
+                "{} 还没登记。先运行 fangcun init",
+                target.display()
+            )));
+        }
+        locked.push(Lock::load(target)?.ok_or_else(|| {
+            Error::NotFound(format!(
+                "{} 没有 fangcun.lock。先运行 fangcun lock",
+                target.display()
+            ))
+        })?);
+    }
+    if let Some(asset) = asset
+        && !locked.iter().any(|l| l.skills.contains_key(asset))
+    {
+        let names = |roots: &mut dyn Iterator<Item = &PathBuf>| {
+            roots
+                .map(|t| fangcun_core::scanner::project_name(t))
+                .collect::<Vec<_>>()
+                .join("、")
+        };
+        let users = names(
+            &mut registered
+                .iter()
+                .map(|p| &p.path)
+                .filter(|path| locked_skills([*path]).contains(asset)),
+        );
+        return Err(Error::NotFound(format!(
+            "{} 的锁里的 {asset}。用到它的项目：{users}。用 --projects 指定",
+            names(&mut targets.iter())
+        )));
+    }
+    let mut available = false;
+    for target in &targets {
+        let prefix = asset.map(|a| format!("{a} "));
+        available |= kernel
+            .status(target)?
+            .updatable
+            .iter()
+            .any(|line| prefix.as_ref().is_none_or(|p| line.starts_with(p)));
+    }
+    if !available {
         if json {
-            let empty_plan = kernel.plan_update(asset, &[])?;
             return write_json(
                 out,
-                &PlanOutcome {
-                    plan: &empty_plan,
+                &UpToDate {
+                    plan: None,
                     applied: None,
+                    up_to_date: errors.is_empty(),
+                    errors: &errors,
                 },
             );
         }
-        println!("没有可更新的项。");
+        println!("{}", nothing_new(&errors));
+        if !items.is_empty() {
+            let elsewhere: Vec<String> = items
+                .iter()
+                .map(|i| format!("{}（{}）", i.asset, i.projects.join("、")))
+                .collect();
+            println!(
+                "别的项目有可更新的项：{}。用 --projects 指定。",
+                elsewhere.join("、")
+            );
+        }
         return Ok(());
     }
     if !json {
-        for item in &items {
+        print_updatable(&items, false);
+    }
+    let ids: Vec<ProjectId> = targets
+        .iter()
+        .map(|p| ProjectId(p.to_string_lossy().into_owned()))
+        .collect();
+    confirm_and_apply(ctx, &|| kernel.plan_update(asset, &ids), out)
+}
+
+fn nothing_new(errors: &[String]) -> &'static str {
+    if errors.is_empty() {
+        "都是最新，没有可更新的项。"
+    } else {
+        "查到的来源里没有可更新的项；上面没查到的，不能确认是不是最新。"
+    }
+}
+
+fn print_updatable(items: &[fangcun_core::kernel::Updatable], lines: bool) {
+    for item in items {
+        println!(
+            "{}  {} → {}  {}{}",
+            item.asset,
+            item.from,
+            item.to,
+            item.projects.join("、"),
+            if item.scripts {
+                "  ‼ 含脚本变更"
+            } else {
+                ""
+            }
+        );
+        for file in &item.files {
+            let mark = match file.op {
+                FileOp::Add => "+",
+                FileOp::Remove => "−",
+                _ => "~",
+            };
+            let script = if file.script { "  ‼ 脚本" } else { "" };
             println!(
-                "{}  {} → {}  {}{}",
-                item.asset,
-                item.from,
-                item.to,
-                item.projects.join("、"),
-                if item.scripts {
-                    "  ‼ 含脚本变更"
-                } else {
-                    ""
-                }
+                "  {mark} {}  +{} −{}{script}",
+                file.path, file.added, file.removed
             );
-            for file in &item.files {
-                let mark = match file.op {
-                    FileOp::Add => "+",
-                    FileOp::Remove => "−",
-                    _ => "~",
-                };
-                let script = if file.script { "  ‼ 脚本" } else { "" };
-                println!(
-                    "  {mark} {}  +{} −{}{script}",
-                    file.path, file.added, file.removed
-                );
-                if dry_run {
-                    for line in &file.lines {
-                        use fangcun_core::library::diff::DiffKind;
-                        let prefix = match line.kind {
-                            DiffKind::Hunk => "",
-                            DiffKind::Context => "    ",
-                            DiffKind::Add => "  + ",
-                            DiffKind::Remove => "  - ",
-                        };
-                        println!("    {prefix}{}", line.text);
-                    }
+            if lines {
+                for line in &file.lines {
+                    let prefix = match line.kind {
+                        DiffKind::Hunk => "",
+                        DiffKind::Context => "    ",
+                        DiffKind::Add => "  + ",
+                        DiffKind::Remove => "  - ",
+                    };
+                    println!("    {prefix}{}", line.text);
                 }
             }
         }
     }
-    if dry_run {
-        return Ok(());
-    }
-    let ids: Vec<ProjectId> = if projects.is_empty() {
-        vec![ProjectId(
-            project_root_of(cwd).to_string_lossy().into_owned(),
-        )]
-    } else {
-        resolve_target_projects(kernel, projects)?
-            .into_iter()
-            .map(|p| ProjectId(p.to_string_lossy().into_owned()))
-            .collect()
-    };
-    let plan = kernel.plan_update(asset, &ids)?;
-    confirm_and_apply(kernel, &plan, yes, json, out)
 }
 
 /// `fangcun secret`（F6、9.3）：值只从终端或标准输入读，不打印、不进记录。
@@ -546,100 +820,6 @@ fn ask_mode(kernel: &Kernel, root: &Path, yes: bool) -> Option<SyncMode> {
     }
 }
 
-/// 先打印变更计划，再问「应用？[y/N]」（第 5 节）。`--yes` 不问；不在终端里又没加
-/// `--yes` 时只打印不写，免得被脚本或 Agent 调用时卡在提问上。
-/// `--json` 模式下输出纯净 JSON（`{ plan, applied }`），非 `--yes` 时仅输出计划不落盘。
-fn confirm_and_apply(
-    kernel: &Kernel,
-    plan: &ChangePlan,
-    yes: bool,
-    json: bool,
-    out: &mut dyn Write,
-) -> Result<()> {
-    use std::io::{BufRead, IsTerminal};
-
-    if json {
-        if plan.blocked {
-            write_json(
-                out,
-                &PlanOutcome {
-                    plan,
-                    applied: None,
-                },
-            )?;
-            return Err(Error::Blocked(
-                "这份计划不能应用，原因见上面的提示".to_owned(),
-            ));
-        }
-        if plan.changes.is_empty() || !yes {
-            return write_json(
-                out,
-                &PlanOutcome {
-                    plan,
-                    applied: None,
-                },
-            );
-        }
-        let applied = kernel.apply(plan)?;
-        return write_json(
-            out,
-            &PlanOutcome {
-                plan,
-                applied: Some(applied),
-            },
-        );
-    }
-
-    println!("{}", plan.title);
-    for note in &plan.notes {
-        let mark = match note.tone {
-            NoteTone::Info => "·",
-            NoteTone::Warning => "!",
-            NoteTone::Danger => "‼",
-        };
-        println!("  {mark} {}", note.text);
-    }
-    if plan.changes.is_empty() && !plan.blocked {
-        println!("没有要写的变更。");
-        return Ok(());
-    }
-    for change in &plan.changes {
-        let mark = match change.op {
-            ChangeOp::Add => "+",
-            ChangeOp::Modify => "~",
-            ChangeOp::Remove => "−",
-        };
-        println!("  {mark} {}  {}", change.path.display(), change.detail);
-    }
-    if plan.blocked {
-        return Err(Error::Blocked(
-            "这份计划不能应用，原因见上面的提示".to_owned(),
-        ));
-    }
-    if !yes {
-        if !std::io::stdin().is_terminal() {
-            println!("没有应用：不在终端里运行。确认后加 --yes 再运行一次。");
-            return Ok(());
-        }
-        print!("应用？[y/N] ");
-        let _ = std::io::stdout().flush();
-        let mut answer = String::new();
-        let _ = std::io::stdin().lock().read_line(&mut answer);
-        if !matches!(answer.trim(), "y" | "Y" | "yes") {
-            println!("没有应用。");
-            return Ok(());
-        }
-    }
-    let applied = kernel.apply(plan)?;
-    let snapshots: Vec<String> = applied
-        .snapshots
-        .iter()
-        .map(|s| format!("#{}", s.0))
-        .collect();
-    println!("已应用，已留快照 {}。", snapshots.join("、"));
-    Ok(())
-}
-
 /// 「当前项目」就是当前目录。
 fn current_project() -> Result<PathBuf> {
     std::env::current_dir().map_err(|source| Error::Io {
@@ -656,14 +836,45 @@ fn project_root_of(cwd: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-fn category_name(category: FindingCategory) -> &'static str {
-    match category {
-        FindingCategory::Duplicate => "重复",
-        FindingCategory::GlobalTax => "全局税",
-        FindingCategory::Inconsistent => "不一致",
-        FindingCategory::Detached => "脱节",
-        FindingCategory::Secret => "密钥",
-        FindingCategory::InvalidRule => "规则配置有误",
+/// 按序列化名称认类别：内核以后加了新类别，这里照样能编译、能显示。
+fn category_key(category: FindingCategory) -> String {
+    serde_json::to_value(category)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn category_name(key: &str) -> &'static str {
+    match key {
+        "duplicate" => "重复",
+        "global-tax" => "全局税",
+        "inconsistent" => "不一致",
+        "detached" => "脱节",
+        "secret" => "密钥",
+        "invalid-rule" => "规则配置有误",
+        "drift" => "本地已改",
+        "update" => "可更新",
+        _ => "其他",
+    }
+}
+
+/// 还不能一键处理的发现，命令行这边能做什么、要去桌面应用哪里做。
+fn finding_next(finding: &Finding, key: &str) -> String {
+    let action = &finding.action;
+    match key {
+        "global-tax" => format!(
+            "{action}（可用 fangcun remove <资产> --global，或在桌面应用「全局与技能库」里清理）"
+        ),
+        "secret" => format!(
+            "{action}：在桌面应用「收件箱」里点「迁入钥匙串」。命令行的 fangcun secret set 只存值，不改配置里的明文"
+        ),
+        "invalid-rule" => format!("{action}（打开上面列出的规则文件修改）"),
+        "drift" => format!("{action}（在项目目录里运行 fangcun drift）"),
+        "update" => format!("{action}（fangcun update --dry-run 看差异）"),
+        "duplicate" if finding.id != "duplicate:repos" => {
+            "暂不能用 fangcun adopt 收录，原因见上".to_owned()
+        }
+        _ => format!("{action}（在桌面应用「收件箱」里查看或处理）"),
     }
 }
 
@@ -691,16 +902,15 @@ fn print_doctor(report: &CheckupReport) {
         return;
     }
     for finding in &report.findings {
+        #[allow(unreachable_patterns)]
         let state = match finding.status {
             FindingStatus::Pending => "待处理",
             FindingStatus::Resolved => "已处理",
             FindingStatus::NotScanned => "尚未扫描",
+            _ => "待处理",
         };
-        println!(
-            "● {}  {}  [{state}]",
-            category_name(finding.category),
-            finding.title
-        );
+        let key = category_key(finding.category);
+        println!("● {}  {}  [{state}]", category_name(&key), finding.title);
         println!("  {}", finding.intro);
         for location in &finding.locations {
             println!(
@@ -708,67 +918,32 @@ fn print_doctor(report: &CheckupReport) {
                 location.path, location.detail, location.note
             );
         }
-        match (finding.status, finding.ready) {
-            (FindingStatus::Resolved, _) => println!("  已处理 · 已留快照"),
-            (_, true) => {
-                if let Some(asset) = finding.id.strip_prefix("duplicate:") {
-                    println!("  → {}（可运行 fangcun adopt {asset}）", finding.action);
-                } else {
-                    println!("  → {}", finding.action);
-                }
+        if matches!(finding.status, FindingStatus::Resolved) {
+            println!("  已处理 · 已留快照");
+        } else if finding.ready {
+            match finding.id.strip_prefix("duplicate:") {
+                Some(asset) => println!("  → {}（可运行 fangcun adopt {asset}）", finding.action),
+                None => println!("  → {}", finding.action),
             }
-            (_, false) => match finding.category {
-                FindingCategory::GlobalTax => {
-                    println!(
-                        "  → {}（可用 fangcun remove <资产> --global 或在桌面端「全局」页清理）",
-                        finding.action
-                    )
-                }
-                FindingCategory::Secret => {
-                    println!(
-                        "  → {}（请运行 fangcun secret set <名称> 存入钥匙串）",
-                        finding.action
-                    )
-                }
-                FindingCategory::Duplicate if finding.id != "duplicate:repos" => {
-                    println!("  → 暂不能用 fangcun adopt 收录，原因见上")
-                }
-                _ => println!("  → {}（请在桌面端对应页面查看或处理）", finding.action),
-            },
+        } else {
+            println!("  → {}", finding_next(finding, &key));
         }
         println!();
     }
 }
 
-fn print_status(kernel: &Kernel, cwd: &Path) -> Result<()> {
-    let root = project_root_of(cwd);
-    let status = kernel.status(&root)?;
+fn print_missing_projects(projects: &[ProjectSummary]) {
+    let missing: Vec<&ProjectSummary> = projects.iter().filter(|p| p.missing).collect();
+    if missing.is_empty() {
+        return;
+    }
+    println!("已登记但目录不存在的项目 {} 个：", missing.len());
+    for project in missing {
+        println!("  ○ {}  {}  目录不存在", project.name, project.path);
+    }
     println!(
-        "{}  {}",
-        fangcun_core::scanner::project_name(&root),
-        root.display()
+        "  移走了的在新位置运行 fangcun init；不用了的在桌面应用里打开项目页的「清单」，点「移出管理列表」。"
     );
-    if status.has_manifest {
-        if status.drifted.is_empty() && status.updatable.is_empty() {
-            println!("没有本地改动，也没有可更新的项（上次上游检查的结果）。");
-        }
-        for asset in &status.drifted {
-            println!("● 本地已改  {asset}：项目内文件已被本地修改。看差异：fangcun drift {asset}");
-        }
-        for line in &status.updatable {
-            println!("● 可更新  {line}。看差异：fangcun update --dry-run");
-        }
-    } else {
-        println!("未登记：没有 fangcun.toml。登记：fangcun init --from-existing");
-    }
-    println!();
-    for tool in kernel.tools() {
-        let Ok(context) = kernel.effective_context(&root, &tool.id) else {
-            continue;
-        };
-        print_context_summary(&tool.name, &context);
-    }
-    Ok(())
 }
 
 /// `fangcun drift`：每项本地改动一段，差异照活动页的样子，加号减号打头（第 5 节、6.9）。
@@ -820,7 +995,7 @@ fn print_drift(report: &[(String, DriftInfo)]) {
     }
 }
 
-fn print_context_summary(tool_name: &str, context: &EffectiveContext) {
+pub fn print_context_summary(tool_name: &str, context: &EffectiveContext) {
     let budget = &context.budget;
     let mcp_note = if budget.mcp_unestimated > 0 {
         format!("，MCP {} 个未估算", budget.mcp_unestimated)
