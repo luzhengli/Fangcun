@@ -1,4 +1,4 @@
-import { useWriteBlock } from "@/components/modals/governance/planFlow";
+import { useWriteBlock } from "@/components/modals/workflow/planWrite";
 import { Button } from "@/components/ui/Button";
 import { QueryState } from "@/components/ui/QueryState";
 import { kernel } from "@/ipc/commands";

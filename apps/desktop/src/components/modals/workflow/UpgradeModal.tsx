@@ -72,9 +72,11 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
       ? "没有可升级的版本"
       : !fresh
         ? "更新内容还没读到最新的"
-        : needsReview
-          ? "先展开查看脚本变更"
-          : null;
+        : update.files.length === 0
+          ? "取不到新版本内容，看不到改了什么"
+          : needsReview
+            ? "先展开查看脚本变更"
+            : null;
 
   return (
     <ModalDialog

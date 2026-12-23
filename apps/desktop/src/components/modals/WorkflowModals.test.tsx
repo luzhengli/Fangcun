@@ -587,6 +587,14 @@ describe("UpgradeModal", () => {
     expect(primary()).toBeDisabled();
   });
 
+  it("看不到改了什么时，计划非空也不能写入", async () => {
+    mockContext({ ...UPDATE, files: [], scripts: false });
+    mockPlans();
+    open();
+    await screen.findByText("lock-1");
+    expect(primary()).toBeDisabled();
+  });
+
   it("脚本没展开复核时不能写入，截断的行数照实写出", async () => {
     mockContext();
     mockPlans();
