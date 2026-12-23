@@ -93,6 +93,7 @@ describe("欢迎页", () => {
     await waitFor(() => expect(onboard()).toBeEnabled());
     fireEvent.click(onboard());
     await waitFor(() => expect(pick).toHaveBeenCalledTimes(1));
+    expect(pick).toHaveBeenCalledWith("选择要接入的项目目录");
     expect(useModals.getState().modal).toBeNull();
     pick.mockResolvedValue("/Users/dev/code/alpha");
     fireEvent.click(onboard());

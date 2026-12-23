@@ -59,7 +59,13 @@ describe("项目页：入口处理的正是点的那一项、那一层", () => {
 
   it("全局层的明文密钥不给迁移入口（内核只迁项目层）", async () => {
     await open([
-      makeItem({ name: "ctx7", kind: "mcp", scope: "global", hasPlaintextSecret: true }),
+      makeItem({
+        name: "ctx7",
+        kind: "mcp",
+        scope: "global",
+        hasPlaintextSecret: true,
+        secretBlocked: "global-layer",
+      }),
     ]);
     expect(within(row("ctx7")).queryByRole("button", { name: "迁入钥匙串" })).toBeNull();
   });
@@ -101,7 +107,8 @@ describe("项目页：入口处理的正是点的那一项、那一层", () => {
         name: "kept",
         state: "unknown-source",
         label: "来源未知",
-        reason: "Claude Code 在项目层读到它，已收录进资产库，但来源未知。",
+        reason: "Claude Code 在项目层读到它。",
+        inLibrary: true,
       }),
     ]);
     expect(within(row("kept")).queryByRole("button", { name: "收录" })).toBeNull();

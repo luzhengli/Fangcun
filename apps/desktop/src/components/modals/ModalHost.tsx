@@ -51,6 +51,7 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
           defaultProjectRoot={modal.defaultProjectRoot}
           defaultTab={modal.defaultTab}
           asset={modal.asset}
+          assetKind={modal.assetKind}
           onClose={closeModal}
         />
       );
@@ -70,6 +71,7 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
           asset={modal.asset}
           itemName={modal.itemName}
           onClose={closeModal}
+          onApplied={modal.onApplied}
         />
       );
     case "upgrade":
@@ -79,6 +81,7 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
           asset={modal.asset}
           itemName={modal.itemName}
           onClose={closeModal}
+          onApplied={modal.onApplied}
         />
       );
     case "conflict":
@@ -90,11 +93,17 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
           globalVer={modal.globalVer}
           projectVer={modal.projectVer}
           onClose={closeModal}
+          onApplied={modal.onApplied}
         />
       );
     case "secret-migrate":
       return (
-        <SecretMigrateModal findingId={modal.findingId} title={modal.title} onClose={closeModal} />
+        <SecretMigrateModal
+          findingId={modal.findingId}
+          title={modal.title}
+          onClose={closeModal}
+          onApplied={modal.onApplied}
+        />
       );
     case "demote":
       return (
@@ -102,8 +111,6 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
           assets={modal.assets}
           title={modal.title}
           usedByProjects={modal.usedByProjects}
-          sharedDir={modal.sharedDir}
-          externalWarning={modal.externalWarning}
           onClose={closeModal}
         />
       );
@@ -117,6 +124,7 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
           assetKind={modal.assetKind}
           projectRoot={modal.projectRoot}
           onClose={closeModal}
+          onApplied={modal.onApplied}
         />
       );
     case "bind-source":

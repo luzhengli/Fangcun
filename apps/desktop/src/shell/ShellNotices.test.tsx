@@ -154,33 +154,35 @@ describe("设置文件坏了时的常驻说明", () => {
     useUi.setState({ sidebarCollapsed: true });
     await renderApp();
     const bar = await screen.findByTestId("settings-issue");
-    expect(bar.className).toContain("min-[961px]:pl-[82px]");
+    expect(bar.className).toContain("min-[960px]:pl-[82px]");
   });
 });
 
 describe("说明条在顶栏上面时，顶栏不再给红绿灯让位", () => {
   const header = () => document.querySelector("[data-page-header]") as HTMLElement;
-  const PADDING = ["max-[960px]:pl-[82px]", "min-[961px]:pl-[82px]", "fc-main-header-safe"];
+  const PADDING = ["max-[960px]:pl-[82px]", "min-[960px]:pl-[82px]", "fc-main-header-safe"];
 
   it("有说明条时顶栏左侧不留空，关掉后恢复", async () => {
     useUi.setState({ sidebarCollapsed: true });
     await renderApp("/timemachine");
     await waitFor(() => expect(header()).not.toBeNull());
-    for (const name of [...PADDING, "fc-main-header-mobile-safe"]) {
+    for (const name of PADDING) {
       expect(header().classList).toContain(name);
     }
 
     await emit("close-hint", null);
     const bar = screen.getByTestId("close-hint");
     // 让位的是最上面那一条。
-    expect(bar.className).toContain("min-[961px]:pl-[82px]");
+    expect(bar.className).toContain("min-[960px]:pl-[82px]");
     expect(bar.className).toContain("max-[960px]:pl-[82px]");
-    for (const name of [...PADDING, "fc-main-header-mobile-safe"]) {
+    for (const name of PADDING) {
       expect(header().classList).not.toContain(name);
     }
 
     fireEvent.click(screen.getByRole("button", { name: "关闭说明" }));
     for (const name of PADDING) expect(header().classList).toContain(name);
+    // base.css 的同类规则含 960 本身，和侧栏的断点对不上，顶栏不再用它。
+    expect(header().classList).not.toContain("fc-main-header-mobile-safe");
   });
 });
 

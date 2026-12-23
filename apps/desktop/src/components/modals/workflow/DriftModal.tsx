@@ -9,6 +9,7 @@ import { kernel } from "@/ipc/commands";
 import { useEffectiveContext } from "@/ipc/queries";
 import type { DriftChoice } from "@/ipc/types";
 import { agentDisplayName } from "@/lib/format";
+import type { WriteResult } from "@/state/modals";
 import { useUi } from "@/state/ui";
 import { diffEntries } from "./diff";
 import { PlanSection, usePlanWrite } from "./planWrite";
@@ -25,10 +26,11 @@ export interface DriftModalProps {
   asset: string;
   itemName: string;
   onClose: () => void;
+  onApplied?: (result: WriteResult) => void;
 }
 
 /** 本地已改三选一（6.1、F4）：三项都不预选，顺序固定；选了才出计划，确认后才写。 */
-export function DriftModal({ projectRoot, asset, itemName, onClose }: DriftModalProps) {
+export function DriftModal({ projectRoot, asset, itemName, onClose, onApplied }: DriftModalProps) {
   const tool = useUi((s) => s.tool);
   const ctxQuery = useEffectiveContext(projectRoot, tool);
   const [choice, setChoice] = useState<DriftChoice | null>(null);
@@ -52,7 +54,8 @@ export function DriftModal({ projectRoot, asset, itemName, onClose }: DriftModal
           : choice === "discard"
             ? `已把 ${itemName} 还原为锁定版`
             : `已把 ${itemName} 转为项目独立文件`;
-      showWritten(done, applied, plan);
+      const result = showWritten(done, applied, plan);
+      onApplied?.(result);
     },
   });
 

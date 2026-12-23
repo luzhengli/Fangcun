@@ -1,9 +1,10 @@
 import type { HTMLAttributes, Ref } from "react";
-import { ChevronDownIcon, ChevronRightIcon } from "@/components/Icons";
+import { ChevronDownIcon, ChevronRightIcon, CopyIcon } from "@/components/Icons";
 import { Pill, StatusDot } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import type { Finding } from "@/ipc/types";
+import { copyAndReport } from "@/lib/copy";
 import { DuplicatePlan } from "./DuplicatePlan";
 import { actionLabel, categoryMeta, type Entry, impactOf, writes } from "./model";
 
@@ -45,7 +46,9 @@ export function FindingRow(props: FindingRowProps) {
     names.short ? `项目：${names.short}` : null,
   ].filter(Boolean);
   const blocked = writes(entry) && writeBlock !== null;
-  const hasButton = !handled && canAct(entry, props.reachable);
+  // 「就地展开」的按钮在展开之后没有可做的事。
+  const hasButton =
+    !handled && canAct(entry, props.reachable) && !(entry.type === "expand" && expanded);
   const detailId = `finding-detail-${f.id}`;
 
   return (
@@ -168,6 +171,19 @@ function Detail(props: FindingRowProps & { id: string }) {
             ))}
           </ul>
         </section>
+      ) : null}
+
+      {!handled && f.command ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[12px] text-tx-3">命令</span>
+          <code className="min-w-0 break-all font-mono text-[11.5px] text-tx-1 select-text">
+            {f.command}
+          </code>
+          <Button size="sm" onClick={() => void copyAndReport(f.command ?? "", "已复制命令")}>
+            <CopyIcon />
+            <span>复制命令</span>
+          </Button>
+        </div>
       ) : null}
 
       {!handled && entry.type === "adopt" ? (

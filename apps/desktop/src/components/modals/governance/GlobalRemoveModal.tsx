@@ -19,9 +19,6 @@ export function GlobalRemoveModal({
   const refs = items.flatMap((it) =>
     (it.members.length > 0 ? it.members : [it.name]).map((name) => ({ kind: it.kind, name })),
   );
-  const shared = items.find(
-    (it) => Boolean(it.sharedDir) || it.location.includes("~/.agents/skills"),
-  );
 
   return (
     <PlanDialog
@@ -35,13 +32,6 @@ export function GlobalRemoveModal({
       }
       primaryLabel={`确认移出 ${items.length} 项`}
       failureSubject="移出全局失败"
-      extraWarnings={(plan) =>
-        plan && shared && !plan.notes.some((n) => n.text.includes("共享"))
-          ? [
-              `所选项里有放在共享目录 ${shared.sharedDir ?? "~/.agents/skills/"} 的；多个工具读同一份，移出后它们都不再全局加载。`,
-            ]
-          : []
-      }
       scope={{ kind: "global" }}
       onApplied={(applied, plan) => showWritten(`已移出全局 ${items.length} 项`, applied, plan)}
       onClose={onClose}

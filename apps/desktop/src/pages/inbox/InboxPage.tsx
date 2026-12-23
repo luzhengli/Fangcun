@@ -14,7 +14,7 @@ import { errorText, fmtTime } from "@/lib/format";
 import { useListKeys } from "@/lib/useListKeys";
 import { PROJECTS_PATH } from "@/shell/nav";
 import { PageHeader } from "@/shell/PageHeader";
-import { useModals } from "@/state/modals";
+import { useModals, type WriteResult } from "@/state/modals";
 import { useToast } from "@/state/toast";
 import { FindingRow, type Handled } from "./FindingRow";
 import { CATEGORIES, categoryRank, type Entry, entryFor, matches, projectIdsOf } from "./model";
@@ -33,7 +33,7 @@ export function InboxPage() {
   const writeBlock = useWriteBlock();
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const { results, watch, forget } = useResults();
+  const { results, record, forget } = useResults();
   const report = checkupQuery.data;
   const rows = useRows(report, results, forget);
 
@@ -102,11 +102,13 @@ export function InboxPage() {
     });
 
   const open = useOpenFinding();
+  const onApplied = (f: Finding) => (result: WriteResult) => record(f.id, result);
   const openProject = (f: Finding, entry: Entry, project: string) => {
     if (entry.type === "modal") {
-      void open.openProjectModal(f, entry.modal, entry.asset, project, () => watch(f.id));
+      void open.openProjectModal(f, entry.modal, entry.asset, project, onApplied(f));
     } else if (entry.type === "project" || entry.type === "global") {
-      open.toProject(project, entry.tool);
+      if (f.category === "truncated" && !entry.tool) void open.toTruncated(f, project);
+      else open.toProject(project, entry.tool);
     }
   };
   const pickOrGo = (f: Finding, entry: Entry, only: string | undefined) => {
@@ -120,15 +122,19 @@ export function InboxPage() {
     switch (entry.type) {
       case "adopt":
       case "secret":
-        watch(f.id);
-        open.openWrite(f, entry);
+        open.openWrite(f, entry, onApplied(f));
+        return;
+      case "expand":
+        setExpanded((old) => new Set(old).add(f.id));
+        setFocus({ id: f.id, part: "row" });
         return;
       case "library":
         open.toLibrary();
         return;
       case "global":
-        if (entry.projects.length === 0) open.toGlobal(entry.tool);
-        else pickOrGo(f, entry, undefined);
+        if (entry.projects.length > 0) pickOrGo(f, entry, undefined);
+        else if (f.category === "truncated" && !entry.tool) void open.toTruncated(f);
+        else open.toGlobal(entry.tool);
         return;
       case "modal":
         pickOrGo(f, entry, entry.projects.length === 1 ? entry.projects[0] : undefined);

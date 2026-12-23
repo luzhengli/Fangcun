@@ -16,6 +16,7 @@ import {
   mergeConflictItems,
   READ_ONLY_REASON,
   scopeLabel,
+  secretBlockNote,
   statusToneTextClass,
 } from "@/pages/project/itemModel";
 import { VersionPolicyDialog } from "@/pages/project/VersionPolicyDialog";
@@ -133,15 +134,11 @@ export function DetailDrawer() {
     ),
   ];
   const state = describeItemState(subject, tool, draft?.disables[subject.id]);
-  const manualScope =
-    item.hasPlaintextSecret && item.scope !== "project"
-      ? item.scope
-      : card?.globalPlaintextSecret
-        ? "global"
-        : null;
-  const unmigratable = manualScope
-    ? `${scopeLabel(manualScope)}层的配置里有明文密钥。方寸只迁移项目层配置里的明文密钥，这一处需要手动处理。`
-    : null;
+  // 迁不了的明文：自己这一层按内核给的原因，合进来的全局那一份看它自己的。
+  const peer = card?.peerId ? context.items.find((i) => i.id === card.peerId) : undefined;
+  const unmigratable = [item, ...(peer ? [peer] : [])].flatMap((i) =>
+    i.secretBlocked ? [{ location: i.location, note: secretBlockNote(i.secretBlocked) }] : [],
+  );
 
   // 参数和地址里写死的凭据：写明在哪个文件的哪些字段，只能手动改。
   const inlineSecrets = [
@@ -153,7 +150,7 @@ export function DetailDrawer() {
           {
             layer: "全局层的配置里 ",
             fields: card.globalManualSecretFields,
-            location: context.items.find((i) => i.id === card.peerId)?.location ?? item.location,
+            location: peer?.location ?? item.location,
           },
         ]
       : []),
@@ -202,7 +199,11 @@ export function DetailDrawer() {
             ) : null}
           </div>
           {item.reason ? <div className="text-[12px] text-tx-2">{item.reason}</div> : null}
-          {unmigratable ? <div className="text-[12px] text-tx-2">{unmigratable}</div> : null}
+          {unmigratable.map((secret) => (
+            <div key={secret.location} className="break-words text-[12px] text-tx-2">
+              <span className="font-mono text-[11.5px]">{secret.location}</span>：{secret.note}
+            </div>
+          ))}
           {inlineSecrets.map((secret) => (
             <div key={secret.location} className="break-words text-[12px] text-tx-2">
               {secret.layer}

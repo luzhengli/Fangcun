@@ -29,6 +29,8 @@ export interface ContextListProps {
   stale: boolean;
   filter: FilterKind;
   query: string;
+  /** 「待处理」现在还算不出来时的原因。 */
+  issuesUnknown: string | null;
   onClearFilter: () => void;
 }
 
@@ -44,6 +46,7 @@ export function ContextList({
   stale,
   filter,
   query,
+  issuesUnknown,
   onClearFilter,
 }: ContextListProps) {
   const list = useListKeys();
@@ -173,6 +176,8 @@ export function ContextList({
           title={
             q ? (
               `没有匹配「${q}」的项`
+            ) : filter === "issues" && issuesUnknown ? (
+              issuesUnknown
             ) : filter === "issues" ? (
               <>
                 <span className="block">没有待处理的项</span>
