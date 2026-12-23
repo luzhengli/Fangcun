@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -324,10 +324,12 @@ pub(crate) struct JournalSnapshot {
     pub records: Vec<Record>,
     has_kind_mask: u16,
     token_index: HashMap<String, Vec<usize>>,
+    /// 读记录文件时跳过的坏行数。
+    pub skipped: usize,
 }
 
 impl JournalSnapshot {
-    fn build(persisted: &[Record], memory: &[Record]) -> Self {
+    fn build(persisted: &[Record], memory: &[Record], skipped: usize) -> Self {
         let mut records = Vec::with_capacity(persisted.len() + memory.len());
         records.extend(persisted.iter().cloned());
         records.extend(memory.iter().cloned());
@@ -361,6 +363,7 @@ impl JournalSnapshot {
             records,
             has_kind_mask,
             token_index,
+            skipped,
         }
     }
 
@@ -389,6 +392,7 @@ struct CachedJournal {
     file_stamp: Option<FileStamp>,
     memory_version: u64,
     persisted_raw: Vec<Record>,
+    skipped: usize,
     snapshot: Arc<JournalSnapshot>,
 }
 
@@ -448,16 +452,19 @@ impl Journal {
             return Ok(Arc::clone(&cached.snapshot));
         }
 
-        let persisted_raw = match guard.as_ref() {
-            Some(cached) if cached.file_stamp == file_stamp => cached.persisted_raw.clone(),
+        let (persisted_raw, skipped) = match guard.as_ref() {
+            Some(cached) if cached.file_stamp == file_stamp => {
+                (cached.persisted_raw.clone(), cached.skipped)
+            }
             _ => self.persisted()?,
         };
         let memory = self.memory.lock().map(|m| m.clone()).unwrap_or_default();
-        let snapshot = Arc::new(JournalSnapshot::build(&persisted_raw, &memory));
+        let snapshot = Arc::new(JournalSnapshot::build(&persisted_raw, &memory, skipped));
         *guard = Some(CachedJournal {
             file_stamp,
             memory_version: mem_ver,
             persisted_raw,
+            skipped,
             snapshot: Arc::clone(&snapshot),
         });
         Ok(snapshot)
@@ -548,12 +555,17 @@ impl Journal {
             message: e.to_string(),
         })?;
         line.push('\n');
-        let written = line.len() as u64;
         let mut file = fs::OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(&self.file)
             .map_err(io(&self.file))?;
+        // 上次写到一半中断时文件末尾没有换行：先断开，免得这条和半行连成一行。
+        if ends_mid_line(&mut file).map_err(io(&self.file))? {
+            line.insert(0, '\n');
+        }
+        let written = line.len() as u64;
         file.write_all(line.as_bytes()).map_err(io(&self.file))?;
         drop(file);
 
@@ -572,7 +584,11 @@ impl Journal {
                 let memory = self.memory.lock().map(|m| m.clone()).unwrap_or_default();
                 cached.file_stamp = new_stamp;
                 cached.memory_version = mem_ver;
-                cached.snapshot = Arc::new(JournalSnapshot::build(&cached.persisted_raw, &memory));
+                cached.snapshot = Arc::new(JournalSnapshot::build(
+                    &cached.persisted_raw,
+                    &memory,
+                    cached.skipped,
+                ));
             } else {
                 *guard = None;
             }
@@ -580,27 +596,41 @@ impl Journal {
         Ok(())
     }
 
-    fn persisted(&self) -> Result<Vec<Record>> {
-        let Ok(file) = fs::File::open(&self.file) else {
-            return Ok(Vec::new());
+    /// 读记录文件：返回读得出的记录和跳过的坏行数。一行坏掉（写到一半中断、被改坏）
+    /// 不影响其余记录。
+    fn persisted(&self) -> Result<(Vec<Record>, usize)> {
+        let Ok(bytes) = fs::read(&self.file) else {
+            return Ok((Vec::new(), 0));
         };
         let mut out = Vec::new();
-        for (index, line) in BufReader::new(file).lines().enumerate() {
-            let line = line.map_err(|source| Error::Io {
-                path: self.file.clone(),
-                source,
-            })?;
-            if line.trim().is_empty() {
+        let mut skipped = 0;
+        for line in bytes.split(|b| *b == b'\n') {
+            if line.trim_ascii().is_empty() {
                 continue;
             }
-            let record = serde_json::from_str(&line).map_err(|e| Error::Parse {
-                origin: format!("{} 第 {} 行", self.file.display(), index + 1),
-                message: e.to_string(),
-            })?;
-            out.push(record);
+            match serde_json::from_slice(line) {
+                Ok(record) => out.push(record),
+                Err(_) => skipped += 1,
+            }
         }
-        Ok(out)
+        Ok((out, skipped))
     }
+
+    /// 记录文件里读不出来、被跳过的行数。
+    pub fn skipped_lines(&self) -> Result<usize> {
+        Ok(self.read_snapshot()?.skipped)
+    }
+}
+
+/// 文件非空且不以换行结尾。
+fn ends_mid_line(file: &mut fs::File) -> std::io::Result<bool> {
+    if file.seek(SeekFrom::End(0))? == 0 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8; 1];
+    file.read_exact(&mut last)?;
+    Ok(last[0] != b'\n')
 }
 
 #[cfg(test)]

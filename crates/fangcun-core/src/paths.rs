@@ -74,6 +74,11 @@ impl FangcunHome {
         self.root.join("projects.toml")
     }
 
+    /// 跨进程写锁（`process_lock`）用的空文件。
+    pub fn lock_file(&self) -> PathBuf {
+        self.root.join("lock")
+    }
+
     /// 本地来源表（F2）：`local:<名字>` 对应的目录。
     pub fn sources_file(&self) -> PathBuf {
         self.root.join("sources.toml")
