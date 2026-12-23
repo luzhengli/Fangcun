@@ -23,6 +23,10 @@ id = "claude-code"             # 与 fangcun.toml 里 targets 的写法一致
 name = "Claude Code"           # 界面上显示的名字
 support = "full"               # full：完整支持。scan-only：只读扫描
 
+[detect]                       # 可选。任一目录存在或任一命令可执行就算「检测到」；不写按没检测到处理，不参与「分发不齐」
+dirs = ["~/.claude/projects"]  # 只写工具自己生成、别的工具和方寸都不会建的目录
+commands = ["claude"]          # 在 PATH、/opt/homebrew/bin、/usr/local/bin、~/.local/bin 里找，只看存在且可执行，不运行
+
 [capabilities]                 # 每一项都可省略，省略表示还没核实，界面按「未知」处理
 follows-symlinks = true        # 是否跟随软链
 project-mcp = true             # 是否支持项目级 MCP

@@ -370,8 +370,13 @@ impl Kernel {
             };
             if row.in_library && row.status == GlobalStatus::UnknownSource {
                 let used = usize::try_from(row.used_by.unwrap_or(0)).unwrap_or(0);
-                row.status = crate::global::status_for(used, total);
+                let has_usage = crate::global::has_usage(&scan, &overview.tool);
+                row.status = crate::global::status_with_usage(used, total, has_usage);
                 row.advice = match row.status {
+                    GlobalStatus::NoUsageData => {
+                        "已纳入本机技能库。没有近 30 天的会话记录，说不出有没有项目用到。"
+                            .to_owned()
+                    }
                     GlobalStatus::NeverUsed => {
                         "已纳入本机技能库，近 30 天没有项目触发。可安全从全局移除。".to_owned()
                     }

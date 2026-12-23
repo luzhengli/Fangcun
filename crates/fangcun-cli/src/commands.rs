@@ -664,6 +664,11 @@ fn category_name(category: FindingCategory) -> &'static str {
         FindingCategory::Detached => "脱节",
         FindingCategory::Secret => "密钥",
         FindingCategory::InvalidRule => "规则配置有误",
+        FindingCategory::Drift => "本地已改",
+        FindingCategory::Update => "可更新",
+        FindingCategory::Conflict => "同名冲突",
+        FindingCategory::Truncated => "超长截断",
+        FindingCategory::Unreadable => "读不出来",
     }
 }
 

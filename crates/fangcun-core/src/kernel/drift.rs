@@ -587,7 +587,7 @@ impl Kernel {
         Ok(events)
     }
 
-    /// 供 `log` / `pending_count` 等读路径调用：监听器在线且漂移缓存已预热时直接读缓存（O(1)），
+    /// 供 `log` / `overview` 等读路径调用：监听器在线且漂移缓存已预热时直接读缓存（O(1)），
     /// 否则执行一次全量检测并复用检测结果，避免二次哈希与重复读台账。
     pub(super) fn ensure_drifts_for_read(&self) -> Result<DriftMap> {
         if self.watcher_active.load(Ordering::Acquire) {
@@ -989,94 +989,6 @@ impl Kernel {
                 record.status = RecordStatus::Recorded;
             }
         }
-    }
-
-    /// 零拷贝统计结算后仍为 `Pending` 的记录数（供侧栏 `overview` 使用，不克隆整份记录表）。
-    pub(super) fn count_settled_pending(
-        &self,
-        records: &[Record],
-        precomputed_drifts: Option<&HashMap<PathBuf, Vec<Drifted>>>,
-    ) -> usize {
-        let mut total_pending = 0usize;
-        let mut has_pending_drift = false;
-        let mut has_pending_updatable = false;
-        for r in records {
-            if r.status != RecordStatus::Pending {
-                continue;
-            }
-            total_pending += 1;
-            if r.subject.is_none() {
-                continue;
-            }
-            match r.kind {
-                RecordKind::Drift => has_pending_drift = true,
-                RecordKind::Updatable => has_pending_updatable = true,
-                _ => {}
-            }
-        }
-        if total_pending == 0 || (!has_pending_drift && !has_pending_updatable) {
-            return total_pending;
-        }
-
-        let mut canon_cache: HashMap<String, PathBuf> = HashMap::new();
-        let newest_live = if has_pending_drift {
-            build_newest_live_map(records, &mut canon_cache)
-        } else {
-            HashMap::new()
-        };
-        let upstream =
-            has_pending_updatable.then(|| UpstreamState::load(&self.home).unwrap_or_default());
-        let mut locks = LockCache::default();
-        let mut extra_drifts: HashMap<PathBuf, Vec<Drifted>> = HashMap::new();
-        let mut updatable_memo: HashMap<(String, String), bool> = HashMap::new();
-
-        let mut count = 0usize;
-        for record in records {
-            if record.status != RecordStatus::Pending {
-                continue;
-            }
-            let Some(subject) = &record.subject else {
-                count += 1;
-                continue;
-            };
-            let still = match record.kind {
-                RecordKind::Drift => record.project.as_ref().is_some_and(|p| {
-                    let canon = cached_canonical(&p.0, &mut canon_cache);
-                    let is_newest = newest_live
-                        .get(&(canon.clone(), subject.asset.clone()))
-                        .and_then(|id| id.as_deref())
-                        == Some(record.id.as_str());
-                    if !is_newest {
-                        return false;
-                    }
-                    let drifted =
-                        if let Some(found) = precomputed_drifts.and_then(|m| m.get(&canon)) {
-                            found
-                        } else {
-                            extra_drifts
-                                .entry(canon)
-                                .or_insert_with(|| self.drifts(Path::new(&p.0)).unwrap_or_default())
-                        };
-                    drifted.iter().any(|d| d.asset == subject.asset)
-                }),
-                RecordKind::Updatable => subject.version.as_deref().is_some_and(|to| {
-                    let key = (subject.asset.clone(), to.to_owned());
-                    if let Some(&hit) = updatable_memo.get(&key) {
-                        return hit;
-                    }
-                    let live = upstream
-                        .as_ref()
-                        .is_some_and(|u| u.has_live_cached(&subject.asset, to, &mut locks));
-                    updatable_memo.insert(key, live);
-                    live
-                }),
-                _ => true,
-            };
-            if still {
-                count += 1;
-            }
-        }
-        count
     }
 }
 

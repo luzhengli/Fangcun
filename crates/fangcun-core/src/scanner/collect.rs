@@ -20,7 +20,9 @@ use crate::adapter::{
 };
 use crate::estimator::{estimate_text, skill_listing};
 use crate::model::{ContentHash, ObservedKind, RuleTrigger, Scope, TokenEstimate, ToolId};
-use crate::secrets::{SecretValue, looks_like_secret_in_container};
+use crate::secrets::{
+    SecretValue, args_contain_secret, looks_like_secret, looks_like_secret_in_container,
+};
 
 type ConfigCache = RwLock<HashMap<(PathBuf, bool), Option<Arc<serde_json::Value>>>>;
 
@@ -39,6 +41,8 @@ pub(crate) struct ScanContext {
     canonicals: RwLock<HashMap<PathBuf, PathBuf>>,
     /// `real_dir` → `Some(meta)` 表示有有效 `SKILL.md`，`None` 表示不含或读不到。
     skill_docs: RwLock<HashMap<PathBuf, Option<SkillDocMeta>>>,
+    /// 在那里但读不出来的文件 → 原因。原因是固定的几句，不带文件内容。
+    unreadable: RwLock<BTreeMap<PathBuf, &'static str>>,
     defer_hash: bool,
 }
 
@@ -49,6 +53,7 @@ impl ScanContext {
             configs: RwLock::new(HashMap::new()),
             canonicals: RwLock::new(HashMap::new()),
             skill_docs: RwLock::new(HashMap::new()),
+            unreadable: RwLock::new(BTreeMap::new()),
             defer_hash: false,
         }
     }
@@ -92,11 +97,56 @@ impl ScanContext {
             return hit.clone();
         }
         let parsed = read_config(path, toml_format).map(Arc::new);
+        if parsed.is_none() {
+            match fs::read_to_string(path) {
+                // 空文件不算坏：里面本来就没有要读的。
+                Ok(text) if text.trim().is_empty() => {}
+                Ok(_) => self.mark_unreadable(path, "格式解析失败"),
+                Err(e) => self.mark_read_error(path, &e),
+            }
+        }
         self.configs
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key, parsed.clone());
         parsed
+    }
+
+    fn mark_unreadable(&self, path: &Path, reason: &'static str) {
+        self.unreadable
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(path.to_path_buf(), reason);
+    }
+
+    /// 读文件出错时记下原因。不存在的不记，除非它是一个指向不了任何东西的软链。
+    fn mark_read_error(&self, path: &Path, error: &std::io::Error) {
+        use std::io::ErrorKind;
+        let linked = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+        let reason = match error.kind() {
+            ErrorKind::NotFound if linked => "软链指向的位置不存在",
+            ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::IsADirectory => return,
+            ErrorKind::InvalidData => "不是 UTF-8 文本",
+            ErrorKind::PermissionDenied => "没有读取权限",
+            _ if linked => "软链成环或打不开",
+            _ => "读取失败",
+        };
+        self.mark_unreadable(path, reason);
+    }
+
+    fn read_text(&self, path: &Path) -> Option<String> {
+        fs::read_to_string(path)
+            .map_err(|e| self.mark_read_error(path, &e))
+            .ok()
+    }
+
+    pub(crate) fn take_unreadable(&self) -> BTreeMap<PathBuf, &'static str> {
+        std::mem::take(
+            &mut *self
+                .unreadable
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// 读一个已规范化目录的 `SKILL.md` 元数据，同 `real_dir` 跨适配器只读一次。
@@ -109,8 +159,8 @@ impl ScanContext {
         {
             return hit.clone();
         }
-        let parsed = fs::read_to_string(real_dir.join("SKILL.md"))
-            .ok()
+        let parsed = self
+            .read_text(&real_dir.join("SKILL.md"))
             .map(|text| SkillDocMeta {
                 description: frontmatter_value(&text, "description"),
                 disable_model_invocation: frontmatter_value(&text, "disable-model-invocation")
@@ -266,6 +316,41 @@ impl McpEntry {
     pub fn has_plaintext_secret(&self) -> bool {
         !self.plaintext_secret_fields().is_empty()
     }
+
+    /// 启动参数和地址里的明文凭据。只返回字段位置（`args[1]`、`url`），绝不返回值。
+    /// 密钥迁移动不了这两处，所以和 [`McpEntry::plaintext_secret_fields`] 分开。
+    pub fn inline_secret_fields(&self) -> Vec<String> {
+        let mut found = BTreeSet::new();
+        for (index, arg) in self.args.iter().enumerate() {
+            if args_contain_secret(std::slice::from_ref(arg)) || url_has_secret(arg) {
+                found.insert(index);
+            } else if let Some(next) = self.args.get(index + 1)
+                && !args_contain_secret(std::slice::from_ref(next))
+                && args_contain_secret(&self.args[index..=index + 1])
+            {
+                found.insert(index + 1);
+            }
+        }
+        let mut out: Vec<String> = found.into_iter().map(|i| format!("args[{i}]")).collect();
+        if self.url.as_deref().is_some_and(url_has_secret) {
+            out.push("url".to_owned());
+        }
+        out
+    }
+}
+
+/// 地址里带账号口令，或查询串里有密钥。
+fn url_has_secret(url: &str) -> bool {
+    if !url.contains("://") {
+        return false;
+    }
+    let query = url.split_once('?').map_or("", |(_, q)| q);
+    let query = query.split('#').next().unwrap_or_default();
+    looks_like_secret("url", url)
+        || query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .any(|(key, value)| looks_like_secret(key, value))
 }
 
 /// 「其他加载项」里的一项。
@@ -851,8 +936,12 @@ fn read_skill_dir(
     ctx: &ScanContext,
     out: &mut Vec<SkillCopy>,
 ) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            ctx.mark_read_error(dir, &e);
+            return;
+        }
     };
     let mut entries: Vec<_> = entries.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
@@ -863,6 +952,13 @@ fn read_skill_dir(
         scope == Scope::Global && super::fsutil::dir_has_symlink_ancestor(dir, home);
     for entry in entries {
         let path = entry.path();
+        // 指不到东西的软链（成环、目标没了）：列出来，不静默丢。
+        if entry.file_type().is_ok_and(|t| t.is_symlink())
+            && let Err(e) = fs::metadata(&path)
+        {
+            ctx.mark_read_error(&path, &e);
+            continue;
+        }
         let real_dir = ctx.canonical(&path);
         let Some(meta) = ctx.skill_meta(&real_dir) else {
             continue;
@@ -970,7 +1066,7 @@ fn read_instructions(
         if out.iter().any(|existing| existing.real_path == real_path) {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
+        let Some(text) = ctx.read_text(&path) else {
             continue;
         };
         let (imports, imported_text) = collect_imported_text(
@@ -1082,7 +1178,7 @@ fn read_rules(
             if out.iter().any(|existing| existing.real_path == real_path) {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(&path) else {
+            let Some(text) = ctx.read_text(&path) else {
                 continue;
             };
             let name = match project {
@@ -1314,7 +1410,8 @@ fn pick(
     above: bool,
 ) {
     for (path, label) in candidates {
-        let non_empty = fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0);
+        let meta = fs::metadata(path).map_err(|e| ctx.mark_read_error(path, &e));
+        let non_empty = meta.is_ok_and(|m| m.is_file() && m.len() > 0);
         if !non_empty {
             continue;
         }
@@ -1434,15 +1531,13 @@ fn read_mcp(
                     .collect()
             })
             .unwrap_or_default();
-        let headers = server
-            .get("headers")
-            .and_then(|v| v.as_object())
-            .map(|o| {
-                o.iter()
-                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Codex 的静态请求头写在 `http_headers`。
+        let headers = ["headers", "http_headers"]
+            .into_iter()
+            .filter_map(|table| server.get(table).and_then(|v| v.as_object()))
+            .flatten()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
+            .collect();
         let oauth_client_secret = server
             .pointer("/oauth/clientSecret")
             .and_then(|v| v.as_str())

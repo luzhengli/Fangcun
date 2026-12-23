@@ -11,6 +11,10 @@ id = "windsurf"
 name = "Windsurf"
 support = "scan-only"
 
+[detect]
+dirs = ["~/Library/Application Support/Windsurf"]
+commands = ["windsurf", "devin"]
+
 [[skills]]
 scope = "global"
 path = "~/.config/devin/skills"
