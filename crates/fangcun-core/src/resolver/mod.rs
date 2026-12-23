@@ -1146,28 +1146,29 @@ fn single_global(
 /// MCP 启动命令或远程地址的展示文本，自动脱敏内嵌凭据（URL userinfo / query 密钥 / CLI 参数，N14）。
 pub fn mcp_command(entry: &McpEntry) -> Option<String> {
     match (&entry.command, &entry.url) {
-        (Some(command), _) => {
-            let mut parts: Vec<String> = Vec::with_capacity(entry.args.len() + 1);
-            parts.push(redact_command_token(command));
-            let mut redact_next = false;
-            for arg in &entry.args {
-                if redact_next {
-                    parts.push(crate::secrets::REDACTED_PLACEHOLDER.to_owned());
-                    redact_next = false;
-                    continue;
-                }
-                if is_secret_flag(arg) {
-                    parts.push(arg.clone());
-                    redact_next = true;
-                } else {
-                    parts.push(redact_command_token(arg));
-                }
-            }
-            Some(parts.join(" "))
-        }
+        (Some(command), _) => Some(command_text(command, &entry.args)),
         (None, Some(url)) => Some(redact_url(url)),
         _ => None,
     }
+}
+
+/// 启动命令加参数的展示文本，凭据换成占位。给界面、命令行看的命令一律经这里。
+pub(crate) fn command_text(command: &str, args: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(args.len() + 1);
+    parts.push(redact_command_token(command));
+    let mut redact_next = false;
+    for arg in args {
+        if redact_next {
+            parts.push(crate::secrets::REDACTED_PLACEHOLDER.to_owned());
+            redact_next = false;
+        } else if is_secret_flag(arg) {
+            parts.push(arg.clone());
+            redact_next = true;
+        } else {
+            parts.push(redact_command_token(arg));
+        }
+    }
+    parts.join(" ")
 }
 
 fn is_secret_flag(arg: &str) -> bool {

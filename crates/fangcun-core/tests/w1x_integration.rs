@@ -57,3 +57,59 @@ fn an_unreadable_gitignore_is_never_overwritten() {
     let error = result.unwrap_err().to_string();
     assert!(error.contains(".gitignore"), "{error}");
 }
+
+/// 启动参数、网址里的凭据不出现在任何一个查询的返回里（规则 9）：界面不显示也不行，值不该过 IPC。
+#[test]
+fn credentials_in_mcp_args_and_urls_never_leave_the_kernel() {
+    let f = Fixture::new("x-redact");
+    let root = f.project("demo", "\"claude-code\"", SyncMode::Link);
+    let token = ["ghp_", "0123456789abcdefghijABCDEFGHIJ012345"].concat();
+    let servers = serde_json::json!({ "mcpServers": {
+        "flagged": { "command": "npx", "args": ["-y", "server", "--token", token] },
+        "joined": { "command": "npx", "args": [format!("--api-key={token}")] },
+        "remote": { "type": "http", "url": format!("https://example.com/mcp?token={token}") },
+    }});
+    fs::write(f.home.join(".claude.json"), servers.to_string()).unwrap();
+    fs::write(root.join(".mcp.json"), servers.to_string()).unwrap();
+
+    let kernel = f.kernel(&[&root]);
+    let tool = fangcun_core::model::ToolId("claude-code".to_owned());
+    let library = serde_json::to_string(&kernel.library_overview().unwrap()).unwrap();
+    assert!(
+        library.contains("flagged") && library.contains("remote"),
+        "没扫到，测试不成立"
+    );
+    let replies = [
+        ("library_overview", library),
+        (
+            "global_overview",
+            serde_json::to_string(&kernel.global_overview(&tool).unwrap()).unwrap(),
+        ),
+        (
+            "effective_context",
+            serde_json::to_string(&kernel.effective_context(&root, &tool).unwrap()).unwrap(),
+        ),
+        (
+            "search_assets",
+            serde_json::to_string(&kernel.search_assets("", false).unwrap()).unwrap(),
+        ),
+        (
+            "doctor",
+            serde_json::to_string(&kernel.doctor().unwrap()).unwrap(),
+        ),
+        (
+            "why",
+            serde_json::to_string(&kernel.why(Some(&root), "flagged").unwrap()).unwrap(),
+        ),
+        (
+            "log",
+            serde_json::to_string(&kernel.log(&Default::default()).unwrap()).unwrap(),
+        ),
+    ];
+    let leaked: Vec<&str> = replies
+        .iter()
+        .filter(|(_, json)| json.contains(&token))
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(leaked.is_empty(), "这些查询带出了凭据：{leaked:?}");
+}
