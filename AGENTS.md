@@ -177,11 +177,11 @@
 
 ### Computer use（通用）
 
-- 操控桌面/GUI（浏览器点击/输入/截图、系统设置、Finder 等）**必须调用本机 Codex CLI 且固定 `gpt-6.1-terra`**；Claude Code 不得用自身 computer-use/浏览器工具代替。
-- 思考级别固定 `max`（用户指定）；只观察用 `-s read-only`，需落盘证据用 `-s workspace-write` 并限定证据目录：
+- 操控桌面/GUI（点击、输入、截图、系统设置、Finder 等）**必须调用本机 Antigravity 命令行 `agy`，型号固定 `gemini-4-neon-high`**（2026-12-23 人定，取代 Codex）；Claude Code 不得用自身 computer-use/浏览器工具代替。
+- 要先打开 Antigravity 应用并由人授予桌面权限。只在隔离的测试数据上操作，截图会发给 Google，画面里不能有密钥和真实配置：
   ```sh
-  codex exec -m gpt-6.1-terra -c model_reasoning_effort="max" -s workspace-write -C "$PWD" \
-    -o <证据目录>/codex-last-message.md "<任务书>" < /dev/null
+  agy --model gemini-4-neon-high --print-timeout 30m -p "<任务书>" < /dev/null
   ```
-  不接 `< /dev/null` 会卡在读标准输入。任务书写明「只写证据目录，不改仓库文件」，其余见 `docs/WORKFLOW.md`「任务书」。
-- 同时仅一个负责人操作桌面；无头脚本（check/Playwright）不算 computer use。Codex 或该模型不可用时停止并报告。
+  任务书写明「只写证据目录，不改仓库文件」，其余见 `docs/WORKFLOW.md`「任务书」。不加 `--dangerously-skip-permissions`。
+- 同时仅一个负责人操作桌面；无头脚本（check/Playwright）不算 computer use。`agy` 或该模型不可用时停止并报告。
+- 产品文案（界面文字、报错、README）由同一型号起草，主会话按固定术语和事实核对后才落盘。

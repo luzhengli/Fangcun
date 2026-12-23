@@ -1,7 +1,8 @@
 //! 更新（F6、6.3、6.7、M1-16）：上游检查、可更新的项、升级。
 //!
 //! - **上游检查**：已登记项目锁里有提交的 skill（GitHub、有 git 的本地来源），跟随分支的取那个分支
-//!   最新的提交，否则取默认分支最新的提交；内容哈希和锁里的不同就是「可更新」。结果存在
+//!   最新的提交，否则取默认分支最新的提交；没写版本的本地来源直接比来源目录现在的内容（开发模式的
+//!   项不比）。内容哈希和锁里的不同就是「可更新」。结果和没查到的来源存在
 //!   `~/.fangcun/state/upstream.toml`，新出现的版本各记一条待处理（触发方「上游检查」）。
 //!   桌面应用启动时查一次，之后只在手动触发时查（9.3）。
 //! - **升级**：锁换到那一版（`pin` 的项清单里的 `pin` 一起改），再同步。可以连带其他项目，
@@ -17,7 +18,8 @@ use super::Kernel;
 use crate::journal::{Record, RecordKind, RecordStatus, Subject, Trigger};
 use crate::library::Library;
 use crate::library::diff;
-use crate::manifest::Lock;
+use crate::library::source::{Source, Sources};
+use crate::manifest::{Lock, LockedSkill, Project};
 use crate::materializer::{ChangePlan, PlanBuilder, SnapshotScope};
 use crate::model::{PlanNote, ProjectId, SourceRef, Timestamp, VersionPolicy};
 use crate::paths::FangcunHome;
@@ -30,6 +32,9 @@ use crate::{Error, Result};
 pub(crate) struct UpstreamState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<Timestamp>,
+    /// 上次没查到的来源和原因。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
     #[serde(default, rename = "entry", skip_serializing_if = "Vec::is_empty")]
     pub entries: Vec<UpstreamEntry>,
 }
@@ -44,10 +49,19 @@ pub(crate) struct UpstreamEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<String>,
     pub from_hash: String,
+    /// 锁里的版本号：提交，没有提交时是内容哈希。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_commit: Option<String>,
+    /// 新版本号：提交。来源目录里还没提交时是内容哈希，和 `to_hash` 一样。
     pub to_commit: String,
     pub to_hash: String,
+}
+
+impl UpstreamEntry {
+    /// 新版本对应的提交。
+    fn commit(&self) -> Option<&str> {
+        (self.to_commit != self.to_hash).then_some(self.to_commit.as_str())
+    }
 }
 
 /// 单次用例内的 `fangcun.lock` 与真实路径缓存，避免循环中重复读取同一个项目的锁和重复 `canonicalize`。
@@ -188,7 +202,154 @@ fn short(commit: &str) -> String {
     crate::scanner::short_hash(commit)
 }
 
+/// 升级时一个项目的一项为什么会被跳过。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum UpdateBlock {
+    /// 有还没处理的本地改动。
+    LocalChanges,
+    /// 开发模式：本机直接链到来源目录。
+    DevMode,
+    /// 没有可升级的版本：已经升过，或还没做上游检查。
+    NoUpdate,
+    /// 版本固定在套装里，要改套装。
+    Bundle,
+    /// 新版本在资产库里取不到：看不到差异和脚本，不升。
+    Unavailable,
+}
+
+impl UpdateBlock {
+    /// `project`、`asset` 是项目名和资产名。
+    fn note(self, project: &str, asset: &str) -> PlanNote {
+        match self {
+            Self::LocalChanges => PlanNote::warning(format!(
+                "{project}：{asset} 存在未处理的本地修改，跳过升级以保护你的改动，请先处理本地修改"
+            )),
+            Self::DevMode => PlanNote::info(format!(
+                "{project}：{asset} 在开发模式下直接用本地来源目录，跳过升级"
+            )),
+            Self::NoUpdate => PlanNote::info(format!(
+                "{project}：{asset} 现在没有可升级的版本（已经升过，或要先做上游检查）"
+            )),
+            Self::Bundle => PlanNote::warning(format!(
+                "{project}：{asset} 固定在套装里的版本，升级要改套装，这次没有升"
+            )),
+            Self::Unavailable => PlanNote::warning(format!(
+                "{project}：{asset} 取不到新版本内容，这次没有升。重新检查上游后再试"
+            )),
+        }
+    }
+}
+
+/// 资产库里某个版本的正本目录；取不回时为空。
+fn object_of(library: &Library, hash: &str) -> Option<PathBuf> {
+    library
+        .locate(&crate::model::ContentHash(hash.to_owned()))
+        .ok()
+        .flatten()
+}
+
+/// 两个版本的差异。旧版本取不回时按「全部新增」算，里面的脚本照样标出来；
+/// 新版本也取不到时为空（这一项升级会被拦下）。
+fn version_diff(library: &Library, from: &str, to: &str) -> Vec<diff::FileDiff> {
+    object_of(library, to)
+        .map(|new| diff::diff_dirs(object_of(library, from).as_deref(), &new))
+        .unwrap_or_default()
+}
+
+/// 这个项目的这一项升不升得了。`dev` 是开发模式的项，`drifted` 是有本地改动的项。
+fn update_block(
+    project: &Project,
+    asset: &str,
+    entry: Option<&UpstreamEntry>,
+    library: &Library,
+    locked: Option<&LockedSkill>,
+    dev: &[String],
+    drifted: &BTreeSet<String>,
+) -> Option<UpdateBlock> {
+    if drifted.contains(asset) {
+        return Some(UpdateBlock::LocalChanges);
+    }
+    if dev.iter().any(|d| d == asset) {
+        return Some(UpdateBlock::DevMode);
+    }
+    let (Some(entry), Some(locked)) = (entry, locked) else {
+        return Some(UpdateBlock::NoUpdate);
+    };
+    if object_of(library, &entry.to_hash).is_none() {
+        return Some(UpdateBlock::Unavailable);
+    }
+    (locked.pin.is_some() && !project.manifest.skills.contains_key(asset))
+        .then_some(UpdateBlock::Bundle)
+}
+
+/// 一个项目升级的结果。
+pub(crate) struct Upgraded {
+    /// 升了的项在计划里的写法，例如「tdd a1b2c3 → b7e9f0」。
+    pub rows: Vec<String>,
+    /// 升了哪几项。
+    pub assets: Vec<String>,
+    /// 跳过的项和原因（和计划上方的提示同一句话）。
+    pub skipped: Vec<String>,
+}
+
+/// 一项跟着本地来源目录走（`local:`，没写 `pin`、`track`）。
+fn follows_working_tree(locked: &LockedSkill) -> bool {
+    locked.pin.is_none()
+        && locked.track.is_none()
+        && matches!(
+            Source::parse(&SourceRef(locked.source.clone())),
+            Ok(Source::Local { .. })
+        )
+}
+
+/// 一项在来源那边的新版本（版本号，内容哈希）；没有时为空。
+fn newer_version(
+    sources: &Sources,
+    library: &Library,
+    asset: &str,
+    locked: &LockedSkill,
+) -> Result<Option<(String, String)>> {
+    let source = SourceRef(locked.source.clone());
+    if follows_working_tree(locked) {
+        let tree = sources.working_tree(&source, asset, None, Some(&locked.path))?;
+        if tree.hash == locked.hash {
+            return Ok(None);
+        }
+        let resolved =
+            sources.resolve_skill(library, asset, &source, None, Some(tree.path.as_str()))?;
+        let hash = resolved.version.hash.0;
+        return Ok(Some((
+            resolved.commit.unwrap_or_else(|| hash.clone()),
+            hash,
+        )));
+    }
+    let to = sources.upstream_commit(&source, locked.track.as_deref())?;
+    if locked.commit.as_deref() == Some(to.as_str()) {
+        return Ok(None);
+    }
+    let resolved = sources.resolve_skill(
+        library,
+        asset,
+        &source,
+        Some(&VersionPolicy::Pin(to.clone())),
+        Some(&locked.path),
+    )?;
+    Ok((resolved.version.hash != locked.hash).then_some((to, resolved.version.hash.0)))
+}
+
 impl Kernel {
+    /// 上次上游检查的时间。从没查过时为空，和「查过、没有更新」区分开。
+    pub fn last_upstream_check(&self) -> Result<Option<Timestamp>> {
+        Ok(UpstreamState::load(&self.home)?.checked)
+    }
+
+    /// 上次上游检查没查到的来源和原因。
+    pub fn upstream_errors(&self) -> Result<Vec<String>> {
+        Ok(UpstreamState::load(&self.home)?.errors)
+    }
+
     /// 上游检查（M1-16、QA-10）。会联网拉 GitHub 来源并写 `upstream.toml` / 缓存，只读模式下严禁写入。
     pub fn check_upstream(&self) -> Result<UpstreamReport> {
         self.require_write("check_upstream")?;
@@ -197,7 +358,7 @@ impl Kernel {
         let old = UpstreamState::load(&self.home).unwrap_or_default();
         let mut state = UpstreamState {
             checked: Some(Timestamp::now()),
-            entries: Vec::new(),
+            ..UpstreamState::default()
         };
         let mut errors = BTreeSet::new();
         // 同一个来源、目录、约束、起点只查一次。
@@ -206,10 +367,17 @@ impl Kernel {
             let Ok(Some(lock)) = Lock::load(&registered.path) else {
                 continue;
             };
+            // 清单读不出来时照常查：开发模式按没开处理。
+            let dev = crate::manifest::load_project(&registered.path, &self.home)
+                .ok()
+                .flatten()
+                .map(|p| p.local_declarations().dev)
+                .unwrap_or_default();
             for (asset, locked) in &lock.skills {
-                let Some(from_commit) = locked.commit.clone() else {
+                let follows = follows_working_tree(locked);
+                if follows && dev.contains(asset) || !follows && locked.commit.is_none() {
                     continue;
-                };
+                }
                 let key = (
                     locked.source.clone(),
                     locked.path.clone(),
@@ -219,26 +387,11 @@ impl Kernel {
                 let found = match seen.get(&key) {
                     Some(found) => found.clone(),
                     None => {
-                        let source = SourceRef(locked.source.clone());
-                        let found = (|| -> Result<Option<(String, String)>> {
-                            let to = sources.upstream_commit(&source, locked.track.as_deref())?;
-                            if to == from_commit {
-                                return Ok(None);
-                            }
-                            let resolved = sources.resolve_skill(
-                                &library,
-                                asset,
-                                &source,
-                                Some(&VersionPolicy::Pin(to.clone())),
-                                Some(&locked.path),
-                            )?;
-                            Ok((resolved.version.hash != locked.hash)
-                                .then_some((to, resolved.version.hash.0)))
-                        })();
-                        let found = found.unwrap_or_else(|e| {
-                            errors.insert(format!("{asset}（{}）：{e}", locked.source));
-                            None
-                        });
+                        let found = newer_version(&sources, &library, asset, locked)
+                            .unwrap_or_else(|e| {
+                                errors.insert(format!("{asset}（{}）：{e}", locked.source));
+                                None
+                            });
                         seen.insert(key, found.clone());
                         found
                     }
@@ -250,14 +403,24 @@ impl Kernel {
                         source: locked.source.clone(),
                         track: locked.track.clone(),
                         from_hash: locked.hash.0.clone(),
-                        from_commit: Some(from_commit.clone()),
+                        from_commit: Some(
+                            locked
+                                .commit
+                                .clone()
+                                .unwrap_or_else(|| locked.hash.0.clone()),
+                        ),
                         to_commit,
                         to_hash,
                     });
                 }
             }
         }
-        state.save(&self.home)?;
+        state.errors = errors.into_iter().collect();
+        {
+            // 联网查完才拿锁，不让别的进程等网络。
+            let _lock = self.write_lock()?;
+            state.save(&self.home)?;
+        }
 
         // 按资产和目标版本归组；新出现的记一条待处理。
         let mut groups: BTreeMap<(String, String), Vec<&UpstreamEntry>> = BTreeMap::new();
@@ -270,18 +433,7 @@ impl Kernel {
         let mut out = Vec::new();
         for ((asset, to), entries) in groups {
             let first = entries[0];
-            let files = library
-                .locate(&crate::model::ContentHash(first.from_hash.clone()))
-                .ok()
-                .flatten()
-                .zip(
-                    library
-                        .locate(&crate::model::ContentHash(first.to_hash.clone()))
-                        .ok()
-                        .flatten(),
-                )
-                .map(|(a, b)| diff::diff_dirs(Some(&a), &b))
-                .unwrap_or_default();
+            let files = version_diff(&library, &first.from_hash, &first.to_hash);
             let scripts = files.iter().any(|f| f.script);
             let projects: Vec<String> = entries
                 .iter()
@@ -309,8 +461,39 @@ impl Kernel {
         }
         Ok(UpstreamReport {
             items: out,
-            errors: errors.into_iter().collect(),
+            errors: state.errors.clone(),
         })
+    }
+
+    /// 另一个项目的这一项为什么不能一起升，能升时为空。
+    fn blocked_elsewhere(
+        &self,
+        asset: &str,
+        entry: &UpstreamEntry,
+        library: &Library,
+        locks: &mut LockCache,
+    ) -> Option<UpdateBlock> {
+        let root = entry.project.as_path();
+        let project = crate::manifest::load_project(root, &self.home)
+            .ok()
+            .flatten()?;
+        let drifted: BTreeSet<String> = self
+            .drifts_for_read(root)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.asset)
+            .collect();
+        let dev = project.local_declarations().dev;
+        let locked = locks.get(root).and_then(|l| l.skills.get(asset));
+        update_block(
+            &project,
+            asset,
+            Some(entry),
+            library,
+            locked,
+            &dev,
+            &drifted,
+        )
     }
 
     /// 检查器可更新块的数据（复用已加载的上游状态、资产库与锁缓存）。
@@ -331,28 +514,19 @@ impl Kernel {
                 &owned_library
             }
         };
-        let files = match (
-            library
-                .locate(&crate::model::ContentHash(entry.from_hash.clone()))
-                .ok()
-                .flatten(),
-            library
-                .locate(&crate::model::ContentHash(entry.to_hash.clone()))
-                .ok()
-                .flatten(),
-        ) {
-            (Some(a), Some(b)) => diff::diff_dirs(Some(&a), &b),
-            _ => Vec::new(),
-        };
+        let files = version_diff(library, &entry.from_hash, &entry.to_hash);
         let wanted = locks.canonical(root);
         let live: Vec<&UpstreamEntry> = state
             .live_cached(asset, &entry.to_commit, locks)
             .into_iter()
             .filter(|e| e.from_hash == entry.from_hash)
             .collect();
-        let others = live
+        let elsewhere: Vec<&UpstreamEntry> = live
             .into_iter()
             .filter(|e| locks.canonical(&e.project) != wanted)
+            .collect();
+        let others = elsewhere
+            .into_iter()
             .map(|e| {
                 let mode = crate::manifest::project_basics(&e.project)
                     .ok()
@@ -371,6 +545,7 @@ impl Kernel {
                     project: ProjectId(e.project.to_string_lossy().into_owned()),
                     name: crate::scanner::project_name(&e.project),
                     note: format!("{policy} · {mode}"),
+                    blocked: self.blocked_elsewhere(asset, e, library, locks),
                 }
             })
             .collect();
@@ -383,78 +558,82 @@ impl Kernel {
         })
     }
 
-    /// 改清单文本和锁：把这几项换到上游检查查到的那一版。返回计划里的写法，例如「tdd a1b2c3 → b7e9f0」。
-    pub(crate) fn apply_upgrades(
+    /// 改清单文本和锁：把这几项换到上游检查查到的那一版。跳过的项在计划上方各写一条。
+    pub(crate) fn upgrade_lock(
         &self,
         builder: &mut PlanBuilder,
         root: &Path,
-        project: &crate::manifest::Project,
+        project: &Project,
         text: &mut String,
         lock: &mut Lock,
         assets: &[String],
-    ) -> Result<Vec<String>> {
+    ) -> Result<Upgraded> {
+        let mut out = Upgraded {
+            rows: Vec::new(),
+            assets: Vec::new(),
+            skipped: Vec::new(),
+        };
         if assets.is_empty() {
-            return Ok(Vec::new());
+            return Ok(out);
         }
         let state = UpstreamState::load(&self.home)?;
-        let drifted_assets: BTreeSet<String> = self
+        let drifted: BTreeSet<String> = self
             .drifts(root)
             .unwrap_or_default()
             .into_iter()
             .map(|d| d.asset)
             .collect();
+        let dev = project.local_declarations().dev;
+        let name = crate::scanner::project_name(root);
         let mut locks = LockCache::default();
         locks.insert(root, Some(lock.clone()));
-        let mut rows = Vec::new();
+        let library = Library::open(&self.home)?;
         for asset in assets {
-            if drifted_assets.contains(asset) {
-                builder.note(PlanNote::warning(format!(
-                    "{asset} 存在未处理的本地修改，跳过升级以保护你的改动，请先处理本地修改"
-                )));
+            let entry = state.for_project_cached(root, asset, &mut locks);
+            let locked = lock.skills.get(asset);
+            if let Some(why) = update_block(project, asset, entry, &library, locked, &dev, &drifted)
+            {
+                let note = why.note(&name, asset);
+                out.skipped.push(note.text.clone());
+                builder.note(note);
                 continue;
             }
-            let Some(entry) = state.for_project_cached(root, asset, &mut locks) else {
-                builder.note(PlanNote::info(format!(
-                    "{asset} 现在没有可升级的版本（已经升过，或要先做上游检查）"
-                )));
-                continue;
-            };
-            let Some(locked) = lock.skills.get_mut(asset) else {
+            let (Some(entry), Some(locked)) = (entry, lock.skills.get_mut(asset)) else {
                 continue;
             };
             let to = short(&entry.to_commit);
             if locked.pin.is_some() {
-                if !project.manifest.skills.contains_key(asset) {
-                    builder.note(PlanNote::warning(format!(
-                        "{asset} 固定在套装里的版本，升级要改套装，这次没有升"
-                    )));
-                    continue;
-                }
                 *text =
                     crate::manifest::set_skill_pin(crate::paths::MANIFEST_FILE, text, asset, &to)?;
                 locked.pin = Some(to.clone());
             }
-            rows.push(format!(
+            if follows_working_tree(locked) && entry.commit().is_none() {
+                builder.note(PlanNote::info(format!(
+                    "{asset} 的新内容在来源里还没提交，按内容哈希锁定，没有记提交"
+                )));
+            }
+            out.rows.push(format!(
                 "{asset} {} → {to}",
                 entry.from_commit.as_deref().map(short).unwrap_or_default()
             ));
-            locked.commit = Some(entry.to_commit.clone());
+            out.assets.push(asset.clone());
+            locked.commit = entry.commit().map(str::to_owned);
             locked.tag = None;
             locked.hash = crate::model::ContentHash(entry.to_hash.clone());
         }
-        Ok(rows)
+        Ok(out)
     }
 
     /// 把一个项目的几项升到上游检查查到的那一版，填进计划（清单的 pin、锁、同步）。
-    /// 没有可升的项返回 `false`。
-    pub(crate) fn upgrade_into(
+    /// 没有可升的项时 `rows` 为空，什么都不写。
+    pub(crate) fn upgrade_project(
         &self,
         builder: &mut PlanBuilder,
         root: &Path,
         assets: &[String],
         library: &Library,
-        sources: &crate::library::source::Sources,
-    ) -> Result<bool> {
+        sources: &Sources,
+    ) -> Result<Upgraded> {
         let (mut project, mut lock) = self.manifest_and_lock(root)?;
         let manifest_file = root.join(crate::paths::MANIFEST_FILE);
         let original = std::fs::read_to_string(&manifest_file).map_err(|source| Error::Io {
@@ -462,29 +641,30 @@ impl Kernel {
             source,
         })?;
         let mut text = original.clone();
-        let rows = self.apply_upgrades(builder, root, &project, &mut text, &mut lock, assets)?;
-        if rows.is_empty() {
-            return Ok(false);
+        let upgraded = self.upgrade_lock(builder, root, &project, &mut text, &mut lock, assets)?;
+        if upgraded.rows.is_empty() {
+            return Ok(upgraded);
         }
         if text != original {
             project.manifest = crate::manifest::parse_manifest(crate::paths::MANIFEST_FILE, &text)?;
             builder.write_file(
                 &manifest_file,
                 text.into_bytes(),
-                format!("pin 改到 {}", rows.join("、")),
+                format!("pin 改到 {}", upgraded.rows.join("、")),
             )?;
         }
         builder.write_file(
             &root.join(crate::paths::LOCK_FILE),
             lock.to_toml()?.into_bytes(),
-            format!("升级 {}", rows.join("、")),
+            format!("升级 {}", upgraded.rows.join("、")),
         )?;
         self.sync_into(builder, &project, &lock, library, sources, &[])?;
-        Ok(true)
+        Ok(upgraded)
     }
 
     /// `fangcun update [资产] --projects …`：把这些项目的可更新项升级（`asset` 为空表示全部），
-    /// 一份计划，每个项目各留一个快照。`projects` 为空时是命令行的当前项目。
+    /// 一份计划，每个项目各留一个快照。`projects` 为空时是命令行的当前项目。要升的项全部被跳过时
+    /// 返回错误，不出空计划。
     pub fn plan_update(&self, asset: Option<&str>, projects: &[ProjectId]) -> Result<ChangePlan> {
         self.require_write("update")?;
         let roots: Vec<PathBuf> = if projects.is_empty() {
@@ -505,7 +685,8 @@ impl Kernel {
             SnapshotScope::Project(first),
         );
         let mut assets_all = BTreeSet::new();
-        let mut any = false;
+        let mut skipped = Vec::new();
+        let mut upgraded_projects = 0usize;
         let mut locks = LockCache::default();
         for root in &roots {
             let wanted = locks.canonical(root);
@@ -518,10 +699,28 @@ impl Kernel {
                     .map(|e| e.asset.clone())
                     .collect(),
             };
-            if self.upgrade_into(&mut builder, root, &assets, &library, &sources)? {
-                any = true;
-                assets_all.extend(assets);
+            // 点名要升的项目什么可升的都没有，也算跳过。
+            if assets.is_empty() && !projects.is_empty() {
+                let note = PlanNote::info(format!(
+                    "{}：没有可升级的版本（已经升过，或要先做上游检查）",
+                    crate::scanner::project_name(root)
+                ));
+                skipped.push(note.text.clone());
+                builder.note(note);
+                continue;
             }
+            let upgraded = self.upgrade_project(&mut builder, root, &assets, &library, &sources)?;
+            skipped.extend(upgraded.skipped);
+            if !upgraded.rows.is_empty() {
+                upgraded_projects += 1;
+                assets_all.extend(upgraded.assets);
+            }
+        }
+        if upgraded_projects == 0 && !skipped.is_empty() {
+            return Err(Error::Blocked(format!(
+                "没有升级任何项。{}",
+                skipped.join("；")
+            )));
         }
         let names: Vec<String> = assets_all.into_iter().collect();
         if let [one] = names.as_slice() {
@@ -532,10 +731,10 @@ impl Kernel {
             command.push(' ');
             command.push_str(a);
         }
-        let title = match (any, roots.len()) {
-            (false, _) => "没有可升级的项。先运行上游检查（fangcun update --dry-run）".to_owned(),
-            (true, 1) => format!("升级 {}", names.join("、")),
-            (true, n) => format!("升级 {}（{n} 个项目）", names.join("、")),
+        let title = match (upgraded_projects, roots.len()) {
+            (0, _) => "没有可升级的项。先运行上游检查（fangcun update --dry-run）".to_owned(),
+            (_, 1) => format!("升级 {}", names.join("、")),
+            (n, _) => format!("升级 {}（{n} 个项目）", names.join("、")),
         };
         builder.defer_ingests(sources.take_deferred());
         builder.set_title(title);
@@ -567,7 +766,11 @@ fn updatable_record(
         id: format!("updatable-{}-{asset}-{short_to}", at.0),
         at,
         kind: RecordKind::Updatable,
-        title: format!("{asset} 上游有新提交 {short_to}"),
+        title: if entries.iter().all(|e| e.commit().is_none()) {
+            format!("{asset} 来源有新内容 {short_to}")
+        } else {
+            format!("{asset} 上游有新提交 {short_to}")
+        },
         project: match entries {
             [one] => Some(ProjectId(one.project.to_string_lossy().into_owned())),
             _ => None,

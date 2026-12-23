@@ -292,7 +292,7 @@ motion:
 | **浮现气泡 & Toast** | `--pop-bg` / `--pop-tx` / `--pop-sub` / `--pop-border` | `#181817` / `#F2F2F0` / `#A8A8A3` / `rgba(255, 255, 255, 0.13)` | `#262624` / `#F5F5F3` / `#B2B2AC` / `rgba(255, 255, 255, 0.16)` |
 | **气泡内交互** | `--pop-key` / `--pop-code-bg` / `--pop-code-tx` | `#DFDFDC` / `rgba(255, 255, 255, 0.09)` / `#D2F1EC` | `#E6E6E2` / `rgba(255, 255, 255, 0.10)` / `#A7F3E8` |
 | **气泡按钮** | `--pop-btn-bg` / `--pop-btn-hover` / `--pop-btn-border` | `rgba(255, 255, 255, 0.10)` / `rgba(255, 255, 255, 0.20)` / `rgba(255, 255, 255, 0.22)` | `rgba(255, 255, 255, 0.12)` / `rgba(255, 255, 255, 0.22)` / `rgba(255, 255, 255, 0.22)` |
-| **原生 Agent 识别色** | `--tool-cc` / `--tool-agy` | `#D97757`（陶土橙） / `#0F766E`（石青绿） | `#D97757` / `#2DD4BF`（亮青玉） |
+| **原生 Agent 识别色**（界面已停用，见 7.10；token 因守卫测试保留） | `--tool-cc` / `--tool-agy` | `#D97757`（陶土橙） / `#0F766E`（石青绿） | `#D97757` / `#2DD4BF`（亮青玉） |
 
 ---
 
@@ -425,7 +425,8 @@ h-[52px] shrink-0 box-border flex-nowrap items-center border-b border-line bg-gl
 
 - 变体：`primary`（`bg-cta text-on-cta border-cta`，每屏唯一）、`default`（`bg-raised border-line-2 shadow-1`）、`danger`（`bg-raised border-danger-border text-danger`）、`quiet`（透明悬停）、`activeIcon`（`bg-accent-weak border-accent-line text-accent`）。
 - 高度标尺：`default` `h-[28px] px-[11px] text-[12.5px]`、`icon` `h-[28px] w-[28px]`、`sm` `h-[26px] px-[9px] text-[12px]`、`iconSm` `h-[26px] w-[26px]`。
-- 交互反馈：仅做轻盈 `transition-colors duration-fast ease-out-quart`，不做按压缩放形变。
+- 交互反馈：仅做轻盈 `transition-colors duration-fast ease-out-quart`，按下时换底色（`active:bg-fill-2`，主按钮 `active:bg-cta-2`），不做按压缩放形变。
+- 处理中：传 `busy`，按钮禁用、标 `aria-busy`、文字换成进行时（「写入中…」）。不能只变淡。
 
 ### 7.2 `NoticeRow` / `Callout` 提示卡（`components/ui/Badge.tsx` — 取代旧版 3px 左彩条）
 
@@ -462,9 +463,42 @@ h-[52px] shrink-0 box-border flex-nowrap items-center border-b border-line bg-gl
 ### 7.6 `Switch`、`ApplyDock`、`Dialog`、`Sheet`、`InfoPopover`、`ToastHost`
 
 - **`Switch`**：轨道与滑块仅保留轻量 `duration-fast ease-out-quart` 切换（无按压宽幅拉伸）；关闭态 `bg-raised dark:bg-tx-1` 保证深色高对比。
-- **`ApplyDock`**：`bg-glass-raised fc-glass-float shadow-glass-float`，内部提示使用 `<NoticeRow density="compact">`，变更明细即时条件展开/收起，不在磨砂条上叠加入场位移。
+- **`ApplyDock`**：`bg-glass-raised fc-glass-float shadow-glass-float`，最高 `calc(100vh - 68px)`，警告和明细在内部滚动，操作按钮始终可见，页面底部留白等于它的实际高度；内部提示使用 `<NoticeRow density="compact">`，变更明细即时条件展开/收起，不在磨砂条上叠加入场位移。
 - **`ModalDialog` & `Sheet`**：遮罩 `backdrop-blur-[6px]` / `backdrop-blur-[4px]`，面板 `bg-glass-panel fc-glass-modal`，即开即关，避免在 WKWebView `backdrop-filter` 上逐帧合成缩放/滑动/模糊动画造成卡顿。
-- **`InfoPopover` & `ToastHost`**：高对比暗磨砂 `bg-glass-pop fc-glass-float shadow-glass-float`，即时显隐并在路由切换时立即清理。
+- **`InfoPopover` & `ToastHost`**：高对比暗磨砂 `bg-glass-pop fc-glass-float shadow-glass-float`，即时显隐。成功提示 8 秒收起、换页即清；失败提示留到用户关掉（见 7.8）。
+
+### 7.7 四种状态：读取中、失败、空、有内容
+
+每个读内核数据的区域都用 `QueryState`，按固定顺序判断：**有数据就显示数据 → 读取中 → 失败 → 空**。没读完或读失败时，绝不显示「没有」「很干净」「全部处理完了」，也不写 `0`。
+
+| 状态 | 显示 | 不许 |
+| --- | --- | --- |
+| 读取中 | 400ms 内留白并标 `aria-busy`，之后写正在做什么（「正在扫描本机…」） | 骨架屏、整页空白、先显示空态 |
+| 失败 | 哪一步失败、内核给的原因、「重试」 | 只写「出错了」、落到空态或欢迎页 |
+| 已有数据但刷新失败 | 照常显示旧数据，顶部一条 `NoticeRow tone="warn"` 写明是上次的结果，带「重试」 | 清空已有内容 |
+| 空 | `EmptyState`：一句结论，最多一个动作 | 两个以上动作、安抚性的话 |
+| 筛选后为空 | 写明筛的是什么，动作是「清除筛选」 | 给「新建」 |
+
+计数未知时不显示数字；读取失败时显示「—」并在 `title` 写原因。
+
+### 7.8 写入反馈
+
+- **先列清单再写入**：任何写用户文件的主按钮，按之前必须已经列出内核计划里的全部路径。清单只来自内核，计算中写「正在计算会改哪些文件」，不许用界面自己拼的假清单占位。
+- **汇总行**：清单上方一行 `新增 1 · 修改 3 · 删除 0`，按路径去重。
+- **失败留在原处**：弹窗里的失败显示在弹窗底部（`ModalDialog` 的 `error`），弹窗不关；弹窗外的失败用 `showError`，不自动消失、换页不清、`role="alert"`，能重试就给「重试」。文案写失败的对象、磁盘现在的样子、下一步。
+- **成功**：提示条写做了什么和快照号，带「撤销」。鼠标停在上面时不计时。
+
+### 7.9 键盘与焦点
+
+- `⌘↩` 触发当前弹窗的主按钮，和点击走同一个函数，禁用或处理中时不触发。没有弹窗时提交待写入条。不绑裸 `↩`。
+- `⌘F` 聚焦当前页顶栏的搜索框。`⌘K` 面板用 `↑↓` 选择、`↩` 执行。
+- 列表整行可点，`↑↓` 移动、`↩` 打开；行内按钮和开关不触发整行。选中用整行底色 `bg-fill-1`，键盘焦点另有焦点环。
+- 弹窗打开时焦点落在弹窗容器，不落在关闭按钮；关闭后回到打开它的元素。处理完一项不自动跳到下一项。
+- 光标一律箭头，输入框除外。路径、命令、报错可以选中复制。
+
+### 7.10 目标工具标识
+
+目标工具用自画的通用图标加名称，不用各家的标志，也不用近似的形状和品牌色。名称是主要识别，图标不单独出现。
 
 ---
 

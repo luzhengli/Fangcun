@@ -26,23 +26,27 @@ use crate::library::Library;
 use crate::library::content::DirHashCache;
 use crate::library::source::Sources;
 use crate::manifest::Lock;
+use crate::materializer::ledger::Adopted;
 use crate::materializer::{
     Applied, ApplyContext, ChangePlan, PlanBuilder, SnapshotScope, WriteScope,
 };
 use crate::model::{AssetState, ProjectId, SnapshotId, Timestamp, ToolId};
 use crate::paths::FangcunHome;
+use crate::process_lock::{self, WriteLock};
 use crate::resolver::{EffectiveContext, Explanation};
 use crate::scanner::fsutil::display_path;
 use crate::scanner::{CheckupReport, Collected, Reach, Scan, ScanOptions, UsageCache};
+use crate::settings::SettingsIssue;
 use crate::{Error, Result};
 
 mod drift;
 mod item_state;
 mod library_ops;
+mod pending;
 pub use crate::materializer::secret_migrate::{SecretFindingItem, SecretRefOverride};
 pub use library_ops::{AssetHit, CustomMcpInput, GlobalRemoveScope, HitOrigin, LocalSourceInfo};
 mod upstream;
-pub use upstream::{Updatable, UpstreamReport};
+pub use upstream::{Updatable, UpdateBlock, UpstreamReport};
 mod library_view;
 mod manifest_view;
 pub use library_view::{
@@ -95,6 +99,8 @@ pub struct ProjectSummary {
     pub tools: Vec<ToolId>,
     /// 已登记（F3）。侧栏按它分「已登记项目」「近 30 天的项目」两组（D-28）。
     pub registered: bool,
+    /// 项目目录已经不在了（移走或删除）。不显示状态，不计入项目总数，可以取消接入。
+    pub missing: bool,
     /// 本项目当前待处理的本地修改与可更新数量（QA-06）。
     pub pending: u32,
 }
@@ -160,6 +166,8 @@ pub struct Kernel {
     user_home: PathBuf,
     origin: Trigger,
     extra_projects: Vec<PathBuf>,
+    /// 检测工具时找命令的目录；空时用 `PATH` 加常见位置。测试换掉，不依赖本机装了什么。
+    command_dirs: Option<Vec<PathBuf>>,
     /// 最近一次扫描与诊断报告（读多写少，重扫期间不阻塞并发读）。
     scan: RwLock<Option<CachedScan>>,
     /// 串行化冷扫描与重扫构建，不与 `scan` 写锁同时持有整个扫描周期。
@@ -174,6 +182,10 @@ pub struct Kernel {
     drift_refresh: Mutex<()>,
     /// 串行化写入事务（B16）：覆盖范围检查、状态核对、快照、钥匙串与落盘。
     apply_lock: Mutex<()>,
+    /// 等别的进程放开写锁（`process_lock`）的上限。
+    lock_timeout: std::time::Duration,
+    /// 打开时设置文件读不出来：这时内核按只读方式打开。
+    settings_issue: Option<SettingsIssue>,
     /// 已登记项目清单与锁文件的内容指纹缓存，供聚焦校准精确感知同秒编辑与删除（N02）。
     manifest_stamps: RwLock<BTreeMap<PathBuf, [Option<crate::model::ContentHash>; 2]>>,
     /// 文件监听器是否已启动。
@@ -210,14 +222,26 @@ impl Kernel {
     /// 按设置打开：`~/.fangcun/settings.toml` 里开了只读模式，或 `force_read_only`
     /// （命令行的 `--read-only`）时只读，否则可写（7.5）。只读文件，不创建目录。
     pub fn open_configured(force_read_only: bool) -> Result<Self> {
-        let home = FangcunHome::locate()?;
-        let read_only = force_read_only || crate::settings::Settings::load(&home)?.read_only;
+        Self::open_home_configured(FangcunHome::locate()?, force_read_only)
+    }
+
+    /// 同 [`Kernel::open_configured`]，方寸目录由调用方给。
+    ///
+    /// 设置文件读不出来时不报错：说不清用户有没有开只读，就按只读打开，
+    /// 原因从 [`Kernel::settings_issue`] 查。
+    pub fn open_home_configured(home: FangcunHome, force_read_only: bool) -> Result<Self> {
+        let (read_only, issue) = match crate::settings::Settings::load_checked(&home) {
+            Ok(settings) => (force_read_only || settings.read_only, None),
+            Err(issue) => (true, Some(issue)),
+        };
         let access = if read_only {
             Access::ReadOnly
         } else {
             Access::ReadWrite
         };
-        Self::with_home(home, access)
+        let mut kernel = Self::with_home(home, access)?;
+        kernel.settings_issue = issue;
+        Ok(kernel)
     }
 
     pub fn with_home(home: FangcunHome, access: Access) -> Result<Self> {
@@ -231,6 +255,7 @@ impl Kernel {
             user_home,
             origin: Trigger::Desktop,
             extra_projects: Vec::new(),
+            command_dirs: None,
             scan: RwLock::new(None),
             scan_build: Mutex::new(()),
             usage_cache: UsageCache::new(),
@@ -238,6 +263,8 @@ impl Kernel {
             drift_cache: RwLock::new(drift::DriftCache::default()),
             drift_refresh: Mutex::new(()),
             apply_lock: Mutex::new(()),
+            lock_timeout: process_lock::DEFAULT_TIMEOUT,
+            settings_issue: None,
             manifest_stamps: RwLock::new(BTreeMap::new()),
             watcher_active: AtomicBool::new(false),
             journal,
@@ -270,10 +297,24 @@ impl Kernel {
         self
     }
 
+    /// 换掉检测工具时找命令的目录（默认 `PATH`、`/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin`）。
+    #[must_use]
+    pub fn with_command_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.command_dirs = Some(dirs);
+        self
+    }
+
     /// 换掉密钥的存放处。测试用 [`crate::secrets::MemoryStore`]，不碰真实的钥匙串。
     #[must_use]
     pub fn with_secret_store(mut self, store: Arc<dyn crate::secrets::SecretStore>) -> Self {
         self.secrets = store;
+        self
+    }
+
+    /// 换掉跨进程写锁的等待上限（默认 10 秒）。
+    #[must_use]
+    pub fn with_lock_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.lock_timeout = timeout;
         self
     }
 
@@ -305,15 +346,62 @@ impl Kernel {
     }
 
     /// 写入用例只对已登记的项目出计划，免得解析了半天，应用时才发现不在写入范围里。
+    ///
+    /// 带合法 `fangcun.toml`、还没登记的项目（刚克隆下来的）在这里自动登记（F3）。
+    /// 只读模式下不写登记表，只当它已登记。
     fn require_registered(&self, project_root: &Path) -> Result<()> {
-        if crate::registry::contains(&crate::registry::load(&self.home)?, project_root) {
-            Ok(())
-        } else {
-            Err(Error::NotFound(format!(
-                "{} 还没登记。先运行 fangcun init",
-                display_path(project_root, &self.user_home)
-            )))
+        if self.is_registered(project_root)? {
+            return Ok(());
         }
+        if !self.can_auto_register(project_root)? {
+            return Err(self.not_registered(project_root));
+        }
+        if self.access == Access::ReadWrite {
+            let _lock = self.write_lock()?;
+            crate::registry::register_found(&self.home, &[project_root.to_path_buf()])?;
+        }
+        Ok(())
+    }
+
+    fn is_registered(&self, project_root: &Path) -> Result<bool> {
+        Ok(crate::registry::contains(
+            &crate::registry::load(&self.home)?,
+            project_root,
+        ))
+    }
+
+    fn not_registered(&self, project_root: &Path) -> Error {
+        Error::NotFound(format!(
+            "{} 还没登记。先运行 fangcun init",
+            display_path(project_root, &self.user_home)
+        ))
+    }
+
+    /// 有清单、清单读得懂，不是主目录或工具配置目录，也没有被取消接入过。
+    /// 清单写坏时返回解析错误。
+    fn can_auto_register(&self, root: &Path) -> Result<bool> {
+        if !root.join(crate::paths::MANIFEST_FILE).is_file() || self.is_reserved_dir(root) {
+            return Ok(false);
+        }
+        let ignored = crate::registry::load_ignored(&self.home)?;
+        if crate::registry::is_ignored(&ignored, root) {
+            return Ok(false);
+        }
+        Ok(crate::manifest::project_basics(root)?.is_some())
+    }
+
+    /// `/`、用户主目录、`~/.fangcun` 和工具配置目录不能当项目（B03）。
+    fn is_reserved_dir(&self, root: &Path) -> bool {
+        let canon = crate::scanner::fsutil::canonical(root);
+        canon == Path::new("/")
+            || canon == crate::scanner::fsutil::canonical(&self.user_home)
+            || canon == crate::scanner::fsutil::canonical(self.home.root())
+            || crate::materializer::scope::is_tool_config_dir(root, &self.user_home)
+    }
+
+    /// 跨进程写锁（C-07）：读改写用户文件或方寸自己的文件时拿着。
+    fn write_lock(&self) -> Result<WriteLock> {
+        process_lock::acquire(&self.home, self.lock_timeout)
     }
 
     pub fn home(&self) -> &FangcunHome {
@@ -466,16 +554,18 @@ impl Kernel {
                 .scan
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.as_ref().map(|c| (Arc::clone(&c.scan), c.recorded))
+            guard
+                .as_ref()
+                .map(|c| (Arc::clone(&c.scan), c.recorded, c.report.since.clone()))
         };
-        let Some((prev_scan, recorded)) = prev else {
+        let Some((prev_scan, recorded, since)) = prev else {
             // 尚未冷扫描过时无需提前扫，下一次查询自然读取最新磁盘状态。
             return;
         };
         let registered = crate::registry::load(&self.home).unwrap_or_default();
-        let mut project_roots = self.extra_projects.clone();
-        project_roots.extend(registered.iter().map(|p| p.path.clone()));
-        let options = ScanOptions { project_roots };
+        let options = ScanOptions {
+            project_roots: self.scan_roots(&registered),
+        };
         let scan = Arc::new(crate::scanner::refresh_scan(
             &self.adapters,
             &self.user_home,
@@ -483,8 +573,8 @@ impl Kernel {
             prev_scan.usage.clone(),
             Arc::clone(&self.dir_hashes),
         ));
-        let mut report = crate::scanner::diagnose(&scan);
-        self.settle_duplicates(&scan, &mut report);
+        let mut report = self.diagnose(&scan);
+        report.since = since;
         let report = Arc::new(report);
         *self
             .scan
@@ -500,9 +590,9 @@ impl Kernel {
     fn build_scan(&self, record: bool) -> CachedScan {
         // 登记表读不了时照常扫描，只是少了近 30 天没用过的已登记项目。
         let registered = crate::registry::load(&self.home).unwrap_or_default();
-        let mut project_roots = self.extra_projects.clone();
-        project_roots.extend(registered.iter().map(|p| p.path.clone()));
-        let options = ScanOptions { project_roots };
+        let options = ScanOptions {
+            project_roots: self.scan_roots(&registered),
+        };
         let usage_cache_file = self.home.state_dir().join("usage-cache.json");
         self.usage_cache
             .load_if_present(&usage_cache_file, &self.user_home);
@@ -519,12 +609,18 @@ impl Kernel {
         }
         self.register_found(&scan, &registered);
         self.record_manifest_stamps();
-        let mut report = crate::scanner::diagnose(&scan);
-        self.settle_duplicates(&scan, &mut report);
-        let report = Arc::new(report);
+        let mut report = self.diagnose(&scan);
+        report.since = self.journal.read_snapshot().ok().and_then(|snapshot| {
+            snapshot
+                .records
+                .iter()
+                .find(|r| r.kind == RecordKind::Checkup)
+                .map(|r| r.id.clone())
+        });
         if record {
-            self.record_checkup(&scan, &report);
+            report.since = Some(self.record_checkup(&scan, &report));
         }
+        let report = Arc::new(report);
         CachedScan {
             scan,
             report,
@@ -551,9 +647,13 @@ impl Kernel {
         let _ = crate::registry::register_found(&self.home, &found);
     }
 
-    fn record_checkup(&self, scan: &Scan, report: &CheckupReport) {
+    /// 记一条体检记录，返回它的编号。
+    fn record_checkup(&self, scan: &Scan, report: &CheckupReport) -> String {
+        let record = self.checkup_record(scan, report);
+        let id = record.id.clone();
         // 写不进 `~/.fangcun` 时记录留在内存里，体检照常。
-        let _ = self.journal.record(self.checkup_record(scan, report));
+        let _ = self.journal.record(record);
+        id
     }
 
     fn checkup_record(&self, scan: &Scan, report: &CheckupReport) -> Record {
@@ -597,6 +697,7 @@ impl Kernel {
                 });
             }
         }
+        let pending = pending::pending_of(&self.live_report(scan, report)).count();
         Record {
             // 同一秒里可能重扫，编号加上已有记录的条数，保证唯一。
             id: format!("checkup-{}-{}", scan.scanned_at.0, self.journal.count()),
@@ -612,13 +713,11 @@ impl Kernel {
             status: RecordStatus::ReadOnly,
             summary: format!(
                 "只读扫描，未改动任何文件。发现 {} 项资产、{} 条待处理，读了近 30 天的 {} 份会话记录。",
-                report.assets_found,
-                report.findings.len(),
-                report.sessions_read
+                report.assets_found, pending, report.sessions_read
             ),
             files,
             command: Some("fangcun doctor".to_owned()),
-            output: Some(format!("{} 条发现 · 只读", report.findings.len())),
+            output: Some(format!("{pending} 条发现 · 只读")),
             subject: None,
             finding: None,
             irrevocable_reason: None,
@@ -680,6 +779,17 @@ impl Kernel {
 
     // ───────────── 只读用例（M0） ─────────────
 
+    /// 活动记录文件里读不出来、被跳过的行数。
+    pub fn journal_skipped_lines(&self) -> Result<u32> {
+        let skipped = self.journal.skipped_lines()?;
+        Ok(u32::try_from(skipped).unwrap_or(u32::MAX))
+    }
+
+    /// 设置文件有问题时的说明（路径和行号，不含内容）。有问题时内核是只读的。
+    pub fn settings_issue(&self) -> Option<&SettingsIssue> {
+        self.settings_issue.as_ref()
+    }
+
     /// 设置页（6.1、M1-24）：读 `~/.fangcun/settings.toml`，没有时是默认值。
     pub fn settings(&self) -> Result<crate::settings::SettingsForm> {
         Ok((&crate::settings::Settings::load(&self.home)?).into())
@@ -695,26 +805,30 @@ impl Kernel {
 
     /// 已知的工具，供目标工具分段控件使用。
     pub fn tools(&self) -> Vec<ToolInfo> {
+        let detected = self.detected_tools();
         self.adapters
             .iter()
-            .map(|adapter| adapter.tool.clone())
+            .map(|adapter| ToolInfo {
+                detected: detected.contains(&adapter.tool.id),
+                ..adapter.tool.clone()
+            })
             .collect()
     }
 
     /// `fangcun doctor`、体检报告页。用最近一次扫描，还没扫过就先扫。
     pub fn doctor(&self) -> Result<CheckupReport> {
-        let (_, report) = self.scan_and_record(true);
-        Ok(self.with_progress((*report).clone()))
+        let (scan, report) = self.scan_and_record(true);
+        Ok(self.live_report(&scan, &report))
     }
 
     /// 「重新体检」：重新扫描全盘，换掉缓存。
     pub fn rescan(&self) -> Result<CheckupReport> {
-        let (_, report) = self.rescan_inner();
-        Ok(self.with_progress((*report).clone()))
+        let (scan, report) = self.rescan_inner();
+        Ok(self.live_report(&scan, &report))
     }
 
     pub fn overview(&self) -> Result<Overview> {
-        let scan = self.scan();
+        let (scan, report) = self.scan_and_record(self.origin != Trigger::Cli);
         let mut global = std::collections::BTreeSet::new();
         let full = scan
             .global
@@ -736,16 +850,20 @@ impl Kernel {
             .map(|o| u32::try_from(o.rows.len()).unwrap_or(u32::MAX))
             .unwrap_or(0);
         Ok(Overview {
-            projects: u32::try_from(scan.projects.len()).unwrap_or(u32::MAX),
+            projects: u32::try_from(scan.projects.iter().filter(|p| p.root.is_dir()).count())
+                .unwrap_or(u32::MAX),
             library,
             bundles: 0,
             global: u32::try_from(global.len()).unwrap_or(u32::MAX),
-            pending: self.pending_count()?,
+            pending: pending::count_u32(
+                pending::pending_of(&self.live_report(&scan, &report)).count(),
+            ),
         })
     }
 
     pub fn projects(&self) -> Result<Vec<ProjectSummary>> {
-        let scan = self.scan();
+        let (scan, report) = self.scan_and_record(self.origin != Trigger::Cli);
+        let report = self.live_report(&scan, &report);
         let registered = crate::registry::load(&self.home)?;
         let drifts = self.ensure_drifts_for_read().unwrap_or_default();
         let upstream = upstream::UpstreamState::load(&self.home).unwrap_or_default();
@@ -758,7 +876,14 @@ impl Kernel {
             .iter()
             .map(|p| {
                 let is_registered = crate::registry::contains(&registered, &p.root);
-                let (state, pending) = if is_registered {
+                let missing = !p.root.is_dir();
+                let id = ProjectId(p.root.display().to_string());
+                let pending = pending::count_u32(
+                    pending::pending_of(&report)
+                        .filter(|f| f.projects.contains(&id))
+                        .count(),
+                );
+                let state = if is_registered && !missing {
                     let canon = crate::scanner::fsutil::canonical(&p.root);
                     let drift_count: usize = drifts
                         .iter()
@@ -787,7 +912,7 @@ impl Kernel {
                             }
                         }
                     }
-                    let state = if script_changed {
+                    if script_changed {
                         Some(AssetState::ScriptChanged)
                     } else if drift_count > 0 {
                         Some(AssetState::Drifted)
@@ -795,15 +920,12 @@ impl Kernel {
                         Some(AssetState::Updatable)
                     } else {
                         Some(AssetState::Synced)
-                    };
-                    let pending =
-                        u32::try_from(drift_count.saturating_add(update_count)).unwrap_or(u32::MAX);
-                    (state, pending)
+                    }
                 } else {
-                    (None, 0)
+                    None
                 };
                 ProjectSummary {
-                    id: ProjectId(p.root.display().to_string()),
+                    id,
                     name: p.name.clone(),
                     path: display_path(&p.root, &scan.home),
                     state,
@@ -811,6 +933,7 @@ impl Kernel {
                     sessions: p.sessions,
                     tools: p.tools.clone(),
                     registered: is_registered,
+                    missing,
                     pending,
                 }
             })
@@ -1299,6 +1422,8 @@ impl Kernel {
             project_root,
             &self.home.library_dir(),
         );
+        let adopted = Adopted::load(&self.home).unwrap_or_default();
+        item_state::recognize_adopted(&mut context, &adopted);
         self.attach_drift_update(&mut context, project_root);
         Ok(context)
     }
@@ -1358,6 +1483,7 @@ impl Kernel {
     /// `fangcun why <资产>`：每个读到它的工具各一条。`project_root` 为空时只看全局层。
     pub fn why(&self, project_root: Option<&Path>, asset: &str) -> Result<Vec<Explanation>> {
         let scan = self.scan();
+        let adopted = Adopted::load(&self.home).unwrap_or_default();
         let mut out = Vec::new();
         for tool in &scan.tools {
             let adapter = self.adapter(tool)?;
@@ -1365,7 +1491,8 @@ impl Kernel {
                 Some(root) => (self.project_collected(&scan, root, tool)?, root),
                 None => (Collected::default(), scan.home.as_path()),
             };
-            let context = crate::resolver::effective_context(&scan, adapter, &project, root);
+            let mut context = crate::resolver::effective_context(&scan, adapter, &project, root);
+            item_state::recognize_adopted(&mut context, &adopted);
             if let Some(explanation) = crate::resolver::explain(&context, &adapter.tool.name, asset)
             {
                 out.push(explanation);
@@ -1401,14 +1528,6 @@ impl Kernel {
         Ok(records)
     }
 
-    /// 侧栏「活动」旁的待处理数，不受筛选影响（6.7）。
-    fn pending_count(&self) -> Result<u32> {
-        let drifts = self.ensure_drifts_for_read()?;
-        let snapshot = self.journal.read_snapshot()?;
-        let n = self.count_settled_pending(&snapshot.records, Some(&drifts));
-        Ok(u32::try_from(n).unwrap_or(u32::MAX))
-    }
-
     /// 项目页「历史」页签（6.3、M1-14）：这个项目的快照，从新到旧，标出当前磁盘状态。
     /// 跨项目的记录也算（它给每个项目各留一个快照）。快照的范围按真实路径比。
     pub fn history(&self, project_root: &Path) -> Result<Vec<crate::journal::HistoryEntry>> {
@@ -1428,14 +1547,20 @@ impl Kernel {
         }))
     }
 
-    /// `fangcun sync --frozen`：锁与清单不一致就失败。本身不改项目文件。
+    /// `fangcun sync --frozen`：锁与清单不一致，或有项不能按锁还原，就失败。本身不改项目文件。
     ///
-    /// 不联网。结果在本机记一条「校验」（6.7）：一致是「已记录」，不一致是「失败」。
+    /// 资产库里缺正本时会按锁去来源取（可能联网）。结果在本机记一条「校验」（6.7）：一致是「已记录」，不一致是「失败」。
     pub fn verify_frozen(&self, project_root: &Path) -> Result<()> {
         let (project, lock) = self.manifest_and_lock(project_root)?;
         let mismatches = crate::resolver::lock_mismatches(&project, &lock);
+        // 锁和清单一致时再看按锁能不能全部还原。要出一遍预览（可能联网取来源到本机缓存），只读模式下不做。
+        let unrestored = if mismatches.is_empty() && self.access == Access::ReadWrite {
+            self.unrestored(&project, &lock)?
+        } else {
+            Vec::new()
+        };
         let name = crate::scanner::project_name(project_root);
-        let ok = mismatches.is_empty();
+        let ok = mismatches.is_empty() && unrestored.is_empty();
         let at = Timestamp::now();
         let record = Record {
             id: format!("verify-{}-{}", at.0, self.journal.count()),
@@ -1443,8 +1568,10 @@ impl Kernel {
             kind: RecordKind::Verify,
             title: if ok {
                 "校验通过：锁与清单一致".to_owned()
-            } else {
+            } else if unrestored.is_empty() {
                 "校验失败：锁与清单不一致".to_owned()
+            } else {
+                "校验失败：有项不能按锁还原".to_owned()
             },
             project: Some(ProjectId(project_root.display().to_string())),
             project_label: name,
@@ -1460,7 +1587,15 @@ impl Kernel {
             summary: if ok {
                 "没有写入文件。".to_owned()
             } else {
-                format!("没有写入文件。{}", mismatches.join("；"))
+                format!(
+                    "没有写入文件。{}",
+                    mismatches
+                        .iter()
+                        .chain(&unrestored)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("；")
+                )
             },
             files: vec![
                 RecordFile {
@@ -1477,8 +1612,10 @@ impl Kernel {
             command: Some("fangcun sync --frozen".to_owned()),
             output: Some(if ok {
                 "一致".to_owned()
-            } else {
+            } else if unrestored.is_empty() {
                 format!("{} 处不一致", mismatches.len())
+            } else {
+                "有项没有还原".to_owned()
             }),
             subject: None,
             finding: None,
@@ -1488,9 +1625,65 @@ impl Kernel {
         let _ = self.journal.record(record);
         if ok {
             Ok(())
-        } else {
+        } else if unrestored.is_empty() {
             Err(Error::Frozen(mismatches.join("；")))
+        } else {
+            Err(Error::Unrestored(unrestored.join("；")))
         }
+    }
+
+    /// 按锁应还原、这次同步却还原不了的项，后面跟着失败原因。空表示都能还原。
+    ///
+    /// 出一份不留下来的同步计划：计划会写它，或磁盘上已经是锁定的内容，才算还原得了。
+    /// 开发模式的项指向本机目录，不在锁的保证里。缺密钥的 MCP 目前不算（和非 frozen 同样只提示）。
+    fn unrestored(&self, project: &crate::manifest::Project, lock: &Lock) -> Result<Vec<String>> {
+        let library = Library::open(&self.home)?;
+        let sources = self.sources_preview();
+        let root = project.root.as_path();
+        let mut builder = PlanBuilder::new(
+            String::new(),
+            RecordKind::Sync,
+            SnapshotScope::Project(root.to_path_buf()),
+        );
+        self.sync_into(&mut builder, project, lock, &library, &sources, &[])?;
+        let local = project.local_declarations();
+        let mut out = Vec::new();
+        for (name, locked) in &lock.skills {
+            if local.dev.contains(name) {
+                continue;
+            }
+            let path = root
+                .join(crate::materializer::sync::SHARED_SKILLS)
+                .join(name);
+            let on_disk = path.is_dir() && self.dir_hashes.hash_dir(&path) == locked.hash;
+            // 链接已经指对了、正本要在应用时才写进资产库：计划里没有这个路径的动作。
+            let link_waits_for_library = std::fs::read_link(&path)
+                .is_ok_and(|target| target == library.object_path(&locked.hash))
+                && sources.deferred_files(&locked.hash).is_some();
+            if !builder.touches(&path) && !on_disk && !link_waits_for_library {
+                out.push(format!("{name}（{}）", locked.source));
+            }
+        }
+        for canonical in lock.instructions.keys() {
+            if !root.join(canonical).is_file() {
+                out.push(format!("指令正本 {canonical}（不在项目里）"));
+            }
+        }
+        // 同步计划里写的原因（本机没有来源、保护本地修改而跳过）跟在项后面，CI 日志里能直接看到。
+        if !out.is_empty() {
+            let reasons = builder
+                .notes()
+                .iter()
+                .filter(|n| {
+                    n.tone == crate::model::NoteTone::Danger
+                        || lock.skills.keys().any(|name| {
+                            n.text.starts_with(name.as_str()) && n.text.contains("本地修改")
+                        })
+                })
+                .map(|n| n.text.clone());
+            out.extend(reasons);
+        }
+        Ok(out)
     }
 
     /// 已登记项目的清单与锁，缺了就说下一步该运行什么。
@@ -1602,6 +1795,19 @@ impl Kernel {
             return Ok(self.issue(builder));
         }
 
+        let title = if already {
+            format!("为 {name} 补上清单与锁")
+        } else {
+            format!("登记 {name}")
+        };
+        let mut builder = PlanBuilder::new(title, RecordKind::Sync, scope).command(command);
+        // 清单和锁是这份计划的依据：先记下它们现在的内容，再读。
+        if has_manifest {
+            builder.depends_on(&manifest_file);
+        }
+        let _ = builder.planned_bytes(&lock_file);
+        let _ = builder.planned_bytes(&self.home.sources_file());
+
         let library = Library::open(&self.home)?;
         let sources = self.sources_preview();
         let mut notes = Vec::new();
@@ -1674,12 +1880,6 @@ impl Kernel {
         };
         let lock = crate::resolver::resolve_lock(&project, seed.as_ref(), &sources, &library)?;
 
-        let title = if already {
-            format!("为 {name} 补上清单与锁")
-        } else {
-            format!("登记 {name}")
-        };
-        let mut builder = PlanBuilder::new(title, RecordKind::Sync, scope).command(command);
         builder.registers(root);
         if let Some(manifest) = &new_manifest {
             builder.write_file(
@@ -1701,7 +1901,15 @@ impl Kernel {
             };
             builder.write_file(&lock_file, lock_text.into_bytes(), detail)?;
         }
+        if let Some((names, text)) = sources.take_bound()? {
+            builder.write_file(
+                &self.home.sources_file(),
+                text.into_bytes(),
+                format!("记下本机来源 {}", names.join("、")),
+            )?;
+        }
         if !already {
+            let _ = builder.planned_bytes(&self.home.projects_file());
             let text = crate::registry::with_registered(
                 &self.home,
                 &[root.to_path_buf()],
@@ -1736,14 +1944,19 @@ impl Kernel {
     /// 绝不删除项目目录里的 `fangcun.toml`、`fangcun.lock` 或任何工具配置。
     pub fn plan_unregister_project(&self, project_root: &Path) -> Result<ChangePlan> {
         self.require_write("unregister")?;
-        self.require_registered(project_root)?;
+        // 这里不自动登记：没接入的项目没有可取消的。
+        if !self.is_registered(project_root)? {
+            return Err(self.not_registered(project_root));
+        }
         let name = crate::scanner::project_name(project_root);
-        let text = crate::registry::with_unregistered(&self.home, project_root, &Timestamp::now())?;
         let mut builder = PlanBuilder::new(
             format!("取消接入 {name}"),
             RecordKind::Sync,
             SnapshotScope::Project(project_root.to_path_buf()),
         );
+        // 先记下登记表现在的内容，再读它算新内容。
+        let _ = builder.planned_bytes(&self.home.projects_file());
+        let text = crate::registry::with_unregistered(&self.home, project_root, &Timestamp::now())?;
         builder.write_file(
             &self.home.projects_file(),
             text.into_bytes(),
@@ -1817,6 +2030,8 @@ impl Kernel {
         if value.expose().is_empty() {
             return Err(Error::Secret("值是空的，没有存".to_owned()));
         }
+        // 和应用计划里的钥匙串核对、写入串行。
+        let _lock = self.write_lock()?;
         let existed = self.secrets.get(name)?;
         if existed.as_ref() == Some(value) {
             return Ok(SecretOp::Replace);
@@ -1836,6 +2051,7 @@ impl Kernel {
         use crate::materializer::SecretOp;
         self.require_write("secret rm")?;
         crate::secrets::check_name(name)?;
+        let _lock = self.write_lock()?;
         let removed = self.secrets.delete(name)?;
         if removed {
             self.record_secret(SecretOp::Delete, name, format!("删除钥匙串里的 {name}"));
@@ -1881,12 +2097,21 @@ impl Kernel {
                     display_path(project_root, &self.user_home)
                 ))
             })?;
+        let file = project_root.join(crate::paths::LOCK_FILE);
+        let mut builder = PlanBuilder::new(
+            String::new(),
+            RecordKind::Sync,
+            SnapshotScope::Project(project_root.to_path_buf()),
+        )
+        .command("fangcun lock");
+        Self::depends_on_declarations(&mut builder, project_root);
+        builder.depends_on(&file);
         let previous = Lock::load(project_root)?;
         let library = Library::open(&self.home)?;
-        let sources = self.sources_preview();
+        // 只有 `fangcun lock` 把本地来源的新内容带进锁。
+        let sources = self.sources_preview().refreshing_local();
         let lock = crate::resolver::resolve_lock(&project, previous.as_ref(), &sources, &library)?;
         let text = lock.to_toml()?;
-        let file = project_root.join(crate::paths::LOCK_FILE);
         let name = project_root.file_name().map_or_else(
             || project_root.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -1898,18 +2123,16 @@ impl Kernel {
         } else {
             format!("{name} 的锁已是最新")
         };
-        let mut builder = PlanBuilder::new(
-            title,
-            RecordKind::Sync,
-            SnapshotScope::Project(project_root.to_path_buf()),
-        )
-        .command("fangcun lock");
+        builder.set_title(title);
         if changed {
             builder.write_file(
                 &file,
                 text.into_bytes(),
                 lock_summary(previous.as_ref(), &lock),
             )?;
+        }
+        for note in sources.take_notes() {
+            builder.note(crate::model::PlanNote::info(note));
         }
         builder.defer_ingests(sources.take_deferred());
         Ok(self.issue(builder))
@@ -1942,6 +2165,13 @@ impl Kernel {
             .ok_or_else(|| {
                 Error::NotFound("适配器里没有项目层的 skills-lock.json 位置".to_owned())
             })?;
+        let mut builder = PlanBuilder::new(
+            String::new(),
+            RecordKind::Sync,
+            SnapshotScope::Project(project_root.to_path_buf()),
+        )
+        .command("fangcun export skills-lock");
+        let _ = builder.planned_bytes(&file);
         let exported = crate::manifest::export_skills_lock(&lock, &file, &installed)?;
         let name = crate::scanner::project_name(project_root);
         let changed = std::fs::read(&file).ok().as_deref() != Some(exported.text.as_bytes());
@@ -1950,12 +2180,7 @@ impl Kernel {
         } else {
             format!("{name} 的 skills-lock.json 已是最新")
         };
-        let mut builder = PlanBuilder::new(
-            title,
-            RecordKind::Sync,
-            SnapshotScope::Project(project_root.to_path_buf()),
-        )
-        .command("fangcun export skills-lock");
+        builder.set_title(title);
         if changed {
             let mut detail = format!("{} 个 skill", exported.exported.len());
             if !exported.kept.is_empty() {
@@ -1988,15 +2213,17 @@ impl Kernel {
         edits: &[crate::manifest::ManifestEdit],
     ) -> Result<ChangePlan> {
         self.require_write("sync")?;
-        let (mut project, mut lock) = self.manifest_and_lock(project_root)?;
-        let library = Library::open(&self.home)?;
-        let sources = self.sources_preview();
         let mut builder = PlanBuilder::new(
             String::new(),
             RecordKind::Sync,
             SnapshotScope::Project(project_root.to_path_buf()),
         )
         .command("fangcun sync");
+        Self::depends_on_declarations(&mut builder, project_root);
+        builder.depends_on(&project_root.join(crate::paths::LOCK_FILE));
+        let (mut project, mut lock) = self.manifest_and_lock(project_root)?;
+        let library = Library::open(&self.home)?;
+        let sources = self.sources_preview();
         let upgrades: Vec<(&String, &Vec<ProjectId>)> = edits
             .iter()
             .filter_map(|e| match e {
@@ -2006,6 +2233,8 @@ impl Kernel {
                 _ => None,
             })
             .collect();
+        // 要升的项全部被跳过时返回错误，不出空计划。
+        let (mut upgraded, mut skipped) = (0usize, Vec::new());
         if !edits.is_empty() {
             let file = project_root.join(crate::paths::MANIFEST_FILE);
             let text = std::fs::read_to_string(&file).map_err(|source| Error::Io {
@@ -2017,7 +2246,7 @@ impl Kernel {
             let mut edited = crate::manifest::apply_edits(origin, &text, edits)?;
             // 升级（6.3「可更新」）：pin 的项改清单，锁换到上游那一版。
             let assets: Vec<String> = upgrades.iter().map(|(a, _)| (*a).clone()).collect();
-            let rows = self.apply_upgrades(
+            let outcome = self.upgrade_lock(
                 &mut builder,
                 project_root,
                 &project,
@@ -2025,6 +2254,9 @@ impl Kernel {
                 &mut lock,
                 &assets,
             )?;
+            upgraded += outcome.rows.len();
+            skipped.extend(outcome.skipped);
+            let rows = outcome.rows;
             if edited != text {
                 project.manifest = crate::manifest::parse_manifest(origin, &edited)?;
                 let detail = edits
@@ -2067,11 +2299,24 @@ impl Kernel {
                 if crate::scanner::fsutil::canonical(&root) == wanted {
                     continue;
                 }
-                self.upgrade_into(&mut builder, &root, &[(*asset).clone()], &library, &sources)?;
+                let assets = [(*asset).clone()];
+                let outcome =
+                    self.upgrade_project(&mut builder, &root, &assets, &library, &sources)?;
+                upgraded += outcome.rows.len();
+                skipped.extend(outcome.skipped);
             }
+        }
+        if upgraded == 0 && !upgrades.is_empty() && upgrades.len() == edits.len() {
+            return Err(Error::Blocked(format!(
+                "没有升级任何项。{}",
+                skipped.join("；")
+            )));
         }
         if let [(asset, _)] = upgrades.as_slice() {
             builder.subject((*asset).clone(), None);
+        }
+        for note in sources.take_notes() {
+            builder.note(crate::model::PlanNote::info(note));
         }
         builder.defer_ingests(sources.take_deferred());
         Ok(self.issue(builder))
@@ -2122,6 +2367,12 @@ impl Kernel {
         }
     }
 
+    /// 清单和个人覆盖是出计划的依据。要在读它们之前调用。
+    fn depends_on_declarations(builder: &mut PlanBuilder, root: &Path) {
+        builder.depends_on(&root.join(crate::paths::MANIFEST_FILE));
+        builder.depends_on(&root.join(crate::paths::LOCAL_MANIFEST_FILE));
+    }
+
     /// 按（可能改过的）清单与锁把同步填进计划。漂移处理、升级也用它（M1-15、M1-16）。
     pub(crate) fn sync_into(
         &self,
@@ -2133,6 +2384,8 @@ impl Kernel {
         forked: &[String],
     ) -> Result<()> {
         let root = project.root.as_path();
+        // 台账读了再改：先记下它现在的内容。
+        let _ = builder.planned_bytes(&crate::materializer::ledger::Ledger::file(&self.home, root));
         let visible = self.visible_names(root, &project.manifest.project.targets);
         crate::materializer::sync::plan(
             &crate::materializer::sync::SyncInput {
@@ -2153,42 +2406,54 @@ impl Kernel {
         )
     }
 
-    /// `fangcun rollback <快照>`：把项目回滚到快照 #N，也就是撤销留下快照 #N+1 的那条记录
-    /// （6.7：「回滚到此之前…」的预览标题就是「回滚到快照 #N」）。
+    /// `fangcun rollback <快照>`：撤销给项目留下快照 #N 的那条记录，也就是应用时提示
+    /// 「已留快照 #N」里的那个 N。
     pub fn plan_rollback(&self, project_root: &Path, snapshot: SnapshotId) -> Result<ChangePlan> {
         self.require_write("rollback")?;
-        let wanted = crate::scanner::fsutil::canonical(project_root);
-        let undo = SnapshotId(snapshot.0 + 1);
+        self.plan_rollback_numbered(
+            &SnapshotScope::Project(project_root.to_path_buf()),
+            snapshot,
+        )
+    }
+
+    /// 同 [`Kernel::plan_rollback`]，撤销给全局层留下快照 #N 的那条记录。
+    pub fn plan_rollback_global(&self, snapshot: SnapshotId) -> Result<ChangePlan> {
+        self.require_write("rollback")?;
+        self.plan_rollback_numbered(&SnapshotScope::Global, snapshot)
+    }
+
+    fn plan_rollback_numbered(
+        &self,
+        scope: &SnapshotScope,
+        snapshot: SnapshotId,
+    ) -> Result<ChangePlan> {
+        use crate::materializer::rollback::scopes_of;
+
+        let wanted = scope.normalized();
         let journal_snap = self.journal.read_snapshot()?;
         let record = journal_snap
             .records
             .iter()
             .find(|r| {
-                crate::materializer::rollback::scopes_of(r)
+                scopes_of(r)
                     .iter()
-                    .any(|(scope, id)| {
-                        *id == undo
-                            && matches!(scope, SnapshotScope::Project(p)
-                                if crate::scanner::fsutil::canonical(p) == wanted)
-                    })
+                    .any(|(s, id)| *id == snapshot && s.normalized() == wanted)
             })
-            .ok_or_else(|| {
-                Error::NotFound(format!(
-                    "快照 #{} 之后的那条记录（{} 现在就在快照 #{} 或更早）",
-                    snapshot.0,
-                    crate::scanner::project_name(project_root),
-                    snapshot.0
-                ))
-            })?;
-        self.plan_rollback_record(&record.id)
+            .ok_or_else(|| missing_snapshot(&journal_snap.records, &wanted, snapshot))?;
+        self.rollback_plan(&record.id, Some(snapshot))
     }
 
     /// 活动页、历史页签的「回滚到此之前…」：撤销一条记录（6.7）。
     pub fn plan_rollback_record(&self, record_id: &str) -> Result<ChangePlan> {
+        self.require_write("rollback")?;
+        self.rollback_plan(record_id, None)
+    }
+
+    /// `numbered`：按快照号点名时，标题里写明撤销的是哪条记录。
+    fn rollback_plan(&self, record_id: &str, numbered: Option<SnapshotId>) -> Result<ChangePlan> {
         use crate::materializer::rollback;
         use crate::materializer::snapshot;
 
-        self.require_write("rollback")?;
         let record = self
             .journal
             .find(record_id)?
@@ -2199,10 +2464,7 @@ impl Kernel {
             (0, _) => "登记前".to_owned(),
             (n, _) => format!("快照 #{n}"),
         };
-        let label = |scope: &SnapshotScope| match scope {
-            SnapshotScope::Project(root) => crate::scanner::project_name(root),
-            SnapshotScope::Global => "全局层".to_owned(),
-        };
+        let label = scope_label;
         let title = match snapshots.as_slice() {
             [(scope, snap)] => format!("把 {} 回滚到{}", label(scope), before(snap.id)),
             many => format!(
@@ -2214,10 +2476,14 @@ impl Kernel {
                     .join(" · ")
             ),
         };
+        let title = match numbered {
+            Some(id) => format!("{title}（撤销快照 #{}「{}」）", id.0, record.title),
+            None => title,
+        };
         let (primary, first) = &snapshots[0];
         let mut builder = PlanBuilder::new(title, RecordKind::Rollback, primary.clone());
         if let SnapshotScope::Project(_) = primary {
-            builder = builder.command(format!("fangcun rollback {}", first.id.saturating_sub(1)));
+            builder = builder.command(format!("fangcun rollback {}", first.id));
         }
         // 后来哪个快照也动过这个路径：报给人先回滚那一条。
         let journal_snap = self.journal.read_snapshot()?;
@@ -2263,6 +2529,8 @@ impl Kernel {
             .apply_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // C-07：进程间也串行。拿锁排在取计划前面：等超时的话计划还在，可以再点一次。
+        let lock = self.write_lock().map_err(crate::materializer::unchanged)?;
         let issued = self
             .pending
             .lock()
@@ -2281,6 +2549,12 @@ impl Kernel {
                 secrets: self.secrets.as_ref(),
             },
         )?;
+        // 快照保留期（6.7）：清理失败不影响这次应用。清理也在写锁里，不会删掉别人正在用的备份。
+        if let Ok(settings) = crate::settings::Settings::load(&self.home) {
+            let keep = usize::try_from(settings.snapshot_keep).unwrap_or(usize::MAX);
+            let _ = crate::materializer::snapshot::prune(&self.home, settings.snapshot_days, keep);
+        }
+        drop(lock);
         // 写入落盘后失效受影响路径的目录哈希缓存与漂移缓存，并静默增量刷新内存扫描缓存与清单指纹（QA-05、N02）。
         if let Some(body) = &issued.body {
             for action in &body.actions {
@@ -2290,13 +2564,52 @@ impl Kernel {
         self.invalidate_drift_cache();
         self.refresh_scan_silently();
         self.record_manifest_stamps();
-        // 快照保留期（6.7）：清理失败不影响这次应用。
-        if let Ok(settings) = crate::settings::Settings::load(&self.home) {
-            let keep = usize::try_from(settings.snapshot_keep).unwrap_or(usize::MAX);
-            let _ = crate::materializer::snapshot::prune(&self.home, settings.snapshot_days, keep);
-        }
         Ok(applied)
     }
+}
+
+fn scope_label(scope: &SnapshotScope) -> String {
+    match scope {
+        SnapshotScope::Project(root) => crate::scanner::project_name(root),
+        SnapshotScope::Global => "全局层".to_owned(),
+    }
+}
+
+/// 按号找不到记录时的说法：这个范围现在最新是几号；别的范围有同号的也说出来。
+fn missing_snapshot(records: &[Record], wanted: &SnapshotScope, id: SnapshotId) -> Error {
+    let mut latest = None;
+    let mut elsewhere = std::collections::BTreeSet::new();
+    for (scope, other) in records
+        .iter()
+        .flat_map(crate::materializer::rollback::scopes_of)
+    {
+        let scope = scope.normalized();
+        if scope == *wanted {
+            latest = latest.max(Some(other));
+        } else if other == id {
+            elsewhere.insert(scope_label(&scope));
+        }
+    }
+    let name = scope_label(wanted);
+    let gap = if name.ends_with(|c: char| c.is_ascii()) {
+        " "
+    } else {
+        ""
+    };
+    let mut text = format!("{name} 的快照 #{}。", id.0);
+    text.push_str(&match latest {
+        Some(latest) => format!("{name}{gap}现在最新的快照是 #{}", latest.0),
+        None => format!("{name}{gap}还没有快照"),
+    });
+    if !elsewhere.is_empty() {
+        let list: Vec<String> = elsewhere.into_iter().collect();
+        text.push_str(&format!(
+            "。#{} 是另一个范围的快照：{}",
+            id.0,
+            list.join("、")
+        ));
+    }
+    Error::NotFound(text)
 }
 
 fn read_manifest_stamp(root: &Path) -> [Option<crate::model::ContentHash>; 2] {

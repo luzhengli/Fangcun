@@ -12,6 +12,10 @@ id = "cursor"
 name = "Cursor"
 support = "scan-only"
 
+[detect]
+dirs = ["~/Library/Application Support/Cursor"]
+commands = ["cursor", "cursor-agent"]
+
 [[skills]]
 scope = "global"
 path = "~/.cursor/skills"

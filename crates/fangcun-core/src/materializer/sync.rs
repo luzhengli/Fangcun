@@ -92,6 +92,7 @@ pub fn plan(input: &SyncInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         )));
     }
     let mode = project.manifest.project.mode.unwrap_or(SyncMode::Link);
+    let _ = builder.planned_bytes(&Ledger::file(input.home, root));
     let old = Ledger::load(input.home, root)?;
     let mut state = Run {
         input,
@@ -997,6 +998,16 @@ impl Run<'_, '_> {
                     self.new.keys.push(owned.clone());
                     continue;
                 }
+                // 远程服务（url）迁移密钥时写的个人层条目：清单里声明不了远程服务，
+                // 提交的配置里还有它就留着，删了会连不上。
+                let migrated_remote = owned
+                    .secrets
+                    .keys()
+                    .any(|k| k.starts_with("headers.") || k.starts_with("oauth."));
+                if is_target && migrated_remote && committed_has(adapter, input.root, name) {
+                    self.new.keys.push(owned.clone());
+                    continue;
+                }
                 if pending.doc.remove(&key_path, name) {
                     rows.push(format!("删除键 {shown}.{name}（本机个人层）"));
                 }
@@ -1304,7 +1315,13 @@ impl Run<'_, '_> {
             return Ok(());
         }
         let path = root.join(".gitignore");
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = self.builder.planned_bytes(&path);
+        // 读不了（没权限、不是 UTF-8）时停下，不能当成空文件整份覆盖。
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(source) => return Err(Error::Io { path, source }),
+        };
         let mut block = vec![IGNORE_BEGIN.to_owned()];
         block.extend(self.ignored.iter().cloned());
         block.push(IGNORE_END.to_owned());
@@ -1369,13 +1386,23 @@ fn ensure_object(
         .commit
         .as_ref()
         .map(|c| VersionPolicy::Pin(c.clone()));
-    let resolved = sources.resolve_skill(
-        library,
-        name,
-        &SourceRef(locked.source.clone()),
-        policy.as_ref(),
-        Some(&locked.path),
-    )?;
+    let resolve = |policy: Option<&VersionPolicy>| {
+        sources.resolve_skill(
+            library,
+            name,
+            &SourceRef(locked.source.clone()),
+            policy,
+            Some(&locked.path),
+        )
+    };
+    // 跟着来源目录走的本地来源：记下的提交这台机器上没有（没拉到、历史改写过）时看目录现在的内容，
+    // 哈希照样要对上。
+    let follows_dir =
+        locked.pin.is_none() && locked.track.is_none() && locked.source.starts_with("local:");
+    let resolved = match resolve(policy.as_ref()) {
+        Err(_) if follows_dir && policy.is_some() => resolve(None)?,
+        other => other?,
+    };
     if resolved.version.hash != locked.hash {
         return Err(Error::Source(format!(
             "{name}：从 {} 取到的内容和锁里的哈希对不上（7.5），可能被改过",
@@ -1521,6 +1548,32 @@ impl ProjectMcpFile {
         };
         (server, dropped)
     }
+}
+
+/// 这个工具提交进仓库的 MCP 配置里还有没有叫 `name` 的服务。
+fn committed_has(adapter: &crate::adapter::Adapter, root: &Path, name: &str) -> bool {
+    adapter
+        .mcp
+        .iter()
+        .filter(|l| l.scope == Scope::Project)
+        .any(|location| {
+            let Ok(text) = std::fs::read_to_string(root.join(&location.file)) else {
+                return false;
+            };
+            match ConfigDoc::parse(location.format, Some(&text)) {
+                Ok(ConfigDoc::Json(doc)) => location
+                    .key
+                    .iter()
+                    .try_fold(&doc, |node, key| node.get(key))
+                    .is_some_and(|servers| servers.get(name).is_some()),
+                Ok(ConfigDoc::Toml(doc)) => location
+                    .key
+                    .iter()
+                    .try_fold(doc.as_item(), |node, key| node.get(key))
+                    .is_some_and(|servers| servers.get(name).is_some()),
+                Err(_) => false,
+            }
+        })
 }
 
 /// 键路径里的 `{project}` 换成项目根目录。

@@ -341,8 +341,8 @@ fn vendor_mode_copies_files_and_replaces_an_edited_copy_with_a_backup() {
     let ignore = fs::read_to_string(f.proj.join(".gitignore")).unwrap();
     assert!(!ignore.contains("/.agents/skills/tdd"), "{ignore}");
 
-    // 回滚：改过的那份原样回来。
-    let plan = kernel.plan_rollback(&f.proj, SnapshotId(1)).unwrap();
+    // 回滚：改过的那份原样回来。同步留下的是快照 #2（#1 是写 fangcun.lock 那次）。
+    let plan = kernel.plan_rollback(&f.proj, SnapshotId(2)).unwrap();
     kernel.apply(&plan).unwrap();
     let mut now = tree(&f.proj);
     now.retain(|k, _| !k.starts_with("fangcun."));
@@ -1298,7 +1298,7 @@ fn demote_global_moves_skill_and_mcp_to_multiple_projects_and_rolls_back_atomica
     let sync2 = k.plan_sync(&proj2).unwrap();
     k.apply(&sync2).unwrap();
 
-    // 2. 全局未收录 skill 必须报 NotAdopted。
+    // 2. 全局未收录、又查不到来源的 skill 下沉不了：清单里写不出来源（收录会在同一份计划里做，K-04）。
     let global_skill = f.user_home.join(".claude/skills/tdd");
     write(
         &global_skill.join("SKILL.md"),
@@ -1307,7 +1307,7 @@ fn demote_global_moves_skill_and_mcp_to_multiple_projects_and_rolls_back_atomica
     let k = kernel(&f);
     assert!(matches!(
         k.plan_demote_global(&["tdd".to_owned()], &[f.proj.clone(), proj2.clone()]),
-        Err(crate::Error::NotAdopted(_))
+        Err(crate::Error::Source(_))
     ));
 
     // 3. 全局放入带明文密钥的 MCP（~/.claude.json）先收编进资产库，再原子下沉到两个项目。

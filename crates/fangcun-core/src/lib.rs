@@ -25,6 +25,7 @@ pub mod manifest;
 pub mod materializer;
 pub mod model;
 pub mod paths;
+mod process_lock;
 pub mod registry;
 pub mod resolver;
 pub mod scanner;

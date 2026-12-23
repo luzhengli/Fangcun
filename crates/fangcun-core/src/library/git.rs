@@ -19,6 +19,25 @@ fn command(dir: Option<&Path>) -> Command {
     cmd
 }
 
+/// git 的报错里可能带着仓库地址，地址里可能写着用户名和令牌：连同认得出的密钥一起去掉。
+fn scrub(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.trim();
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| c == '/' || c == '\'' || c == '"' || c.is_whitespace())
+            .unwrap_or(tail.len());
+        let authority = &tail[..end];
+        out.push_str(authority.rsplit('@').next().unwrap_or(authority));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    crate::secrets::redact_text(&out, &[]).0
+}
+
 /// 跑一条 git 命令，返回标准输出。失败时把 git 的报错带出来。
 pub(super) fn run(dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
     let output = command(dir)
@@ -31,7 +50,7 @@ pub(super) fn run(dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
         Err(Error::Source(format!(
             "git {} 失败：{}",
             args.first().copied().unwrap_or_default(),
-            String::from_utf8_lossy(&output.stderr).trim()
+            scrub(&output.stderr)
         )))
     }
 }
@@ -52,7 +71,7 @@ pub(super) fn run_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result
         Err(Error::Source(format!(
             "git {} 失败：{}",
             args.first().copied().unwrap_or_default(),
-            String::from_utf8_lossy(&output.stderr).trim()
+            scrub(&output.stderr)
         )))
     }
 }
@@ -108,7 +127,7 @@ pub(super) fn export(repo: &Path, commit: &str, dir: &str, to: &Path) -> Result<
     if !archived.status.success() {
         return Err(Error::Source(format!(
             "git archive 失败：{}",
-            String::from_utf8_lossy(&archived.stderr).trim()
+            scrub(&archived.stderr)
         )));
     }
     if !tar.status.success() {
@@ -172,4 +191,17 @@ pub(super) fn cat_batch(repo: &Path, specs: &[String]) -> Result<Vec<Option<Vec<
     let _ = writer.join();
     let _ = child.wait();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scrub;
+
+    #[test]
+    fn errors_never_carry_the_credentials_in_a_url() {
+        let text =
+            scrub(b"fatal: unable to access 'https://bob:s3cr3t-pw@example.com/a.git/': no\n");
+        assert!(!text.contains("s3cr3t-pw") && !text.contains("bob"));
+        assert!(text.contains("https://example.com/a.git/"));
+    }
 }

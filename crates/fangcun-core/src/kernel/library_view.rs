@@ -17,6 +17,7 @@ use super::upstream::{LockCache, UpstreamState};
 use crate::global::KindCounts;
 use crate::library::Library;
 use crate::manifest::Lock;
+use crate::materializer::ledger::Adopted;
 use crate::model::{AssetKind, Scope, Timestamp, TokenEstimate, ToolId};
 use crate::resolver::ItemActivity;
 use crate::scanner::fsutil::{display_path, frontmatter_value};
@@ -205,7 +206,38 @@ struct Pin {
     drift: bool,
 }
 
+/// 收录时保留实体文件的一处。
+struct Kept {
+    asset: String,
+    project: PathBuf,
+    /// 收录时的内容哈希。
+    hash: String,
+    /// 现在的内容和收录时不一样。
+    drift: bool,
+}
+
 impl Kernel {
+    /// 收录台账里保留实体文件、且还在已登记项目里的位置。已经删掉的不算。
+    fn kept_copies(&self, registered: &[crate::registry::RegisteredProject]) -> Result<Vec<Kept>> {
+        Ok(Adopted::load(&self.home)?
+            .links
+            .into_iter()
+            .filter(|l| l.kept && l.path.is_dir())
+            .filter_map(|l| {
+                let project = registered
+                    .iter()
+                    .filter(|p| l.path.starts_with(&p.path))
+                    .max_by_key(|p| p.path.components().count())?;
+                Some(Kept {
+                    drift: crate::library::content::hash_dir(&l.path).0 != l.hash,
+                    project: project.path.clone(),
+                    asset: l.asset,
+                    hash: l.hash,
+                })
+            })
+            .collect())
+    }
+
     /// 资产库页（6.4）。只读。
     pub fn library_overview(&self) -> Result<LibraryOverview> {
         let scan = self.scan();
@@ -302,6 +334,8 @@ impl Kernel {
             locks.insert(root, Some(lock));
         }
         let total = u32_of(registered.len());
+        // 收录时保留实体文件的位置（拷入仓库的项目）：还没进锁，也算在用。
+        let kept = self.kept_copies(&registered)?;
 
         // 全局层里链到正本的 skill：哈希 → 哪些工具。
         let mut global_skills: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -335,6 +369,19 @@ impl Kernel {
                         drift: p.drift,
                     })
                     .collect();
+                for copy in kept.iter().filter(|c| {
+                    entry.kind == AssetKind::Skill && c.asset == entry.name && c.hash == v.hash.0
+                }) {
+                    if pinned.iter().any(|p| p.path == copy.project) {
+                        continue;
+                    }
+                    users.push(VersionUser {
+                        name: crate::scanner::project_name(&copy.project),
+                        path: Some(display_path(&copy.project, &home)),
+                        mode: "拷入仓库".to_owned(),
+                        drift: copy.drift,
+                    });
+                }
                 if let Some(tools) = global_skills.get(&v.hash.0) {
                     users.push(VersionUser {
                         name: "全局层".to_owned(),
@@ -421,7 +468,21 @@ impl Kernel {
             } else {
                 u32_of(users.len())
             };
-            let drift = u32_of(pinned.iter().filter(|p| p.drift).count());
+            let drift = u32_of(
+                versions
+                    .iter()
+                    .flat_map(|v| v.users.iter())
+                    .filter(|u| u.drift)
+                    .map(|u| u.name.as_str())
+                    .chain(
+                        pinned
+                            .iter()
+                            .filter(|p| p.drift)
+                            .map(|p| p.project.as_str()),
+                    )
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+            );
             let latest = entry.versions.last();
             let object = latest.and_then(|v| library.locate(&v.hash).ok().flatten());
             let (source, group) = match (&entry.source, entry.kind) {
@@ -429,12 +490,7 @@ impl Kernel {
                 (None, AssetKind::Mcp) => {
                     let command = latest
                         .and_then(|v| library.read_mcp(&v.hash).ok().flatten())
-                        .map(|spec| {
-                            std::iter::once(spec.command)
-                                .chain(spec.args)
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
+                        .map(|spec| crate::resolver::command_text(&spec.command, &spec.args))
                         .unwrap_or_default();
                     let group = if command.starts_with("npx ") {
                         SourceGroup::Npm
@@ -472,7 +528,14 @@ impl Kernel {
             } else {
                 LibraryStatus::Synced
             };
+            let keeps = versions
+                .iter()
+                .flat_map(|v| v.users.iter())
+                .any(|u| u.mode == "拷入仓库");
             let summary = description.unwrap_or_else(|| match status {
+                LibraryStatus::Adopted if keeps => {
+                    "已收录，拷入仓库的项目里保留实体文件。补上来源后即可写入项目清单。".to_owned()
+                }
                 LibraryStatus::Adopted => {
                     "已收录，原位置自动换为受管软链。补上来源后即可写入项目清单。".to_owned()
                 }
@@ -626,15 +689,7 @@ impl Kernel {
             let local = mcp_entries.iter().copied().find(|e| e.command.is_some());
             let (adoptable, adopt_blocked, source, summary, has_scripts) = match local {
                 Some(entry) => {
-                    let cmd = entry
-                        .command
-                        .as_deref()
-                        .map(|c| {
-                            std::iter::once(c)
-                                .chain(entry.args.iter().map(String::as_str))
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
+                    let cmd = crate::resolver::mcp_command(entry)
                         .unwrap_or_else(|| display_path(&entry.file, &home));
                     (
                         true,
@@ -646,9 +701,7 @@ impl Kernel {
                     )
                 }
                 None => {
-                    let url = first
-                        .url
-                        .clone()
+                    let url = crate::resolver::mcp_command(first)
                         .unwrap_or_else(|| display_path(&first.file, &home));
                     (
                         false,

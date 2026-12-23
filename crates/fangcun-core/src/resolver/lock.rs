@@ -2,6 +2,9 @@
 //!
 //! - 约束没变的 skill（来源、`pin`/`track`、`path` 都和锁里一样）沿用锁里的版本，不联网。
 //!   新增的、换了约束的重新解析；清单里删掉的从锁里去掉。升级跟随的项在 M1-16（`update`）。
+//! - 例外：`local:` 来源没写 `pin`/`track` 时跟着来源目录走。只有调用方打开
+//!   [`Sources::refreshing_local`]（用户明确要求重新写锁）时，目录内容变了才锁到新内容；
+//!   改策略、移除、添加等顺带的重算沿用锁里的版本。开发模式的项不动；本机读不到来源时沿用锁里的版本。
 //! - MCP 记启动配置的哈希：命令、参数、环境变量（值只是 `secret:` 引用）。
 //! - 指令记正本的内容哈希。
 
@@ -9,7 +12,7 @@ use std::collections::BTreeMap;
 
 use crate::library::Library;
 use crate::library::content::hash_bytes;
-use crate::library::source::Sources;
+use crate::library::source::{Source, Sources};
 use crate::manifest::{
     Declared, Layer, Lock, LockedInstruction, LockedMcp, LockedSkill, McpDecl, Project, SkillDecl,
 };
@@ -23,6 +26,7 @@ pub fn resolve_lock(
     library: &Library,
 ) -> Result<Lock> {
     let declared = project.team_declarations();
+    let dev = project.local_declarations().dev;
     let mut lock = Lock::default();
 
     for (name, item) in &declared.skills {
@@ -52,7 +56,8 @@ pub fn resolve_lock(
             None
         });
         let locked = match kept {
-            Some(old) => old,
+            Some(old) if dev.contains(name) || !sources.refreshes_local() => old,
+            Some(old) => refresh_local(name, item, old, sources, library)?,
             None => resolve_skill(name, item, sources, library)?,
         };
         lock.skills.insert(name.clone(), locked);
@@ -83,6 +88,44 @@ pub fn resolve_lock(
         );
     }
     Ok(lock)
+}
+
+/// 没写版本的本地来源：来源目录里的内容和锁里不一样了就重新锁；内容一样、现在能对上提交了就记上。
+fn refresh_local(
+    name: &str,
+    item: &Declared<SkillDecl>,
+    old: LockedSkill,
+    sources: &Sources,
+    library: &Library,
+) -> Result<LockedSkill> {
+    let decl = &item.decl;
+    let source = SourceRef(decl.source.clone());
+    if decl.pin.is_some()
+        || decl.track.is_some()
+        || !matches!(Source::parse(&source), Ok(Source::Local { .. }))
+    {
+        return Ok(old);
+    }
+    let tree = match sources.working_tree(&source, name, decl.path.as_deref(), Some(&old.path)) {
+        Ok(tree) => tree,
+        Err(e) => {
+            sources.note(format!("{name}：读不到本地来源（{e}），锁里这一项保持不变"));
+            return Ok(old);
+        }
+    };
+    if tree.hash != old.hash {
+        let mut at = item.clone();
+        at.decl.path = Some(tree.path);
+        return resolve_skill(name, &at, sources, library);
+    }
+    if old.commit.is_none() && tree.commit.is_some() {
+        return Ok(LockedSkill {
+            commit: tree.commit,
+            tag: tree.tag,
+            ..old
+        });
+    }
+    Ok(old)
 }
 
 /// 锁和全队共享的声明哪里对不上（`fangcun sync --frozen`、同步前的检查）。不联网，空表示一致。

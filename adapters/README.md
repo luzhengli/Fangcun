@@ -23,6 +23,10 @@ id = "claude-code"             # 与 fangcun.toml 里 targets 的写法一致
 name = "Claude Code"           # 界面上显示的名字
 support = "full"               # full：完整支持。scan-only：只读扫描
 
+[detect]                       # 可选。任一目录存在或任一命令可执行就算「检测到」；不写按没检测到处理，不参与「分发不齐」
+dirs = ["~/.claude/projects"]  # 只写工具自己生成、别的工具和方寸都不会建的目录
+commands = ["claude"]          # 在 PATH、/opt/homebrew/bin、/usr/local/bin、~/.local/bin 里找，只看存在且可执行，不运行
+
 [capabilities]                 # 每一项都可省略，省略表示还没核实，界面按「未知」处理
 follows-symlinks = true        # 是否跟随软链
 project-mcp = true             # 是否支持项目级 MCP
@@ -79,6 +83,7 @@ url-aliases = ["url"]          # 可选，url 兼容别名（如 Antigravity 主
 enabled = "enabled"            # 可选，正向开关，值为 false 时不加载
 disabled = "disabled"          # 可选，反向开关，值为 true 时不加载（Antigravity）
 env-reference = { prefix = "${", suffix = "}" }   # 可选：提交的配置里 env 怎么引用环境变量（密钥，M1-17）
+reference-containers = ["env", "headers"]   # 可选：哪些字段里能写上面的引用。没列出的当作不支持，迁移密钥时不改
 env-forward = "env_vars"       # 可选：没有 env-reference 时，按名字转发环境变量的列表字段
 lazy-by-default = false        # 可选：工具是否默认懒加载 MCP 工具 schema（Antigravity 为 true）
 secret-containers = ["env", "headers", "oauth.clientSecret"] # 可选：明文密钥巡检容器

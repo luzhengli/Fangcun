@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Timestamp;
 use crate::paths::FangcunHome;
+use crate::process_lock;
 use crate::scanner::fsutil::canonical;
 use crate::{Error, Result};
 
@@ -121,21 +122,26 @@ pub fn with_unregistered(home: &FangcunHome, root: &Path, at: &Timestamp) -> Res
 
 /// 自动登记带清单的仓库（F3）：直接写登记表，不出计划。已登记或已取消接入（忽略列表）的不加。
 pub fn register_found(home: &FangcunHome, roots: &[PathBuf]) -> Result<()> {
-    let file = load_file(home)?;
-    let to_add: Vec<PathBuf> = roots
-        .iter()
-        .filter(|root| !contains(&file.project, root) && !is_ignored(&file.ignored, root))
-        .cloned()
-        .collect();
+    let missing = || -> Result<Vec<PathBuf>> {
+        let file = load_file(home)?;
+        Ok(roots
+            .iter()
+            .filter(|root| !contains(&file.project, root) && !is_ignored(&file.ignored, root))
+            .cloned()
+            .collect())
+    };
+    // 多数时候没有要加的：先不加锁看一眼。
+    if missing()?.is_empty() {
+        return Ok(());
+    }
+    // 读改写整个登记表，和别的进程的写入串行（C-07）；拿到锁后重新读。
+    let _lock = process_lock::acquire(home, process_lock::DEFAULT_TIMEOUT)?;
+    let to_add = missing()?;
     if to_add.is_empty() {
         return Ok(());
     }
     let text = with_registered(home, &to_add, &Timestamp::now())?;
     let path = home.projects_file();
-    fs::create_dir_all(home.root()).map_err(|source| Error::Io {
-        path: home.root().to_path_buf(),
-        source,
-    })?;
     let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
     fs::write(&tmp, text).map_err(|source| Error::Io {
         path: tmp.clone(),

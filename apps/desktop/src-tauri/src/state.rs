@@ -1,18 +1,41 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use fangcun_core::Kernel;
 use fangcun_core::error::ErrorPayload;
+use fangcun_core::scanner::CheckupReport;
+use fangcun_core::settings::Settings;
 use fangcun_core::watcher::{KernelEvent, Watcher};
 use tauri::{Emitter, Manager};
 
-use crate::tray;
+use crate::{tray, window};
 
 /// 应用级状态：全应用共用一个内核。设置页切换只读模式后换一个新内核（7.5）。
 pub struct AppState {
     kernel: RwLock<Arc<Kernel>>,
     /// 文件监听（M1-15）。登记了项目、应用了计划后按新的目录重设。
     watcher: Mutex<Option<Watcher>>,
+    /// 正在进行的「重新体检」个数。大于 0 时菜单栏写「正在扫描」。
+    scans: AtomicUsize,
+    /// 这次运行里已经处理过第一次关窗的说明。
+    close_hint_said: AtomicBool,
+}
+
+/// 计数在丢弃时减回去，扫描中途出错也一样。
+struct ScanInProgress<'a>(&'a AtomicUsize);
+
+impl<'a> ScanInProgress<'a> {
+    fn begin(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(count)
+    }
+}
+
+impl Drop for ScanInProgress<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// 内核事件发给界面的事件名。界面收到后让对应的查询失效。
@@ -26,7 +49,44 @@ impl AppState {
         Self {
             kernel: RwLock::new(Arc::new(kernel)),
             watcher: Mutex::new(None),
+            scans: AtomicUsize::new(0),
+            close_hint_said: AtomicBool::new(false),
         }
+    }
+
+    pub fn scanning(&self) -> bool {
+        self.scans.load(Ordering::Acquire) > 0
+    }
+
+    /// 「重新体检」：重新扫描全盘，期间菜单栏写「正在扫描」，完成后刷新菜单栏。
+    pub async fn rescan(app: &tauri::AppHandle) -> Result<CheckupReport, ErrorPayload> {
+        let state = app.state::<AppState>();
+        let in_progress = ScanInProgress::begin(&state.scans);
+        tray::refresh(app);
+        let report = state.run(|kernel| kernel.rescan()).await;
+        drop(in_progress);
+        tray::refresh(app);
+        report
+    }
+
+    /// 菜单栏点「重新体检」：已经在扫就不再排一次；扫完让界面重读。
+    pub fn rescan_from_tray(app: &tauri::AppHandle) {
+        if app.state::<AppState>().scanning() {
+            return;
+        }
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if Self::rescan(&handle).await.is_ok() {
+                let _ = handle.emit(KERNEL_EVENT, KernelEvent::JournalChanged);
+            }
+        });
+    }
+
+    /// 第一次关窗要不要让界面说明。记在 `settings.toml`（只读模式下不写）。
+    pub fn take_close_hint(&self) -> bool {
+        window::first_close_hint(&self.close_hint_said, || {
+            Settings::take_close_hint(self.current().home())
+        })
     }
 
     /// 启动时在后台立即预热首次扫描，与 WebView 初始化并行；扫完后刷新菜单栏托盘状态。
@@ -156,4 +216,21 @@ fn run_upstream_check(handle: &tauri::AppHandle) {
         let _ = handle.emit(KERNEL_EVENT, KernelEvent::JournalChanged);
     }
     tray::refresh(handle);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scanning_count_returns_to_zero_when_the_scans_end() {
+        let count = AtomicUsize::new(0);
+        let first = ScanInProgress::begin(&count);
+        let second = ScanInProgress::begin(&count);
+        assert_eq!(count.load(Ordering::Acquire), 2);
+        drop(first);
+        assert_eq!(count.load(Ordering::Acquire), 1);
+        drop(second);
+        assert_eq!(count.load(Ordering::Acquire), 0);
+    }
 }

@@ -4,6 +4,7 @@
 //! - 内容相同的副本归为一个版本，分叉的另存为独立版本；每个位置链到自己那一版，Agent 读到的
 //!   内容不变，去留以后再定。
 //! - 只换链接，不改清单；记在本机的收编台账（`state/adopted.toml`）。
+//! - 跟随项目的同步方式：拷入仓库的项目只把内容存进资产库，实体文件原样不动，台账记 `kept`。
 //! - 只换工具目录里的实体目录。软链到别处（例如本地 skill 仓库）的副本保持不动；未登记项目、
 //!   只读扫描的工具不在写入范围里，跳过并提示。
 //!
@@ -17,7 +18,7 @@ use super::ledger::{Adopted, AdoptedLink};
 use super::{PlanBuilder, State, WriteScope};
 use crate::library::mcp::McpSpec;
 use crate::library::{Library, Origin, PendingIngest};
-use crate::model::{ContentHash, PlanNote, Scope, SourceRef};
+use crate::model::{ContentHash, PlanNote, Scope, SourceRef, SyncMode};
 use crate::paths::FangcunHome;
 use crate::scanner::fsutil::display_path;
 use crate::scanner::{McpEntry, SkillCopy};
@@ -33,6 +34,8 @@ pub struct AdoptInput<'a> {
     pub library: &'a Library,
     /// 为真时只备份/收编全局层副本，绝不动其他项目的实体目录（§6.1 #9、R2-1）。
     pub global_only: bool,
+    /// 本地仓库 `skills/` 下同名的源目录：不收录，只在计划里说明。
+    pub repo_copies: Vec<&'a SkillCopy>,
 }
 
 pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
@@ -40,13 +43,17 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     if input.copies.is_empty() {
         return Err(Error::NotFound(format!("叫 {name} 的 skill")));
     }
-    let triage = triage(
-        &input.copies,
-        &input.library.objects_dir(),
-        input.scope,
-        input.user_home,
-        input.global_only,
-    )?;
+    let _ = builder.planned_bytes(&Adopted::file(input.home));
+    let mut ledger = Adopted::load(input.home)?;
+    let triage = triage(&TriageInput {
+        copies: &input.copies,
+        repo_copies: &input.repo_copies,
+        objects: &input.library.objects_dir(),
+        ledger: &ledger,
+        scope: input.scope,
+        user_home: input.user_home,
+        global_only: input.global_only,
+    })?;
     if triage.places.is_empty() {
         return Err(Error::Blocked(triage.why_nothing(name)));
     }
@@ -54,6 +61,8 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         places,
         linked_elsewhere,
         out_of_scope,
+        repo_sources,
+        ..
     } = triage;
     // 统计同一个磁盘目录被哪些工具共读（如 ~/.agents/skills/ 被 Codex 与 Antigravity 共读）。
     let mut tools_at_dir: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
@@ -96,8 +105,9 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         }
     }
 
-    let mut ledger = Adopted::load(input.home)?;
     let mut shared_warnings = BTreeSet::new();
+    let mut kept_places = BTreeSet::new();
+    let mut unshared = Vec::new();
     for (dir, copy) in &places {
         let hash = if copy.hash.0.is_empty() {
             crate::library::content::hash_dir(&copy.dir)
@@ -107,6 +117,25 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         let (object, _) = &versions[&hash];
         let short = &hash.0[..hash.0.len().min(7)];
         let is_global = copy.scope == Scope::Global;
+        if keeps_files(copy)? {
+            // 拷入仓库的项目：内容进资产库，原文件不动，只记台账。
+            kept_places.insert(display_path(dir, input.user_home));
+            ledger.links.retain(|l| l.path != *dir);
+            ledger.links.push(AdoptedLink {
+                path: dir.clone(),
+                asset: name.to_owned(),
+                hash: hash.0.clone(),
+                kept: true,
+            });
+            continue;
+        }
+        if !is_global
+            && !shareable(copy, input.library, &hash)?
+            && let Some(root) = &copy.project
+            && git_tracked(root, dir)
+        {
+            unshared.push(display_path(dir, input.user_home));
+        }
         if is_global {
             builder.set_require_global(true);
         }
@@ -132,6 +161,7 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
             path: dir.clone(),
             asset: name.to_owned(),
             hash: hash.0.clone(),
+            kept: false,
         });
         if let Some(tools) = tools_at_dir.get(dir)
             && tools.len() > 1
@@ -158,6 +188,25 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     ));
     for warning in shared_warnings {
         builder.note(PlanNote::info(warning));
+    }
+    if !kept_places.is_empty() {
+        builder.note(PlanNote::info(format!(
+            "拷入仓库的项目里实体文件保留原样，只收进资产库：{}",
+            join(&kept_places)
+        )));
+    }
+    if !unshared.is_empty() {
+        builder.note(PlanNote::warning(format!(
+            "{} 被 git 跟踪，但没有别人能拉到的来源：换成软链后，队友从仓库拿不到这份内容",
+            unshared.join("、")
+        )));
+    }
+    if !repo_sources.is_empty() {
+        builder.note(PlanNote::info(format!(
+            "{} 份是本地仓库 skills/ 下的源目录，不收录：{}",
+            repo_sources.len(),
+            join(&repo_sources)
+        )));
     }
     if versions.len() > 1 {
         let mut counts: Vec<(usize, String)> = versions
@@ -203,9 +252,22 @@ pub struct Triage<'a> {
     pub linked_elsewhere: BTreeSet<String>,
     /// 不在写入范围里的位置：未登记的项目、只读扫描的工具。显示用路径。
     pub out_of_scope: BTreeSet<String>,
+    /// 本地仓库 `skills/` 下的源目录，不收录。显示用路径。
+    pub repo_sources: BTreeSet<String>,
+    /// 工具内置的副本数，不收录。
+    pub builtin: usize,
 }
 
 impl Triage<'_> {
+    /// 扫到的副本都已收录并受管：没有剩下要处理的。
+    pub fn all_managed(&self) -> bool {
+        self.places.is_empty()
+            && self.linked_elsewhere.is_empty()
+            && self.out_of_scope.is_empty()
+            && self.repo_sources.is_empty()
+            && self.builtin == 0
+    }
+
     /// 一份都收录不了时给人看的原因。
     pub fn why_nothing(&self, name: &str) -> String {
         let mut why = Vec::new();
@@ -223,8 +285,18 @@ impl Triage<'_> {
                 join(&self.out_of_scope)
             ));
         }
+        if !self.repo_sources.is_empty() {
+            why.push(format!(
+                "{} 份是本地仓库 skills/ 下的源目录，不收录：{}",
+                self.repo_sources.len(),
+                join(&self.repo_sources)
+            ));
+        }
+        if self.builtin > 0 {
+            why.push(format!("{} 份是工具内置，不收录", self.builtin));
+        }
         if why.is_empty() {
-            format!("{name} 没有可以收录的副本")
+            format!("{name} 没有可以收录的副本，扫到的都已收录")
         } else {
             format!("{name} 没有可以收录的副本。{}", why.join("；"))
         }
@@ -245,6 +317,18 @@ impl Triage<'_> {
                 self.out_of_scope.len()
             ));
         }
+        if !self.repo_sources.is_empty() {
+            why.push(format!(
+                "{} 份是本地仓库 skills/ 下的源目录，不收录",
+                self.repo_sources.len()
+            ));
+        }
+        if self.builtin > 0 {
+            why.push(format!("{} 份是工具内置，不收录", self.builtin));
+        }
+        if why.is_empty() {
+            return "没有可以收录的副本，扫到的都已收录".to_owned();
+        }
         let mut text = format!("暂时不能一键收录：{}", why.join("；"));
         if !self.out_of_scope.is_empty() {
             text.push_str("。登记这些项目后可以收录");
@@ -260,20 +344,39 @@ fn join(set: &BTreeSet<String>) -> String {
         .join("、")
 }
 
-pub fn triage<'a>(
-    copies: &[&'a SkillCopy],
-    objects: &Path,
-    scope: &WriteScope,
-    user_home: &Path,
-    global_only: bool,
-) -> Result<Triage<'a>> {
+pub struct TriageInput<'s, 'a> {
+    pub copies: &'s [&'a SkillCopy],
+    pub repo_copies: &'s [&'a SkillCopy],
+    pub objects: &'s Path,
+    pub ledger: &'s Adopted,
+    pub scope: &'s WriteScope,
+    pub user_home: &'s Path,
+    pub global_only: bool,
+}
+
+pub fn triage<'a>(input: &TriageInput<'_, 'a>) -> Result<Triage<'a>> {
+    let TriageInput {
+        copies,
+        objects,
+        scope,
+        user_home,
+        ..
+    } = *input;
     let mut out = Triage {
         places: BTreeMap::new(),
         linked_elsewhere: BTreeSet::new(),
         out_of_scope: BTreeSet::new(),
+        repo_sources: BTreeSet::new(),
+        builtin: 0,
     };
+    for copy in input.repo_copies {
+        if !input.global_only && !copy.real_dir.starts_with(objects) {
+            out.repo_sources.insert(display_path(&copy.dir, user_home));
+        }
+    }
+    let mut builtin = BTreeSet::new();
     for copy in copies {
-        if global_only && copy.scope != Scope::Global {
+        if input.global_only && copy.scope != Scope::Global {
             continue;
         }
         if copy
@@ -281,6 +384,7 @@ pub fn triage<'a>(
             .as_deref()
             .is_some_and(|s| s.starts_with("builtin:"))
         {
+            builtin.insert(&copy.dir);
             continue;
         }
         if copy.link_target.is_some() {
@@ -311,9 +415,59 @@ pub fn triage<'a>(
         if State::read(&copy.dir)? != State::Dir {
             continue;
         }
+        // 保留实体文件的位置：内容没变、项目还是拷入仓库，就已经收录过了。
+        if input.ledger.links.iter().any(|l| {
+            l.kept && l.path == copy.dir && l.hash == crate::library::content::hash_dir(&copy.dir).0
+        }) && keeps_files(copy)?
+        {
+            continue;
+        }
         out.places.entry(copy.dir.clone()).or_insert(copy);
     }
+    out.builtin = builtin.len();
     Ok(out)
+}
+
+/// 这一份收录后是否保留实体文件：拷入仓库的项目里的副本。全局层和本机软链的项目换成软链。
+pub fn keeps_files(copy: &SkillCopy) -> Result<bool> {
+    if copy.scope == Scope::Global {
+        return Ok(false);
+    }
+    let Some(root) = &copy.project else {
+        return Ok(false);
+    };
+    let basics = crate::manifest::project_basics(root)?;
+    Ok(basics.and_then(|b| b.mode) == Some(SyncMode::Vendor))
+}
+
+/// 这份内容有没有别人能拉到的来源。
+fn shareable(copy: &SkillCopy, library: &Library, hash: &ContentHash) -> Result<bool> {
+    let known = match &copy.source {
+        Some(source) => Some(source.clone()),
+        None => library
+            .entries()?
+            .into_iter()
+            .find(|e| e.versions.iter().any(|v| v.hash == *hash))
+            .and_then(|e| e.source)
+            .map(|s| s.0),
+    };
+    Ok(known.is_some_and(|s| !s.starts_with("local:")))
+}
+
+/// 目录里有没有文件被项目的 git 跟踪。不是 git 仓库、没装 git 都算没有。
+fn git_tracked(root: &Path, dir: &Path) -> bool {
+    let Ok(relative) = dir.strip_prefix(root) else {
+        return false;
+    };
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.fsmonitor=false", "ls-files", "-z", "--"])
+        .arg(relative)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
 }
 
 /// 仅备份进资产库但不改磁盘位置（用于 `plan_adopt_and_remove_global`：把全局单份备份后紧接着移出全局）。
@@ -383,6 +537,8 @@ pub struct McpAdoptInput<'a> {
     pub secrets: &'a dyn crate::secrets::SecretStore,
     /// 为真时只备份全局层的 MCP 配置。
     pub global_only: bool,
+    /// 同一份计划里还会不会动这些配置。单独收录不动；移出、下沉会删掉对应的键。
+    pub keeps_config: bool,
 }
 
 /// 收编一个 MCP 服务：每种写法存一版进资产库，`env` 里的明文先换成 `secret:` 引用，
@@ -495,8 +651,13 @@ pub fn plan_mcp(input: &McpAdoptInput<'_>, builder: &mut PlanBuilder) -> Result<
             )
         })
         .collect();
+    let kept = if input.keeps_config {
+        "。工具的配置原样不动"
+    } else {
+        ""
+    };
     builder.note(PlanNote::info(format!(
-        "应用后将存入本机技能库：{}。工具的配置原样不动",
+        "应用后将存入本机技能库：{}{kept}",
         list.join("；")
     )));
     if !stored.is_empty() {

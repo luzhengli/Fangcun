@@ -13,6 +13,7 @@ apps/desktop/src-tauri/gen/
 apps/desktop/screens/
 
 # 本机
+/.claude/worktrees/
 .DS_Store
 *.local
 .env

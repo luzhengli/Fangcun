@@ -27,6 +27,10 @@ state: AssetState | null, lastSeen: Timestamp | null, sessions: number, tools: A
  */
 registered: boolean, 
 /**
+ * 项目目录已经不在了（移走或删除）。不显示状态，不计入项目总数，可以取消接入。
+ */
+missing: boolean, 
+/**
  * 本项目当前待处理的本地修改与可更新数量（QA-06）。
  */
 pending: number, };

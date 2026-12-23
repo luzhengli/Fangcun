@@ -299,7 +299,6 @@ fn refuses_unregistered_projects_missing_manifests_and_double_constraints() {
 
     let other = f.base.join("home/other");
     fs::create_dir_all(&other).unwrap();
-    write(&other.join("fangcun.toml"), MANIFEST);
     assert!(
         kernel
             .plan_lock(&other)
