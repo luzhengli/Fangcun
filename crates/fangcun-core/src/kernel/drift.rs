@@ -423,7 +423,7 @@ impl Kernel {
                     builder.depends_on(&modified.join(&file.rel));
                 }
                 // QA-02：干跑只做只读前置校验，绝不往源仓库 `.git/objects`、资产库 `objects/` 或 `index.sqlite` 落盘！
-                let pending_promo = sources.check_promote(
+                let mut pending_promo = sources.check_promote(
                     &source,
                     &locked.path,
                     &modified,
@@ -465,6 +465,7 @@ impl Kernel {
                         "源仓库当前提交里这一项和锁定版不同（例如有人提交过更新的版本），写回会覆盖它；原内容仍在源仓库的 git 历史里",
                     ));
                 }
+                pending_promo.files = committed.clone();
                 promoted_files = Some((src_dir, committed));
                 builder.defer_promote(pending_promo);
                 let new_hash = hash_dir(&modified);

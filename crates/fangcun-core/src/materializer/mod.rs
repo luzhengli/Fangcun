@@ -27,7 +27,7 @@ pub use scope::{Target, WriteScope};
 pub use snapshot::SnapshotScope;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -285,6 +285,8 @@ pub struct PlanBuilder {
     touched: HashSet<PathBuf>,
     planned_dirs: HashSet<PathBuf>,
     replaced_dirs: HashSet<PathBuf>,
+    /// 计划要删掉的路径，按小写归组。只改大小写的改名靠它认出「读到的是要删掉的那一个」。
+    removed: HashMap<String, Vec<PathBuf>>,
     /// 第一次读某个文件之前它的内容指纹。[`PlanBuilder::planned_bytes`] 拿的是 `&self`，所以用 `RefCell`。
     seen: RefCell<BTreeMap<PathBuf, Option<ContentHash>>>,
     /// 就算计划不改它，应用前也要核对的文件。
@@ -321,6 +323,7 @@ impl PlanBuilder {
             touched: HashSet::new(),
             planned_dirs: HashSet::new(),
             replaced_dirs: HashSet::new(),
+            removed: HashMap::new(),
             seen: RefCell::new(BTreeMap::new()),
             required: BTreeSet::new(),
         }
@@ -667,7 +670,9 @@ impl PlanBuilder {
             }
             return Ok(());
         }
-        let implied = self.under_replaced(path);
+        // 只改大小写的改名：这个名字要等旧名删掉后才建得出来，当作原来没有。
+        let vacated = !matches!(after, After::Absent) && self.vacated(path);
+        let implied = vacated || self.under_replaced(path);
         let before = if implied {
             State::Absent
         } else {
@@ -688,9 +693,15 @@ impl PlanBuilder {
             });
         }
         self.touched.insert(path_buf.clone());
+        if after == After::Absent {
+            self.removed
+                .entry(fold(path))
+                .or_default()
+                .push(path_buf.clone());
+        }
         if after == After::Dir {
             self.planned_dirs.insert(path_buf.clone());
-            if matches!(before, State::Symlink(_) | State::File(_)) {
+            if vacated || matches!(before, State::Symlink(_) | State::File(_)) {
                 self.replaced_dirs.insert(path_buf.clone());
             }
         }
@@ -714,6 +725,15 @@ impl PlanBuilder {
             .any(|dir| self.replaced_dirs.contains(dir))
     }
 
+    /// `path` 现在读到的就是计划里要删掉的另一个名字（大小写不敏感的盘上只差大小写的两个
+    /// 名字是同一个文件）。大小写敏感的盘上两者各是各的，这里是否。
+    pub(crate) fn vacated(&self, path: &Path) -> bool {
+        self.removed.get(&fold(path)).is_some_and(|gone| {
+            gone.iter()
+                .any(|other| other != path && same_file(other, path))
+        })
+    }
+
     /// 缺的上层目录也写成动作，这样它们进快照，回滚时一起删掉。
     fn ensure_parents(&mut self, path: &Path) -> Result<()> {
         let mut missing = Vec::new();
@@ -721,7 +741,7 @@ impl PlanBuilder {
             if self.planned_dirs.contains(dir) {
                 break;
             }
-            let replaced = self.under_replaced(dir);
+            let replaced = self.vacated(dir) || self.under_replaced(dir);
             if !replaced && !matches!(State::read(dir)?, State::Absent) {
                 break;
             }
@@ -730,6 +750,10 @@ impl PlanBuilder {
         for (dir, implied) in missing.into_iter().rev() {
             self.touched.insert(dir.clone());
             self.planned_dirs.insert(dir.clone());
+            if implied {
+                // 里面的东西现在读到的还是旧名下的，一律按原来没有算。
+                self.replaced_dirs.insert(dir.clone());
+            }
             self.body.actions.push(Action {
                 path: dir,
                 before: State::Absent,
@@ -763,6 +787,25 @@ impl PlanBuilder {
             external_paths: Vec::new(),
             body: Some(self.body),
         }
+    }
+}
+
+fn fold(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// 两个路径指的是不是盘上同一个东西，不跟随软链。
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| fs::symlink_metadata(p).map(|m| (m.dev(), m.ino())).ok();
+        id(a).is_some_and(|one| id(b) == Some(one))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
     }
 }
 
@@ -1092,6 +1135,9 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
     }
     if let Some(pending) = body.pending_promotions.iter().find(|p| !p.unchanged()) {
         return Err(Error::StalePlan(pending.from.clone()));
+    }
+    for pending in &body.pending_promotions {
+        crate::library::source::Sources::recheck_promote(pending).map_err(unchanged)?;
     }
 
     // 2.5 钥匙串前置条件复核（B12）：在动任何快照/钥匙串/文件之前复核预期存在性与指纹。

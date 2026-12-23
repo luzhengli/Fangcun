@@ -326,6 +326,7 @@ fn promote_never_writes_through_a_link_and_ignores_untracked_files_behind_one() 
         from: from.clone(),
         message: "m".to_owned(),
         fingerprint: hash_dir(&from),
+        files: Vec::new(),
     };
 
     let through = Sources::promote_changes(&pending("foo")).unwrap();

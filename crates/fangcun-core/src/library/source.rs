@@ -178,6 +178,8 @@ pub struct PendingPromotion {
     pub message: String,
     /// 预览时 `from` 里参与哈希的文件（路径、内容、可执行位）。应用前对不上就作废。
     pub fingerprint: ContentHash,
+    /// 预览时算出的提交清单（相对 skill 目录）。应用前重算对不上就作废，提交照这一份写。
+    pub files: Vec<(String, FileOp)>,
 }
 
 impl PendingPromotion {
@@ -857,6 +859,7 @@ impl Sources {
             from: from.to_path_buf(),
             message: message.to_owned(),
             fingerprint: fingerprint(from),
+            files: Vec::new(),
         })
     }
 
@@ -1066,11 +1069,25 @@ impl Sources {
         Ok(out)
     }
 
-    /// 在 `apply` 阶段把干跑校验好的 [`PendingPromotion`] 真正写进源仓库 git 对象，返回包含真实 commit SHA 的 [`Promotion`]。
-    pub fn execute_prepare_promote(pending: &PendingPromotion) -> Result<Promotion> {
-        // 预览之后才出现的未提交改动同样阻断；这时项目和源仓库都还没写过。
+    /// `apply` 在留快照之前核对一次：这时项目和源仓库都还没写过。预览之后才出现的未提交改动
+    /// 同样阻断；要提交的清单和预览时不一样（例如忽略规则改了）就作废重来。只读。
+    pub(crate) fn recheck_promote(pending: &PendingPromotion) -> Result<()> {
         Self::guard_uncommitted(pending)?;
-        Self::promote_changes(pending)?.check()?;
+        let changes = Self::promote_changes(pending).map_err(|e| {
+            Error::Source(format!(
+                "写回源仓库：对比 {} 当前提交里的内容失败（{e}）。源仓库和项目都没有改动",
+                pending.repo.display()
+            ))
+        })?;
+        changes.check()?;
+        if changes.files != pending.files {
+            return Err(Error::StalePlan(pending.repo.join(&pending.path)));
+        }
+        Ok(())
+    }
+
+    /// 在 `apply` 阶段把核对过的 [`PendingPromotion`] 真正写进源仓库 git 对象，返回包含真实 commit SHA 的 [`Promotion`]。
+    pub fn execute_prepare_promote(pending: &PendingPromotion) -> Result<Promotion> {
         Self::build_promotion(pending).map_err(|e| {
             Error::Source(format!(
                 "写回源仓库：在 {} 生成提交失败（{e}）。源仓库的分支和工作区没有改动，项目文件没有改动",
@@ -1082,7 +1099,7 @@ impl Sources {
     fn build_promotion(pending: &PendingPromotion) -> Result<Promotion> {
         let repo = &pending.repo;
         let parent = &pending.parent;
-        let changes = Self::promote_changes(pending)?.files;
+        let changes = &pending.files;
         let top = repo_path(repo, &pending.path)?;
         let join = |base: &str, rel: &str| {
             if base.is_empty() {
@@ -1159,8 +1176,8 @@ impl Sources {
             commit,
             path: pending.path.clone(),
             files: changes
-                .into_iter()
-                .map(|(rel, _)| join(&pending.path, &rel))
+                .iter()
+                .map(|(rel, _)| join(&pending.path, rel))
                 .collect(),
         })
     }
@@ -1173,7 +1190,9 @@ impl Sources {
         from: &Path,
         message: &str,
     ) -> Result<Promotion> {
-        let pending = self.check_promote(source, path, from, message)?;
+        let mut pending = self.check_promote(source, path, from, message)?;
+        pending.files = Self::promote_changes(&pending)?.files;
+        Self::recheck_promote(&pending)?;
         Self::execute_prepare_promote(&pending)
     }
 
