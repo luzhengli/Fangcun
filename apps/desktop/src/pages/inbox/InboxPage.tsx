@@ -371,7 +371,9 @@ function CheckUpdates({ writeBlock }: { writeBlock: string | null }) {
       if (report.errors.length > 0) {
         showError(`检查更新：${report.errors.length} 个来源没查到，原因见收件箱顶部。`);
       } else if (report.items.length > 0) {
-        showToast(`已检查更新，${report.items.length} 项可更新`);
+        // 停在不同旧版本的项目各出一条，按资产数。
+        const assets = new Set(report.items.map((i) => i.asset)).size;
+        showToast(`已检查更新，${assets} 项可更新`);
       } else {
         showToast("已检查更新，没有查到新版本");
       }
