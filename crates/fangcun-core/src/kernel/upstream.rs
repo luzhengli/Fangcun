@@ -650,7 +650,7 @@ impl Kernel {
             builder.write_file(
                 &manifest_file,
                 text.into_bytes(),
-                format!("pin 改到 {}", upgraded.rows.join("、")),
+                format!("固定版本改到 {}", upgraded.rows.join("、")),
             )?;
         }
         builder.write_file(

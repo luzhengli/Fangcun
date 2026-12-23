@@ -128,7 +128,7 @@
               }
             ],
             "action": "去全局页清理",
-            "foot": "资产库保留正本，可在「活动」回滚。",
+            "foot": "资产库保留正本，可在「时光机」回滚。",
             "ready": false,
             "record": null,
             "metric": "<0.1k",
@@ -155,7 +155,7 @@
               }
             ],
             "action": "去全局页清理",
-            "foot": "资产库保留正本，可在「活动」回滚。",
+            "foot": "资产库保留正本，可在「时光机」回滚。",
             "ready": false,
             "record": null,
             "metric": "<0.1k",
@@ -249,7 +249,7 @@
               }
             ],
             "action": "查看配置所在项目 →",
-            "foot": "不能一键迁移：手动改成环境变量引用。",
+            "foot": "不能自动迁移：请手动改成环境变量引用。",
             "ready": false,
             "record": null,
             "metric": "1",
@@ -688,7 +688,7 @@
             "count": 2
           },
           {
-            "source": "未登记来源 · 已收录",
+            "source": "未绑定来源 · 已收录",
             "group": "local",
             "count": 1
           },
@@ -762,7 +762,7 @@
                 "record": "record-6",
                 "at": "2026-12-20T09:00:00Z",
                 "kind": "sync",
-                "text": "同步 3 处变更 · 入库 harness@2d34f4d（2 个文件）"
+                "text": "同步 3 处变更 · 拷入仓库 harness@2d34f4d（2 个文件）"
               },
               {
                 "record": "record-3",
@@ -821,10 +821,10 @@
             "canBindSource": false
           },
           {
-            "id": "skill:never:未登记来源 · 已收录",
+            "id": "skill:never:未绑定来源 · 已收录",
             "name": "never",
             "kind": "skill",
-            "source": "未登记来源 · 已收录",
+            "source": "未绑定来源 · 已收录",
             "group": "local",
             "status": "adopted",
             "drift": 0,
@@ -1073,7 +1073,7 @@
             "resident": null,
             "hasScripts": true,
             "store": null,
-            "summary": "全局层发现的本地 MCP 服务，尚未纳入本机技能库。备份纳入管理后可安全移出全局或按项目启用。",
+            "summary": "全局层发现的本地 MCP 服务，尚未收录进本机资产库。收录后可移出全局或按项目启用。",
             "recent": [],
             "adoptable": true,
             "canBindSource": false
@@ -1109,7 +1109,7 @@
             "summary": "全局指令文件，在每个项目的每次会话中加载。",
             "recent": [],
             "adoptable": false,
-            "adoptBlocked": "全局指令文件请直接在全局默认视图查看管理",
+            "adoptBlocked": "全局指令文件请直接在「全局与技能库」查看管理",
             "canBindSource": false
           },
           {
@@ -1143,7 +1143,7 @@
             "summary": "全局指令文件，在每个项目的每次会话中加载。",
             "recent": [],
             "adoptable": false,
-            "adoptBlocked": "全局指令文件请直接在全局默认视图查看管理",
+            "adoptBlocked": "全局指令文件请直接在「全局与技能库」查看管理",
             "canBindSource": false
           }
         ],
@@ -1315,7 +1315,7 @@
             "summary": "名称与描述常驻每个项目的上下文，没有近 30 天的使用数据。",
             "advice": "未收录 · 查不到来源。先收录到资产库，再决定是否留在全局层。",
             "actions": [
-              "去资产库收录 →"
+              "去技能库收录 →"
             ],
             "inLibrary": false,
             "recent": []
@@ -1549,7 +1549,7 @@
               }
             ],
             "summary": "名称与描述常驻每个项目的上下文，近 30 天没有项目触发过。",
-            "advice": "已纳入本机技能库，近 30 天没有项目触发。可安全从全局移除。",
+            "advice": "已收录进本机资产库，近 30 天没有项目触发。可从全局移除。",
             "actions": [
               "从全局移除…"
             ],
@@ -1778,7 +1778,7 @@
             "summary": "名称与描述常驻每个项目的上下文，近 30 天只有 demo 触发过。",
             "advice": "未收录 · 查不到来源。先收录到资产库，再决定是否留在全局层。",
             "actions": [
-              "去资产库收录 →"
+              "去技能库收录 →"
             ],
             "inLibrary": false,
             "recent": []
@@ -2043,7 +2043,7 @@
             "summary": "名称与描述常驻每个项目的上下文，近 30 天没有项目触发过。",
             "advice": "未收录 · 查不到来源。先收录到资产库，再决定是否留在全局层。",
             "actions": [
-              "去资产库收录 →"
+              "去技能库收录 →"
             ],
             "inLibrary": false,
             "recent": []
@@ -2265,7 +2265,7 @@
         {
           "snapshot": 1,
           "record": "record-7",
-          "title": "登记 client",
+          "title": "接入 client",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
           "status": "applied",
@@ -2286,7 +2286,7 @@
           "id": "record-7",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
-          "title": "登记 client",
+          "title": "接入 client",
           "project": "/Users/demo/code/client",
           "projectLabel": "client",
           "trigger": "desktop",
@@ -2309,7 +2309,7 @@
             {
               "op": "modify",
               "path": "~/.fangcun/projects.toml",
-              "note": "登记 ~/code/client"
+              "note": "接入 ~/code/client"
             }
           ],
           "command": "fangcun init",
@@ -3161,7 +3161,7 @@
                 "effective": false
               }
             ],
-            "reason": "Claude Code 在项目层的 ~/code/client/.mcp.json 里读到它。工具定义要启动服务才读得到，不估算它的常驻。启动参数或地址里直接写了凭据，不能一键迁移，手动改成环境变量引用。",
+            "reason": "Claude Code 在项目层的 ~/code/client/.mcp.json 里读到它。工具定义要启动服务才读得到，不估算它的常驻。启动参数或地址里直接写了凭据，不能自动迁移，请手动改成环境变量引用。",
             "triggers": 0,
             "toolUsage": [
               {
@@ -3719,7 +3719,7 @@
         {
           "snapshot": 1,
           "record": "record-1",
-          "title": "登记 demo",
+          "title": "接入 demo",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
           "status": "applied",
@@ -3825,7 +3825,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/state/projects/722cdcbc0dddb675.toml",
-              "note": "台账：方寸管的 4 个路径、3 个配置键"
+              "note": "同步记录：方寸管理的 4 个路径、3 个配置键"
             }
           ],
           "command": "fangcun sync",
@@ -3835,7 +3835,7 @@
           "id": "record-1",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
-          "title": "登记 demo",
+          "title": "接入 demo",
           "project": "/Users/demo/code/demo",
           "projectLabel": "demo",
           "trigger": "desktop",
@@ -3858,7 +3858,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/projects.toml",
-              "note": "登记 ~/code/demo"
+              "note": "接入 ~/code/demo"
             }
           ],
           "command": "fangcun init",
@@ -7736,7 +7736,7 @@
         {
           "snapshot": 1,
           "record": "record-4",
-          "title": "登记 vendor-app",
+          "title": "接入 vendor-app",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
           "status": "applied",
@@ -7802,7 +7802,7 @@
             {
               "op": "add",
               "path": ".agents/skills/harness",
-              "note": "入库 harness@2d34f4d（2 个文件）"
+              "note": "拷入仓库 harness@2d34f4d（2 个文件）"
             },
             {
               "op": "add",
@@ -7817,7 +7817,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/state/projects/63de0dd459b73bc1.toml",
-              "note": "台账：方寸管的 2 个路径、0 个配置键"
+              "note": "同步记录：方寸管理的 2 个路径、0 个配置键"
             }
           ],
           "command": "fangcun sync",
@@ -7827,7 +7827,7 @@
           "id": "record-4",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
-          "title": "登记 vendor-app",
+          "title": "接入 vendor-app",
           "project": "/Users/demo/code/vendor-app",
           "projectLabel": "vendor-app",
           "trigger": "desktop",
@@ -7850,7 +7850,7 @@
             {
               "op": "modify",
               "path": "~/.fangcun/projects.toml",
-              "note": "登记 ~/code/vendor-app"
+              "note": "接入 ~/code/vendor-app"
             }
           ],
           "command": "fangcun init",
@@ -8127,7 +8127,7 @@
             "scope": "project",
             "bundle": null,
             "state": "drifted",
-            "label": "本地有修改 · 有新版",
+            "label": "本地已改 · 有新版",
             "resident": 12,
             "counted": true,
             "location": "~/code/vendor-app/.agents/skills/harness",
@@ -8178,7 +8178,7 @@
               }
             ],
             "files": [
-              ".agents/skills/harness · 入库的实体目录",
+              ".agents/skills/harness · 拷入仓库的实体目录",
               ".claude/skills/harness → ../../.agents/skills/harness"
             ],
             "secrets": [],
@@ -8193,7 +8193,7 @@
                 "record": "record-6",
                 "at": "2026-12-20T09:00:00Z",
                 "kind": "sync",
-                "text": "同步 3 处变更 · 入库 harness@2d34f4d（2 个文件）"
+                "text": "同步 3 处变更 · 拷入仓库 harness@2d34f4d（2 个文件）"
               }
             ],
             "drift": {
@@ -8709,7 +8709,7 @@
             "scope": "project",
             "bundle": null,
             "state": "drifted",
-            "label": "本地有修改 · 有新版",
+            "label": "本地已改 · 有新版",
             "resident": 12,
             "counted": true,
             "location": "~/code/vendor-app/.claude/skills/harness",
@@ -8760,7 +8760,7 @@
               }
             ],
             "files": [
-              ".agents/skills/harness · 入库的实体目录",
+              ".agents/skills/harness · 拷入仓库的实体目录",
               ".claude/skills/harness → ../../.agents/skills/harness"
             ],
             "secrets": [],
@@ -8775,7 +8775,7 @@
                 "record": "record-6",
                 "at": "2026-12-20T09:00:00Z",
                 "kind": "sync",
-                "text": "同步 3 处变更 · 入库 harness@2d34f4d（2 个文件）"
+                "text": "同步 3 处变更 · 拷入仓库 harness@2d34f4d（2 个文件）"
               }
             ],
             "drift": {
@@ -9368,7 +9368,7 @@
             "scope": "project",
             "bundle": null,
             "state": "drifted",
-            "label": "本地有修改 · 有新版",
+            "label": "本地已改 · 有新版",
             "resident": 12,
             "counted": true,
             "location": "~/code/vendor-app/.agents/skills/harness",
@@ -9419,7 +9419,7 @@
               }
             ],
             "files": [
-              ".agents/skills/harness · 入库的实体目录",
+              ".agents/skills/harness · 拷入仓库的实体目录",
               ".claude/skills/harness → ../../.agents/skills/harness"
             ],
             "secrets": [],
@@ -9434,7 +9434,7 @@
                 "record": "record-6",
                 "at": "2026-12-20T09:00:00Z",
                 "kind": "sync",
-                "text": "同步 3 处变更 · 入库 harness@2d34f4d（2 个文件）"
+                "text": "同步 3 处变更 · 拷入仓库 harness@2d34f4d（2 个文件）"
               }
             ],
             "drift": {
@@ -9972,7 +9972,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/state/adopted.toml",
-              "note": "收录台账：never 的 1 个位置"
+              "note": "收录记录：never 的 1 个位置"
             }
           ],
           "command": "fangcun adopt never",
@@ -10030,7 +10030,7 @@
           "id": "record-7",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
-          "title": "登记 client",
+          "title": "接入 client",
           "project": "/Users/demo/code/client",
           "projectLabel": "client",
           "trigger": "desktop",
@@ -10053,7 +10053,7 @@
             {
               "op": "modify",
               "path": "~/.fangcun/projects.toml",
-              "note": "登记 ~/code/client"
+              "note": "接入 ~/code/client"
             }
           ],
           "command": "fangcun init",
@@ -10081,7 +10081,7 @@
             {
               "op": "add",
               "path": ".agents/skills/harness",
-              "note": "入库 harness@2d34f4d（2 个文件）"
+              "note": "拷入仓库 harness@2d34f4d（2 个文件）"
             },
             {
               "op": "add",
@@ -10096,7 +10096,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/state/projects/63de0dd459b73bc1.toml",
-              "note": "台账：方寸管的 2 个路径、0 个配置键"
+              "note": "同步记录：方寸管理的 2 个路径、0 个配置键"
             }
           ],
           "command": "fangcun sync",
@@ -10154,7 +10154,7 @@
           "id": "record-4",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
-          "title": "登记 vendor-app",
+          "title": "接入 vendor-app",
           "project": "/Users/demo/code/vendor-app",
           "projectLabel": "vendor-app",
           "trigger": "desktop",
@@ -10177,7 +10177,7 @@
             {
               "op": "modify",
               "path": "~/.fangcun/projects.toml",
-              "note": "登记 ~/code/vendor-app"
+              "note": "接入 ~/code/vendor-app"
             }
           ],
           "command": "fangcun init",
@@ -10245,7 +10245,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/state/projects/722cdcbc0dddb675.toml",
-              "note": "台账：方寸管的 4 个路径、3 个配置键"
+              "note": "同步记录：方寸管理的 4 个路径、3 个配置键"
             }
           ],
           "command": "fangcun sync",
@@ -10303,7 +10303,7 @@
           "id": "record-1",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
-          "title": "登记 demo",
+          "title": "接入 demo",
           "project": "/Users/demo/code/demo",
           "projectLabel": "demo",
           "trigger": "desktop",
@@ -10326,7 +10326,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/projects.toml",
-              "note": "登记 ~/code/demo"
+              "note": "接入 ~/code/demo"
             }
           ],
           "command": "fangcun init",

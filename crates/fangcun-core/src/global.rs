@@ -361,7 +361,7 @@ fn advice(
         ),
         GlobalStatus::UnknownSource => (
             "未收录 · 查不到来源。先收录到资产库，再决定是否留在全局层。".to_owned(),
-            vec!["去资产库收录 →".to_owned()],
+            vec!["去技能库收录 →".to_owned()],
         ),
         GlobalStatus::Disabled => (
             "配置里已经停用，不占常驻。要彻底移除，可先收录后再从全局层清理。".to_owned(),

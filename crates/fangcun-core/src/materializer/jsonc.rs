@@ -851,7 +851,7 @@ fn apply_edits(src: &str, mut edits: Vec<TextEdit>) -> std::result::Result<Strin
         let later = &pair[0];
         let earlier = &pair[1];
         if earlier.range.end > later.range.start {
-            return Err("JSONC 跨度修补出现重叠，已拒绝覆盖".to_owned());
+            return Err("JSONC 局部修改位置重叠，已拒绝覆盖".to_owned());
         }
     }
     let mut out = src.to_owned();

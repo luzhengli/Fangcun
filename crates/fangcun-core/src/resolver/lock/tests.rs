@@ -304,7 +304,7 @@ fn refuses_unregistered_projects_missing_manifests_and_double_constraints() {
             .plan_lock(&other)
             .unwrap_err()
             .to_string()
-            .contains("还没登记")
+            .contains("还没接入")
     );
 
     write(

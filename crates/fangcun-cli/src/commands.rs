@@ -428,10 +428,10 @@ fn resolve_target_projects(kernel: &Kernel, cwd: &Path, specs: &[String]) -> Res
         let found = projects
             .iter()
             .find(|p| p.registered && (p.name == *spec || p.id.0 == *spec))
-            .ok_or_else(|| Error::NotFound(format!("已登记的项目 {spec}")))?;
+            .ok_or_else(|| Error::NotFound(format!("已接入的项目 {spec}")))?;
         if found.missing {
             return Err(Error::NotFound(format!(
-                "项目 {spec} 登记的目录不存在（{}）",
+                "项目 {spec} 记录的目录不存在（{}）",
                 found.path
             )));
         }
@@ -479,7 +479,7 @@ fn update(
         let known = locked_skills(registered.iter().map(|p| &p.path).chain([&ctx.root]));
         if !known.contains(asset) {
             return Err(names::unknown(
-                format!("已登记项目的锁里叫 {asset} 的 skill"),
+                format!("已接入项目的锁里叫 {asset} 的 skill"),
                 asset,
                 &known,
             ));
@@ -528,7 +528,7 @@ fn update(
     for target in &targets {
         if !fangcun_core::registry::contains(&registered, target) {
             return Err(Error::NotFound(format!(
-                "{} 还没登记。先运行 fangcun init",
+                "{} 还没接入。先运行 fangcun init",
                 target.display()
             )));
         }
@@ -738,7 +738,7 @@ fn secret(
             }
             if all.is_empty() {
                 println!(
-                    "没有密钥：已登记项目的清单里没有 secret: 引用，钥匙串里也没有方寸的条目。"
+                    "没有密钥：已接入项目的清单里没有 secret: 引用，钥匙串里也没有方寸的条目。"
                 );
             }
             for info in all {
@@ -952,7 +952,7 @@ fn print_missing_projects(projects: &[ProjectSummary]) {
     if missing.is_empty() {
         return;
     }
-    println!("已登记但目录不存在的项目 {} 个：", missing.len());
+    println!("已接入但目录不存在的项目 {} 个：", missing.len());
     for project in missing {
         println!("  ○ {}  {}  目录不存在", project.name, project.path);
     }

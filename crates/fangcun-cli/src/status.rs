@@ -153,7 +153,7 @@ pub fn status(kernel: &Kernel, root: &Path, json: bool, out: &mut dyn Write) -> 
     if report.status.has_manifest {
         print_report(&report);
     } else {
-        println!("未登记：没有 fangcun.toml。登记：fangcun init --from-existing");
+        println!("未接入：没有 fangcun.toml。接入：fangcun init --from-existing");
     }
     println!();
     for tool in kernel.tools() {

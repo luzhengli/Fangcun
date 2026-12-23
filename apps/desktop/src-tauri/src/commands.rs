@@ -207,7 +207,7 @@ pub async fn pick_directory(
     title: Option<String>,
 ) -> CommandResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
-    let title = title.unwrap_or_else(|| "选择要登记的项目目录".to_owned());
+    let title = title.unwrap_or_else(|| "选择要接入的项目目录".to_owned());
     let picked = tauri::async_runtime::spawn_blocking(move || {
         app.dialog().file().set_title(title).blocking_pick_folder()
     })

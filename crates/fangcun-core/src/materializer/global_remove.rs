@@ -284,7 +284,7 @@ pub fn plan(input: &RemoveInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
             Ok(text) => text,
             Err(reason) => {
                 builder.note(PlanNote::warning(format!(
-                    "{} 含有注释且无法安全保注释编辑（{reason}），已阻止修改以保护原文件",
+                    "{} 含有注释，无法保留注释编辑（{reason}），已阻止修改以保护原文件",
                     display_path(&file, input.user_home)
                 )));
                 builder.block();
@@ -310,7 +310,7 @@ pub fn plan(input: &RemoveInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         builder.write_file(
             &Adopted::file(input.home),
             ledger.to_toml()?.into_bytes(),
-            format!("收录台账：去掉 {} 个全局位置", before - ledger.links.len()),
+            format!("收录记录：去掉 {} 个全局位置", before - ledger.links.len()),
         )?;
     }
 

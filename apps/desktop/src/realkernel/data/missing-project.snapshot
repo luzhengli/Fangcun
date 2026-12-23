@@ -315,7 +315,7 @@
         {
           "snapshot": 1,
           "record": "record-4",
-          "title": "登记 gone",
+          "title": "接入 gone",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
           "status": "applied",
@@ -359,7 +359,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/state/projects/71968c74c417a9a9.toml",
-              "note": "台账：方寸管的 0 个路径、0 个配置键"
+              "note": "同步记录：方寸管理的 0 个路径、0 个配置键"
             }
           ],
           "command": "fangcun sync",
@@ -369,7 +369,7 @@
           "id": "record-4",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
-          "title": "登记 gone",
+          "title": "接入 gone",
           "project": "/Users/demo/code/gone",
           "projectLabel": "gone",
           "trigger": "desktop",
@@ -392,7 +392,7 @@
             {
               "op": "modify",
               "path": "~/.fangcun/projects.toml",
-              "note": "登记 ~/code/gone"
+              "note": "接入 ~/code/gone"
             }
           ],
           "command": "fangcun init",
@@ -604,7 +604,7 @@
         {
           "snapshot": 1,
           "record": "record-1",
-          "title": "登记 kept",
+          "title": "接入 kept",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
           "status": "applied",
@@ -648,7 +648,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/state/projects/31c378fdcedbb4b7.toml",
-              "note": "台账：方寸管的 0 个路径、0 个配置键"
+              "note": "同步记录：方寸管理的 0 个路径、0 个配置键"
             }
           ],
           "command": "fangcun sync",
@@ -658,7 +658,7 @@
           "id": "record-1",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
-          "title": "登记 kept",
+          "title": "接入 kept",
           "project": "/Users/demo/code/kept",
           "projectLabel": "kept",
           "trigger": "desktop",
@@ -681,7 +681,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/projects.toml",
-              "note": "登记 ~/code/kept"
+              "note": "接入 ~/code/kept"
             }
           ],
           "command": "fangcun init",
@@ -1018,7 +1018,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/state/projects/71968c74c417a9a9.toml",
-              "note": "台账：方寸管的 0 个路径、0 个配置键"
+              "note": "同步记录：方寸管理的 0 个路径、0 个配置键"
             }
           ],
           "command": "fangcun sync",
@@ -1045,7 +1045,7 @@
           "id": "record-4",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
-          "title": "登记 gone",
+          "title": "接入 gone",
           "project": "/Users/demo/code/gone",
           "projectLabel": "gone",
           "trigger": "desktop",
@@ -1068,7 +1068,7 @@
             {
               "op": "modify",
               "path": "~/.fangcun/projects.toml",
-              "note": "登记 ~/code/gone"
+              "note": "接入 ~/code/gone"
             }
           ],
           "command": "fangcun init",
@@ -1101,7 +1101,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/state/projects/31c378fdcedbb4b7.toml",
-              "note": "台账：方寸管的 0 个路径、0 个配置键"
+              "note": "同步记录：方寸管理的 0 个路径、0 个配置键"
             }
           ],
           "command": "fangcun sync",
@@ -1128,7 +1128,7 @@
           "id": "record-1",
           "at": "2026-12-20T09:00:00Z",
           "kind": "sync",
-          "title": "登记 kept",
+          "title": "接入 kept",
           "project": "/Users/demo/code/kept",
           "projectLabel": "kept",
           "trigger": "desktop",
@@ -1151,7 +1151,7 @@
             {
               "op": "add",
               "path": "~/.fangcun/projects.toml",
-              "note": "登记 ~/code/kept"
+              "note": "接入 ~/code/kept"
             }
           ],
           "command": "fangcun init",

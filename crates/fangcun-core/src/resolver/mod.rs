@@ -1560,8 +1560,9 @@ fn mcp(
                 )
             };
             if !manual.is_empty() {
-                reason
-                    .push_str("启动参数或地址里直接写了凭据，不能一键迁移，手动改成环境变量引用。");
+                reason.push_str(
+                    "启动参数或地址里直接写了凭据，不能自动迁移，请手动改成环境变量引用。",
+                );
             }
             items.push(EffectiveItem {
                 overridden_by: if overridden { winner_id.clone() } else { None },

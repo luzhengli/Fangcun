@@ -92,7 +92,7 @@ impl Run<'_, '_> {
                         no_personal.extend(names.iter().cloned());
                     } else {
                         self.notes.push(PlanNote::info(format!(
-                            "{tool_name} 的适配器没写项目层的 skill 开关，停用 skill 没有写"
+                            "{tool_name} 暂不支持按项目停用 skill，未写入停用配置"
                         )));
                     }
                     continue;

@@ -149,7 +149,7 @@ fn init_from_existing_writes_manifest_lock_and_registry() {
     let kernel = kernel(&f, Access::ReadWrite).with_secret_store(store.clone());
     let plan = kernel.plan_init(&f.proj, true, None).unwrap();
 
-    assert_eq!(plan.title, "登记 proj");
+    assert_eq!(plan.title, "接入 proj");
     let paths: Vec<_> = plan.changes.iter().map(|c| c.path.clone()).collect();
     assert_eq!(
         paths,

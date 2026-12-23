@@ -372,7 +372,7 @@ impl Kernel {
 
     fn not_registered(&self, project_root: &Path) -> Error {
         Error::NotFound(format!(
-            "{} 还没登记。先运行 fangcun init",
+            "{} 还没接入。先运行 fangcun init",
             display_path(project_root, &self.user_home)
         ))
     }
@@ -1800,7 +1800,7 @@ impl Kernel {
         };
         let scope = SnapshotScope::Project(root.to_path_buf());
         if already && has_manifest && lock_file.is_file() {
-            let builder = PlanBuilder::new(format!("{name} 已经登记过"), RecordKind::Sync, scope)
+            let builder = PlanBuilder::new(format!("{name} 已经接入"), RecordKind::Sync, scope)
                 .command(command);
             return Ok(self.issue(builder));
         }
@@ -1808,7 +1808,7 @@ impl Kernel {
         let title = if already {
             format!("为 {name} 补上清单与锁")
         } else {
-            format!("登记 {name}")
+            format!("接入 {name}")
         };
         let mut builder = PlanBuilder::new(title, RecordKind::Sync, scope).command(command);
         // 清单和锁是这份计划的依据：先记下它们现在的内容，再读。
@@ -1825,7 +1825,7 @@ impl Kernel {
         let mut migrate = BTreeMap::new();
         let (project, seed, new_manifest) = if has_manifest {
             notes.push(crate::model::PlanNote::info(
-                "已有 fangcun.toml，按现有清单登记，不再反推",
+                "已有 fangcun.toml，按现有清单接入，不再反推",
             ));
             let project = crate::manifest::load_project(root, &self.home)?
                 .ok_or_else(|| Error::NotFound(crate::paths::MANIFEST_FILE.to_owned()))?;
@@ -1928,7 +1928,7 @@ impl Kernel {
             builder.write_file(
                 &self.home.projects_file(),
                 text.into_bytes(),
-                format!("登记 {}", display_path(root, &self.user_home)),
+                format!("接入 {}", display_path(root, &self.user_home)),
             )?;
         }
         for (secret, value) in migrate {
@@ -1960,7 +1960,7 @@ impl Kernel {
         }
         let name = crate::scanner::project_name(project_root);
         let mut builder = PlanBuilder::new(
-            format!("取消接入 {name}"),
+            format!("将 {name} 移出管理列表"),
             RecordKind::Sync,
             SnapshotScope::Project(project_root.to_path_buf()),
         );
@@ -1971,12 +1971,12 @@ impl Kernel {
             &self.home.projects_file(),
             text.into_bytes(),
             format!(
-                "从登记表移除 {} 并记入 ignored 列表",
+                "从管理列表移除 {}，重新体检时不再自动加入",
                 display_path(project_root, &self.user_home)
             ),
         )?;
         builder.note(crate::model::PlanNote::info(
-            "只从方寸移除接入关系并写入 [[ignored]] 防止重新体检时自动扫回；不会删除项目目录中的 fangcun.toml、fangcun.lock 或任何工具配置。后续仍可随时重新接入。",
+            "只从管理列表移除，重新体检时不再自动扫回；不会删除项目目录中的 fangcun.toml、fangcun.lock 或任何工具配置。后续仍可随时重新接入。",
         ));
         Ok(self.issue(builder))
     }
@@ -2471,7 +2471,7 @@ impl Kernel {
         let snapshots = rollback::check(&self.home, &record)?;
         let before = |id: u32| match (id.saturating_sub(1), record.kind) {
             (0, RecordKind::Adopt) => "收录前".to_owned(),
-            (0, _) => "登记前".to_owned(),
+            (0, _) => "接入前".to_owned(),
             (n, _) => format!("快照 #{n}"),
         };
         let label = scope_label;

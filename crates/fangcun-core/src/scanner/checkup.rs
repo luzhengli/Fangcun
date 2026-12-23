@@ -600,7 +600,7 @@ fn repos(scan: &Scan, findings: &mut Vec<Finding>) {
     finding.title = format!("{} 个仓库存放着相同的 skill", shared.len());
     finding.intro = format!("同一批 skill 出现在 {} 个仓库里。", shared.len());
     finding.locations = locations;
-    finding.action = "去资产库查看 →".to_owned();
+    finding.action = "去技能库查看 →".to_owned();
     finding.foot = "不写文件。".to_owned();
     findings.push(finding);
 }
@@ -730,7 +730,7 @@ fn tool_global_tax(
         let users: Vec<String> = projects.iter().map(|p| super::project_name(p)).collect();
         let mut finding = tax(format!("global-tax:{}:{}", tool.0, group.label));
         finding.metric = Some(format_k(TokenEstimate(resident)));
-        finding.metric_note = Some("每个项目都在缴".to_owned());
+        finding.metric_note = Some("每个项目都常驻（估算）".to_owned());
         finding.impact = Some(format!("每个项目 −{}", format_k(TokenEstimate(resident))));
         finding.brief = if users.is_empty() {
             "近 30 天没有项目用到".to_owned()
@@ -755,7 +755,7 @@ fn tool_global_tax(
             FindingLocation {
                 path: format!("{} …", shown.join(" · ")),
                 detail: format!("{} 项", group.members.len()),
-                note: format!("常驻约 {}", format_k(TokenEstimate(resident))),
+                note: format!("常驻 {}（估算）", format_k(TokenEstimate(resident))),
                 tone: Some(LocationTone::Muted),
             },
             FindingLocation {
@@ -797,7 +797,7 @@ fn tool_global_tax(
                 tone: Some(LocationTone::Warn),
             })
             .collect();
-        finding.foot = "资产库保留正本，可在「活动」回滚。".to_owned();
+        finding.foot = "资产库保留正本，可在「时光机」回滚。".to_owned();
         findings.push(finding);
     }
 }
@@ -1100,7 +1100,7 @@ fn secrets(scan: &Scan, findings: &mut Vec<Finding>) {
         "项目 MCP 配置的启动参数或地址里直接写了凭据。只记位置，不读出、不上传值本身。".to_owned();
     finding.locations = locations;
     finding.action = "查看配置所在项目 →".to_owned();
-    finding.foot = "不能一键迁移：手动改成环境变量引用。".to_owned();
+    finding.foot = "不能自动迁移：请手动改成环境变量引用。".to_owned();
     findings.push(finding);
 }
 

@@ -178,7 +178,7 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     builder.write_file(
         &Adopted::file(input.home),
         ledger.to_toml()?.into_bytes(),
-        format!("收录台账：{name} 的 {} 个位置", places.len()),
+        format!("收录记录：{name} 的 {} 个位置", places.len()),
     )?;
 
     builder.set_title(format!(
@@ -227,7 +227,7 @@ pub fn plan(input: &AdoptInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     if !out_of_scope.is_empty() {
         let list: Vec<&str> = out_of_scope.iter().map(String::as_str).collect();
         builder.note(PlanNote::info(format!(
-            "{} 份不在写入范围里（未登记的项目或只读扫描的工具），未收录：{}",
+            "{} 份不在写入范围里（未接入的项目或只读扫描的工具），未收录：{}",
             list.len(),
             list.join("、")
         )));
@@ -280,7 +280,7 @@ impl Triage<'_> {
         }
         if !self.out_of_scope.is_empty() {
             why.push(format!(
-                "{} 份不在写入范围里（未登记的项目或只读扫描的工具）：{}",
+                "{} 份不在写入范围里（未接入的项目或只读扫描的工具）：{}",
                 self.out_of_scope.len(),
                 join(&self.out_of_scope)
             ));
@@ -313,7 +313,7 @@ impl Triage<'_> {
         }
         if !self.out_of_scope.is_empty() {
             why.push(format!(
-                "{} 份在未登记的项目或只读扫描的工具里，不在写入范围",
+                "{} 份在未接入的项目或只读扫描的工具里，不在写入范围",
                 self.out_of_scope.len()
             ));
         }
@@ -329,9 +329,9 @@ impl Triage<'_> {
         if why.is_empty() {
             return "没有可以收录的副本，扫到的都已收录".to_owned();
         }
-        let mut text = format!("暂时不能一键收录：{}", why.join("；"));
+        let mut text = format!("暂时不能收录：{}", why.join("；"));
         if !self.out_of_scope.is_empty() {
-            text.push_str("。登记这些项目后可以收录");
+            text.push_str("。接入这些项目后可以收录");
         }
         text
     }
@@ -519,7 +519,7 @@ pub fn defer_global_skill_backup(
                     from_promotion: false,
                 },
                 &object,
-                format!("备份 {name}@{short} 进本机技能库"),
+                format!("收录 {name}@{short} 进本机资产库"),
             );
         }
         hashes.push(hash);
@@ -607,7 +607,7 @@ pub fn plan_mcp(input: &McpAdoptInput<'_>, builder: &mut PlanBuilder) -> Result<
                 expected_hash: hash,
             },
             &object,
-            format!("备份 MCP {name}@{short} 进本机技能库（密钥以引用保存）"),
+            format!("收录 MCP {name}@{short} 进本机资产库（密钥以引用保存）"),
         );
     }
 
@@ -657,7 +657,7 @@ pub fn plan_mcp(input: &McpAdoptInput<'_>, builder: &mut PlanBuilder) -> Result<
         ""
     };
     builder.note(PlanNote::info(format!(
-        "应用后将存入本机技能库：{}{kept}",
+        "应用后将存入本机资产库：{}{kept}",
         list.join("；")
     )));
     if !stored.is_empty() {

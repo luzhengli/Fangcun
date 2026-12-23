@@ -229,7 +229,7 @@ fn written(item: &EffectiveItem, names: &[String], ledger: &Ledger, library: &Pa
             (PathKind::Mirror, _) => {
                 format!("{} · 方寸生成的镜像", owned.path)
             }
-            (PathKind::SkillDir, _) => format!("{} · 入库的实体目录", owned.path),
+            (PathKind::SkillDir, _) => format!("{} · 拷入仓库的实体目录", owned.path),
             (_, Some(target)) if Path::new(target).starts_with(library) => {
                 format!("{} → 资产库", owned.path)
             }

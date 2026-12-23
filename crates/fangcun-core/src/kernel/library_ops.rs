@@ -243,7 +243,7 @@ impl Kernel {
                 finding.foot = String::new();
             } else {
                 finding.intro = triage.why_nothing_brief();
-                finding.action = "去资产库查看 →".to_owned();
+                finding.action = "去技能库查看 →".to_owned();
                 finding.foot = "不写文件。".to_owned();
             }
         }
@@ -374,16 +374,16 @@ impl Kernel {
                 row.status = crate::global::status_with_usage(used, total, has_usage);
                 row.advice = match row.status {
                     GlobalStatus::NoUsageData => {
-                        "已纳入本机技能库。没有近 30 天的会话记录，说不出有没有项目用到。"
+                        "已收录进本机资产库。没有近 30 天的会话记录，说不出有没有项目用到。"
                             .to_owned()
                     }
                     GlobalStatus::NeverUsed => {
-                        "已纳入本机技能库，近 30 天没有项目触发。可安全从全局移除。".to_owned()
+                        "已收录进本机资产库，近 30 天没有项目触发。可从全局移除。".to_owned()
                     }
                     GlobalStatus::SuggestBundle => {
-                        "已纳入本机技能库，仅有少数项目用到，可考虑下沉到在用项目。".to_owned()
+                        "已收录进本机资产库，仅有少数项目用到，可考虑下沉到在用项目。".to_owned()
                     }
-                    _ => format!("已纳入本机技能库，{used} / {total} 个项目用到，可留在全局。"),
+                    _ => format!("已收录进本机资产库，{used} / {total} 个项目用到，可留在全局。"),
                 };
                 row.actions = match row.status {
                     GlobalStatus::NeverUsed => vec!["从全局移除…".to_owned()],
@@ -462,7 +462,7 @@ impl Kernel {
     ) -> Result<ChangePlan> {
         self.require_write("adopt_and_remove_global")?;
         if items.is_empty() {
-            return Err(Error::NotFound("要备份并移出全局的项".to_owned()));
+            return Err(Error::NotFound("要收录并移出全局的项".to_owned()));
         }
         let scan = self.scan();
         let tools: Vec<&crate::adapter::Adapter> = match &remove_scope {
@@ -568,11 +568,11 @@ impl Kernel {
             let count = backed_up_names.len();
             builder.set_title(if count == 1 {
                 format!(
-                    "备份并移出全局 {}",
+                    "收录并移出全局 {}",
                     backed_up_names.iter().next().cloned().unwrap_or_default()
                 )
             } else {
-                format!("备份并移出全局 {count} 项")
+                format!("收录并移出全局 {count} 项")
             });
         }
         Ok(self.issue(builder))
@@ -594,7 +594,7 @@ impl Kernel {
         }
         if targets.is_empty() {
             return Err(Error::NotFound(
-                "要下沉到的目标项目（至少选择一个已登记项目）".to_owned(),
+                "要下沉到的目标项目（至少选择一个已接入项目）".to_owned(),
             ));
         }
 
@@ -772,7 +772,7 @@ impl Kernel {
         }
         if !unknown_sources.is_empty() {
             return Err(Error::Source(format!(
-                "以下资产尚未绑定来源，写不进项目清单：{}。没收录的先收录，再在资产库绑定来源后下沉",
+                "以下资产尚未绑定来源，写不进项目清单：{}。未收录的先收录，再在技能库绑定来源后下沉",
                 unknown_sources.join("、")
             )));
         }
@@ -811,7 +811,7 @@ impl Kernel {
         };
         builder.set_title(title);
         builder.note(PlanNote::info(format!(
-            "将 {} 项资产严格 1:1 写入 {} 的清单并同步，同时从全局层移除；每个范围各留一份快照，可一键整笔回滚",
+            "将 {} 项资产写入 {} 的清单并同步，同时从全局层移除；每个范围各留一份快照，可整体回滚",
             expanded.len(),
             target_names.join("、")
         )));
@@ -841,7 +841,7 @@ impl Kernel {
     ) -> Result<bool> {
         if entries.iter().all(|e| e.command.is_none()) {
             return Err(Error::Blocked(format!(
-                "{name} 是远程地址型 MCP，暂不支持备份进本机技能库，请直接管理其全局配置"
+                "{name} 是远程地址型 MCP，暂不支持收录进本机资产库，请直接管理其全局配置"
             )));
         }
         if entries.iter().all(|e| mcp_in_library(library, e)) {
@@ -1017,7 +1017,7 @@ impl Kernel {
                     builder.write_file(
                         &Ledger::file(&self.home, root),
                         ledger.to_toml()?.into_bytes(),
-                        "同步台账：去掉换回实体文件的位置",
+                        "同步记录：去掉换回实体文件的位置",
                     )?;
                 }
             }
@@ -1025,7 +1025,7 @@ impl Kernel {
                 builder.write_file(
                     &Adopted::file(&self.home),
                     text.into_bytes(),
-                    "收录台账：去掉换回实体文件的位置",
+                    "收录记录：去掉换回实体文件的位置",
                 )?;
             }
             if !skipped.is_empty() && plans.is_empty() {
@@ -1430,7 +1430,7 @@ impl Kernel {
         {
             let source = skill.source.as_ref().or(fallback_source).ok_or_else(|| {
                 Error::Source(format!(
-                    "{asset} 在资产库里来源未知，无法写入项目清单。先在资产库补上来源后再下沉（F1）"
+                    "{asset} 在资产库里来源未知，无法写入项目清单。先在技能库补上来源后再下沉"
                 ))
             })?;
             return Ok(Addition::Skill(asset.to_owned(), skill_decl(source)));
@@ -1514,7 +1514,7 @@ impl Kernel {
         if let Some(skill) = entries.iter().find(|e| e.kind == AssetKind::Skill) {
             let Some(source) = &skill.source else {
                 return Err(Error::Source(format!(
-                    "{asset} 在资产库里来源未知，加不进清单。在资产库补上来源后再加（F1）"
+                    "{asset} 在资产库里来源未知，加不进清单。先在技能库补上来源后再加"
                 )));
             };
             return Ok(Addition::Skill(asset.to_owned(), skill_decl(source)));
