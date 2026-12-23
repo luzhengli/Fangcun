@@ -929,11 +929,10 @@ fn print_doctor(report: &CheckupReport) {
         }
         if matches!(finding.status, FindingStatus::Resolved) {
             println!("  已处理 · 已留快照");
-        } else if finding.ready {
-            match finding.id.strip_prefix("duplicate:") {
-                Some(asset) => println!("  → {}（可运行 fangcun adopt {asset}）", finding.action),
-                None => println!("  → {}", finding.action),
-            }
+        } else if finding.ready
+            && let Some(asset) = finding.id.strip_prefix("duplicate:")
+        {
+            println!("  → {}（可运行 fangcun adopt {asset}）", finding.action);
         } else {
             println!("  → {}", finding_next(finding, &key));
         }
