@@ -66,6 +66,8 @@ export type ActiveModalState =
       projectRoot?: string | null;
     }
   | { kind: "bind-source"; asset: string; assetKind: AssetKind; currentSource?: string | null }
+  /** 登记一个本地技能目录作为来源。 */
+  | { kind: "local-source" }
   | { kind: "mode-switch"; projectRoot: string; projectName: string; currentMode: SyncMode }
   | {
       kind: "remove-item";
