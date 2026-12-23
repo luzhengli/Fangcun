@@ -74,20 +74,20 @@
           {
             "id": "duplicate:tdd",
             "category": "duplicate",
-            "title": "tdd 有 2 份副本，1 份内容已分化",
+            "title": "tdd 有 2 份副本，内容各不相同",
             "status": "pending",
-            "intro": "存入本机资产库统一管理。1 份相同的副本合并为同一版本，内容不同的另存为独立版本，原位置自动换为软链。",
+            "intro": "存入本机资产库统一管理。内容不同的副本各存为一个版本，原位置自动换为软链。",
             "locations": [
               {
                 "path": "~/.claude/skills/tdd",
                 "detail": "54bc867",
-                "note": "内容分化",
+                "note": "内容不同",
                 "tone": "warn"
               },
               {
                 "path": "demo/.claude/skills/tdd",
                 "detail": "25d5afd",
-                "note": "相同",
+                "note": "内容不同",
                 "tone": null
               }
             ],
@@ -98,7 +98,7 @@
             "metric": "2",
             "metricNote": "份可合并为 1 份正本",
             "impact": "2 份 → 1 份",
-            "brief": "1 份内容相同",
+            "brief": "内容各不相同",
             "asset": "tdd",
             "kind": "skill",
             "projects": [

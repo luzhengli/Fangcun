@@ -58,9 +58,7 @@ pub fn write_json<T: Serialize>(out: &mut dyn Write, value: &T) -> Result<()> {
 /// 出错时要不要补一句「去哪处理」：只能在桌面应用里做的事。
 pub fn hint(message: &str) -> Option<&'static str> {
     if message.contains("本机没有来源") || message.contains("本机路径") {
-        Some(
-            "命令行不能添加本地来源。在桌面应用「全局与技能库 → 技能库」里点「绑定来源」，弹窗里选「+ 新增本地目录来源」。",
-        )
+        Some("命令行不能添加本地来源。在桌面应用「全局与技能库 → 技能库」里点「添加本地来源」。")
     } else if message.contains("来源未知") || message.contains("绑定来源") {
         Some("命令行不能绑定来源。在桌面应用「全局与技能库 → 技能库」里点这一项的「绑定来源」。")
     } else {
@@ -246,6 +244,7 @@ fn execute(kernel: &Kernel, cwd: &Path, cli: Cli, out: &mut dyn Write) -> Result
         Command::Enable { asset, project } => {
             names::reject_path(&asset, "fangcun enable lark-doc")?;
             let root = resolve_project_arg(project.as_deref(), cwd);
+            require_disabled(kernel, &root, &asset)?;
             confirm_and_apply(&ctx, &|| plan_switch(kernel, &root, &asset, true), out)?;
         }
         Command::Adopt {
@@ -358,6 +357,21 @@ fn plan_switch(
         ManifestEdit::Disable { kind, names }
     };
     kernel.plan_sync_with(root, &[edit])
+}
+
+/// 恢复的必须是这个项目停用着的一项。全局层里真有、只是没停用的照常放行，计划里没有要写的。
+fn require_disabled(kernel: &Kernel, root: &Path, asset: &str) -> Result<()> {
+    let disabled: BTreeSet<String> = fangcun_core::manifest::project_basics(root)?
+        .map(|b| b.disable.skills.into_iter().chain(b.disable.mcp).collect())
+        .unwrap_or_default();
+    if disabled.contains(asset) || require_global_asset(kernel, asset).is_ok() {
+        return Ok(());
+    }
+    Err(names::unknown(
+        format!("这个项目停用的资产里叫 {asset} 的"),
+        asset,
+        &disabled,
+    ))
 }
 
 /// 停用的必须是某个工具全局层里真有的 skill 或 MCP（名字可带 `*`）。

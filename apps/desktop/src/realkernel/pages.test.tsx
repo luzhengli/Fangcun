@@ -331,8 +331,10 @@ describe("项目页", () => {
     const names = () =>
       [...document.querySelectorAll<HTMLElement>("[data-item-row]")].map((e) => e.dataset.itemRow);
     await waitFor(() => expect(screen.getByTestId("project-filter-issues")).toHaveTextContent("2"));
+    expect(document.querySelectorAll("[data-observed-row]").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByTestId("project-filter-issues"));
     expect(names().sort()).toEqual(["notify", "stripe"]);
+    expect(document.querySelectorAll("[data-observed-row]")).toHaveLength(0);
     const project = kernel.result("projects").find((p) => p.id === CLIENT);
     expect(element('[data-project-pending="client"]')).toHaveTextContent(String(project?.pending));
   });

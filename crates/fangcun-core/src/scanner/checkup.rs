@@ -488,13 +488,17 @@ fn duplicates(scan: &Scan, facts: &Facts, findings: &mut Vec<Finding>, extra: &m
         let same_installed = installed.iter().filter(|c| c.hash.0 == majority).count();
         *extra += count_u32(mergeable.saturating_sub(1));
 
-        finding.title = if forked > 0 {
+        finding.title = if same < 2 {
+            format!("{name} 有 {count} 份副本，内容各不相同")
+        } else if forked > 0 {
             format!("{name} 有 {count} 份副本，{forked} 份内容已分化")
         } else {
             format!("{name} 有 {count} 份副本")
         };
         finding.intro = if mergeable < 2 {
             "存入本机资产库统一管理，原位置自动换为软链。".to_owned()
+        } else if same_installed < 2 {
+            "存入本机资产库统一管理。内容不同的副本各存为一个版本，原位置自动换为软链。".to_owned()
         } else if same_installed < installed.len() {
             format!(
                 "存入本机资产库统一管理。{same_installed} 份相同的副本合并为同一版本，内容不同的另存为独立版本，原位置自动换为软链。"
@@ -518,6 +522,8 @@ fn duplicates(scan: &Scan, facts: &Facts, findings: &mut Vec<Finding>, extra: &m
                     "仓库源目录"
                 } else if is_managed(copy, facts) {
                     "已收录"
+                } else if same < 2 {
+                    "内容不同"
                 } else if is_same {
                     "相同"
                 } else {
@@ -543,7 +549,11 @@ fn duplicates(scan: &Scan, facts: &Facts, findings: &mut Vec<Finding>, extra: &m
                 Some(format!("{mergeable} 份 → 1 份")),
             )
         };
-        finding.brief = format!("{same} 份内容相同");
+        finding.brief = if same < 2 {
+            "内容各不相同".to_owned()
+        } else {
+            format!("{same} 份内容相同")
+        };
         finding.action = "收录到资产库".to_owned();
         finding.foot = "原位置换为受管软链，Agent 读取不变，事前自动备份。".to_owned();
         findings.push(finding);

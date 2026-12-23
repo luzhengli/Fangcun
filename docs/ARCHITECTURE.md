@@ -112,17 +112,20 @@ model  paths  error                        纯类型，不做 IO
 ```
 src/
   app/          入口：路由表（appRouter.tsx 懒加载 + routeChunks.ts 预取 + router.tsx 同步测试路由）
-  shell/        窗口骨架（6.1）：AppShell（单一 <main>、Tauri overlay 检测）、PageHeader（52px 锁高接缝 + 红绿灯避让 + 全顶栏拖拽 + ReadOnlyBanner 挂载）、Sidebar（三空间 + 我的项目 + 桌面可收起）、nav.ts
+  shell/        窗口骨架（6.1）：AppShell（单一 <main>、Tauri overlay 检测）、PageHeader（52px 锁高接缝 + 红绿灯避让 + 全顶栏拖拽 + ReadOnlyBanner 挂载）、Sidebar（三空间 + 我的项目 + 960px 起可收起）、ShellNotices（关窗说明、设置读取失败等常驻提示）、nav.ts
   pages/        业务页：welcome/、inbox/、project/、shared/、timemachine/
   components/
     ui/         shadcn/ui 风格 + Radix UI 基础原语（Button、Badge、Switch、Dialog、Sheet、InfoPopover、DropdownMenu、Tabs、Toast、Card、SearchInput、cn）
-    modals/     居中浮层弹窗（SettingsModal、CommandPalette、AddAssetModal、WorkflowModals、GovernanceModals、ModalHost）
+    modals/     居中浮层弹窗（SettingsModal、CommandPalette、AddAssetModal、ModalHost）
+      workflow/   接入、处理本地已改、升级、冲突、迁移密钥；`planWrite.tsx` 是全部写入弹窗共用的流程
+      governance/ 收录、下沉、移出、来源、回滚预览、项目设置
     DetailDrawer.tsx / Icons.tsx（单色 1.5px 内联 SVG，Lucide 齿轮/FolderPlus/PanelLeft，零 Emoji）
   ipc/          到内核的唯一通道
     bindings/   内核导出的 ts-rs 类型（97 个），不手改
     commands.ts 41 个带类型 IPC 调用
     queries.ts  TanStack Query hook、作用域精准失效与 fail-closed 只读判断
     fixtures/   有状态三工具示例数据（store.ts / snapshot.ts），发布版不包含
+  realkernel/   用真实内核产出的数据测各页面；`data/*.snapshot` 由内核测试生成
   lib/          纯格式化与前端密钥预检辅助（format.ts 等）
   state/        界面本地状态（zustand：drafts.ts、modals.ts、toast.ts、ui.ts）
   styles/       tokens.css（与根目录 DESIGN.md 1:1 同步的 4 象限「墨格 2.0」零紫色板）、base.css（Tailwind v4 `@theme inline` + 受控 `fc-*` 动效）、tokens.test.ts、designGuard.test.ts
@@ -131,6 +134,8 @@ src/
 - **最低平台要求**：`tauri.conf.json` 锁 `minimumSystemVersion: "13.3"`，`apps/desktop/vite.config.ts` 设 `build.target: "safari16.4"`，Homebrew cask 设 `>= :ventura` 并在 `caveats` 写明 macOS 13.3+。
 - **两种状态分开放**：内核数据走 TanStack Query（`ipc/queries.ts`），支持按多项目数组精准失效（`invalidateAfterWrite`）；窗口本地状态放 `state/`（`drafts.ts` 按项目隔离暂存且带单调 `version` 防止异步清掉新编辑；`modals.ts`、`toast.ts`、`ui.ts` 持久化桌面侧栏收起态）。
 - **「墨格 2.0」Tailwind CSS v4 + Radix UI 底座（零 `.module.css`、零紫）**：仓库根目录 `DESIGN.md` 为视觉与动效唯一规范正本；通过 `@tailwindcss/vite` 引入完整 Tailwind v4（含 Preflight），`base.css` 使用 `@theme inline` 清空默认色板与动效，以徽墨 `--cta` + 石青绿 `--accent` + 古铜 `--unk` 及 6 个 `fc-*` 受控动效（遵循 `prefers-reduced-motion: reduce`）构建；`tokens.test.ts` 与 `designGuard.test.ts`（正向白名单 + Zero-Purple HSL Guard + 5 组绕过反例）自动守卫；侧栏与全站 `PageHeader` 严格锁定 `52px` 接缝、避让 macOS 红绿灯区并全顶栏可拖拽；全局 skill 在 `global.rs` 与 `resolver/mod.rs` 均按单个资产独立展示，不再按前缀折叠合并。
+- **写入弹窗只有一套流程**：`usePlanWrite` 管出计划、等待、过期重算、阻断原因、应用和失败；`PlanSection` 列完整清单；成功走 `showWritten`（写明做了什么、快照号、「预览撤销」），要把结果留在原页的用弹窗的 `onApplied`。新弹窗不要自己调 `apply_plan`。能不能写一律问 `useWriteBlock`，它同时管只读模式和设置读不出来。
+- **真实内核数据测试**：`crates/fangcun-core/tests/ui_snapshot.rs` 在临时目录里搭几种用户环境，把各查询的结果写进 `realkernel/data/`，和现状不一致就失败。改了内核里任何给人看的文字或查询字段，跑 `pnpm realkernel:update` 重新生成。`fixtureShape.test.ts` 守着示例数据不出现内核给不出的字段。只在 macOS 上跑；机器上有系统级 skill 目录（如 `/etc/codex/skills`）时会误报过期。
 - **风险分级写入与真实计划预览**：轻量编辑经项目页底部 `ApplyDock` 合并预览与 `stale-plan` 内联重算；中高风险弹窗（`WorkflowModals` / `GovernanceModals` / `AddAssetModal`）全部展示真实内核 `plan.notes` 与 `plan.changes`，加载中/出错/空变更/被阻断时禁用确认。`UpgradeModal` 锁定触发项目复选框并按精确 `from→to` 版本键绑定脚本复核门禁。
 
 | 路由 | 页面 | 设计文档 |
@@ -177,6 +182,7 @@ src/
 | `pnpm icons` | 从 `icons/source/app-icon.svg`（16 px 一档用 `app-icon-16.svg`）出各尺寸 png、`icon.icns`、`icon.ico`，覆盖 `apps/desktop/src-tauri/icons/`。改图标先改原型的设计系统画板，再改 SVG |
 | `pnpm workflow [--fetch]` | 工作流卡在哪：待人处理、没合并的分支、原型待改、落后的示例数据、没复盘的摩擦、`target/` 超过 6 GB 或全部 worktree 合计超过 10 GB、长期未更新的 `target/release`。`accept <画板…>` 记下示例数据已跟上 |
 | `pnpm prototype:preview` | 起本地服务器看原型，打开 http://localhost:8000/tools/prototype-preview/ |
+| `pnpm realkernel:update` | 重新生成界面测试用的真实内核数据 |
 | `pnpm prototype:check` | 原型同步后的检查，重新生成 `prototype/screens/` |
 | `pnpm check` | 提交前跑：格式、lint、类型检查、全部测试、前端构建 |
 | `pnpm clean:stale [--dry-run] [--release]` | 清 `target/debug` 里没人用的旧产物（含活跃哈希旧批次 `*.rcgu.o`、`incremental/` 多余与中断会话）：跑一遍日常 cargo 命令收集在用的单元，其余删掉。命令失败、或有别的 cargo、rustc 在跑时不删。加 `--release` 一并清掉 `target/release` |

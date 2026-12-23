@@ -135,6 +135,8 @@ export function ContextList({
 
   const q = query.trim();
   const nothingLoaded = items.length === 0 && observed.length === 0;
+  // 只读项没有要处理的事，筛「待处理」时不列。
+  const shownObserved = filter === "issues" ? [] : observed;
 
   return (
     <div {...list.listProps} className="fc-ctx-container">
@@ -195,13 +197,13 @@ export function ContextList({
         />
       ) : null}
 
-      {observed.length > 0 ? (
+      {shownObserved.length > 0 ? (
         <div>
           <div className="flex items-center justify-between px-0.5 pt-[13px] pb-[5px] text-[11.5px] font-semibold text-tx-3">
             <span>其他已加载 · 只读</span>
             <span className="text-[11px] font-medium">点击整行查看脱敏内容</span>
           </div>
-          {observed.map((obs) => (
+          {shownObserved.map((obs) => (
             <button
               key={`${obs.kind}:${obs.location}:${obs.name}`}
               type="button"

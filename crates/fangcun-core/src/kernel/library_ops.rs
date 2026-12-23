@@ -1607,7 +1607,7 @@ pub(super) fn mcp_in_library(library: &Library, entry: &McpEntry) -> bool {
 
 /// 扫描里叫这个名字的 skill 副本与 MCP 条目。`global_only` 时只取全局层。
 /// `fangcun add` 认的几种写法，写在错误里。
-const ADD_FORMS: &str = "可以写 skill 名称（如 tdd）、<owner>/<repo>@<名称> 或 local:<来源名>@<名称>；本机目录先在「+ 添加」里绑定成本地来源";
+const ADD_FORMS: &str = "可以写 skill 名称（如 tdd）、<owner>/<repo>@<名称> 或 local:<来源名>@<名称>；本机目录先在桌面应用「全局与技能库 → 技能库」里点「添加本地来源」";
 
 /// 报错里回显用户输入：像密钥的不回显。
 fn echo(input: &str) -> &str {
