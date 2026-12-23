@@ -1247,6 +1247,11 @@ pub fn mcp_command(entry: &McpEntry) -> Option<String> {
 
 /// 启动命令加参数的展示文本，凭据换成占位。给界面、命令行看的命令一律经这里。
 pub(crate) fn command_text(command: &str, args: &[String]) -> String {
+    command_parts(command, args).join(" ")
+}
+
+/// 同 [`command_text`]，不拼起来：第一段是命令，其余和 `args` 一一对应。
+pub(crate) fn command_parts(command: &str, args: &[String]) -> Vec<String> {
     let mut parts: Vec<String> = Vec::with_capacity(args.len() + 1);
     parts.push(redact_command_token(command));
     let mut redact_next = false;
@@ -1261,7 +1266,7 @@ pub(crate) fn command_text(command: &str, args: &[String]) -> String {
             parts.push(redact_command_token(arg));
         }
     }
-    parts.join(" ")
+    parts
 }
 
 fn is_secret_flag(arg: &str) -> bool {

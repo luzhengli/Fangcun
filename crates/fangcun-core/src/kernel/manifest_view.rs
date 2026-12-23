@@ -89,10 +89,59 @@ fn source_lines(root: &Path, file: &str, plain: &[String]) -> Vec<String> {
     let Ok(mut text) = std::fs::read_to_string(root.join(file)) else {
         return Vec::new();
     };
+    text = redact_commands(&text);
     for value in plain {
         text = text.replace(value.as_str(), "••••••");
     }
     text.lines().map(str::to_owned).collect()
+}
+
+/// `[mcp]` 里的启动命令和参数换成脱敏后的样子，其余原样（注释、排版都留着）。没有要换的不重写。
+fn redact_commands(text: &str) -> String {
+    use toml_edit::{DocumentMut, Value};
+    let Ok(mut doc) = text.parse::<DocumentMut>() else {
+        return text.to_owned();
+    };
+    let set = |value: &mut Value, shown: &str| {
+        if value.as_str().is_some_and(|now| now != shown) {
+            let decor = value.decor().clone();
+            *value = Value::from(shown);
+            *value.decor_mut() = decor;
+            return true;
+        }
+        false
+    };
+    let mut changed = false;
+    let servers = doc.get_mut("mcp").and_then(|m| m.as_table_like_mut());
+    for (_, server) in servers.into_iter().flat_map(|t| t.iter_mut()) {
+        let Some(server) = server.as_table_like_mut() else {
+            continue;
+        };
+        let command = server.get("command").and_then(|c| c.as_str());
+        let command = command.unwrap_or_default().to_owned();
+        // 不是字符串的占一个空位，后面的参数才对得上。
+        let args: Vec<String> = server
+            .get("args")
+            .and_then(|a| a.as_array())
+            .into_iter()
+            .flatten()
+            .map(|a| a.as_str().unwrap_or_default().to_owned())
+            .collect();
+        let shown = crate::resolver::command_parts(&command, &args);
+        if let Some(value) = server.get_mut("command").and_then(|c| c.as_value_mut()) {
+            changed |= set(value, &shown[0]);
+        }
+        if let Some(list) = server.get_mut("args").and_then(|a| a.as_array_mut()) {
+            for (value, shown) in list.iter_mut().zip(&shown[1..]) {
+                changed |= set(value, shown);
+            }
+        }
+    }
+    if changed {
+        doc.to_string()
+    } else {
+        text.to_owned()
+    }
 }
 
 /// 文件里看起来像明文密钥的值。
@@ -169,10 +218,7 @@ fn mcp_secret_cell(
 }
 
 fn command_line(decl: &McpDecl) -> String {
-    std::iter::once(decl.command.as_str())
-        .chain(decl.args.iter().map(String::as_str))
-        .collect::<Vec<_>>()
-        .join(" ")
+    crate::resolver::command_text(&decl.command, &decl.args)
 }
 
 pub(super) fn build(
