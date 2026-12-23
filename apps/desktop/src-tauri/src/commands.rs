@@ -197,17 +197,19 @@ pub async fn apply_plan(
     Ok(applied)
 }
 
-/// 侧栏「添加项目…」：弹系统的选择文件夹面板，返回选中的目录（F3、M1-25）。
+/// 侧栏「添加项目…」、添加本地来源等：弹系统的选择文件夹面板，返回选中的目录（F3、M1-25）。
+/// `title` 是窗口标题，按用途传；不传时是登记项目的标题。
 ///
 /// 对话框只从外壳这一侧调，界面拿到的只是路径，不给界面文件权限。
 #[tauri::command]
-pub async fn pick_directory(app: tauri::AppHandle) -> CommandResult<Option<String>> {
+pub async fn pick_directory(
+    app: tauri::AppHandle,
+    title: Option<String>,
+) -> CommandResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
+    let title = title.unwrap_or_else(|| "选择要登记的项目目录".to_owned());
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .file()
-            .set_title("选择要登记的项目目录")
-            .blocking_pick_folder()
+        app.dialog().file().set_title(title).blocking_pick_folder()
     })
     .await
     .map_err(|join_error| ErrorPayload::internal(join_error.to_string()))?;
@@ -484,9 +486,10 @@ pub async fn plan_add(
     state: State<'_, AppState>,
     project_root: PathBuf,
     asset: String,
+    kind: Option<AssetKind>,
 ) -> CommandResult<ChangePlan> {
     state
-        .run(move |kernel| kernel.plan_add(&project_root, &asset))
+        .run(move |kernel| kernel.plan_add_kind(&project_root, &asset, kind))
         .await
 }
 

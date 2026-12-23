@@ -1424,6 +1424,16 @@ impl Kernel {
         );
         let adopted = Adopted::load(&self.home).unwrap_or_default();
         item_state::recognize_adopted(&mut context, &adopted);
+        let empty = Collected::default();
+        let global = scan.global.get(tool).unwrap_or(&empty);
+        item_state::mark_in_library(
+            &mut context,
+            &ledger,
+            project_root,
+            &Library::open(&self.home)?,
+            global.mcp.iter().chain(project.mcp.iter()),
+        );
+        item_state::attach_locked(&mut context, project_root, &self.home);
         self.attach_drift_update(&mut context, project_root);
         Ok(context)
     }

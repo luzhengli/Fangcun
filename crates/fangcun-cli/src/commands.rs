@@ -22,7 +22,7 @@ use fangcun_core::{Error, Kernel, Result};
 use serde::Serialize;
 
 use crate::apply::{Ctx, confirm_and_apply, release};
-use crate::cli::{Cli, Command, DriftAction, ExportFormat, ModeArg, SecretAction};
+use crate::cli::{Cli, Command, DriftAction, ExportFormat, KindArg, ModeArg, SecretAction};
 use crate::names;
 use crate::status::status;
 
@@ -209,8 +209,12 @@ fn execute(kernel: &Kernel, cwd: &Path, cli: Cli, out: &mut dyn Write) -> Result
                 }
             }
         }
-        Command::Add { asset } => {
-            confirm_and_apply(&ctx, &|| kernel.plan_add(root, &asset), out)?;
+        Command::Add { asset, kind } => {
+            let kind = kind.map(|k| match k {
+                KindArg::Skill => AssetKind::Skill,
+                KindArg::Mcp => AssetKind::Mcp,
+            });
+            confirm_and_apply(&ctx, &|| kernel.plan_add_kind(root, &asset, kind), out)?;
         }
         Command::Remove {
             assets,
@@ -864,6 +868,13 @@ fn category_name(key: &str) -> &'static str {
 /// 还不能一键处理的发现，命令行这边能做什么、要去桌面应用哪里做。
 fn finding_next(finding: &Finding, key: &str) -> String {
     let action = &finding.action;
+    if let Some(command) = &finding.command {
+        return match key {
+            "update" => format!("{action}（{command} 看差异）"),
+            "conflict" => format!("{action}（{command} 看哪一份生效；在桌面应用「收件箱」里处理）"),
+            _ => format!("{action}（运行 {command}）"),
+        };
+    }
     match key {
         "global-tax" => format!(
             "{action}（可用 fangcun remove <资产> --global，或在桌面应用「全局与技能库」里清理）"
@@ -879,7 +890,6 @@ fn finding_next(finding: &Finding, key: &str) -> String {
         ),
         "invalid-rule" => format!("{action}（打开上面列出的规则文件修改）"),
         "drift" => format!("{action}（在项目目录里运行 fangcun drift）"),
-        "update" => format!("{action}（fangcun update --dry-run 看差异）"),
         "duplicate" if finding.id != "duplicate:repos" => {
             "暂不能用 fangcun adopt 收录，原因见上".to_owned()
         }
@@ -930,8 +940,8 @@ fn print_doctor(report: &CheckupReport) {
         if matches!(finding.status, FindingStatus::Resolved) {
             println!("  已处理 · 已留快照");
         } else if finding.ready {
-            match finding.id.strip_prefix("duplicate:") {
-                Some(asset) => println!("  → {}（可运行 fangcun adopt {asset}）", finding.action),
+            match &finding.command {
+                Some(command) => println!("  → {}（可运行 {command}）", finding.action),
                 None => println!("  → {}", finding.action),
             }
         } else {

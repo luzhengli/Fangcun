@@ -64,11 +64,14 @@ pub enum Command {
 
     /// 加入清单
     #[command(
-        after_help = "资产写 skill 名称、<owner>/<repo>@<名称> 或 local:<来源名>@<名称>。\n\n例子：\n  fangcun add tdd"
+        after_help = "资产写 skill 名称、<owner>/<repo>@<名称> 或 local:<来源名>@<名称>。\n\n例子：\n  fangcun add tdd\n  fangcun add context7 --kind mcp"
     )]
     Add {
         /// 资产
         asset: String,
+        /// 要加的是 skill 还是 MCP 服务；资产库里同名时用它区分，不写时取 skill
+        #[arg(long, value_enum)]
+        kind: Option<KindArg>,
     },
 
     /// 从全局层移除已收录的资产
@@ -218,6 +221,15 @@ pub enum ModeArg {
     Link,
     /// 拷入仓库
     Vendor,
+}
+
+/// `fangcun add --kind` 的两种资产。
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum KindArg {
+    /// 技能
+    Skill,
+    /// MCP 服务
+    Mcp,
 }
 
 /// `fangcun drift` 的三个动作，顺序固定：写回源仓库、还原锁定版、转为项目独立文件。

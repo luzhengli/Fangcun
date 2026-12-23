@@ -67,7 +67,8 @@ export interface Commands {
   plan_rollback: (args: { projectRoot: string; snapshot: SnapshotId }) => ChangePlanExt;
   plan_rollback_record: (args: { recordId: string }) => ChangePlanExt;
   apply_plan: (args: { plan: ChangePlanExt }) => Applied;
-  pick_directory: () => string | null;
+  /** `title` 是系统面板的标题，按用途传；不传时是登记项目的标题。 */
+  pick_directory: (args?: { title: string }) => string | null;
   reveal_settings: () => null;
   settings: () => SettingsForm;
   save_settings: (args: { form: SettingsForm }) => SettingsForm;
@@ -79,7 +80,8 @@ export interface Commands {
   plan_remove_global: (args: { tool: ToolId; items: GlobalItemRef[] }) => ChangePlanExt;
   plan_demote_global: (args: { assets: string[]; projects: string[] }) => ChangePlanExt;
   search_assets: (args: { query: string; market: boolean }) => AssetHit[];
-  plan_add: (args: { projectRoot: string; asset: string }) => ChangePlanExt;
+  /** `kind` 区分资产库里同名的 Skill 与 MCP；不传时取 Skill。 */
+  plan_add: (args: { projectRoot: string; asset: string; kind?: AssetKind }) => ChangePlanExt;
   // Round 2 新增安全与工作台命令
   plan_adopt_and_remove_global: (args: {
     scope: GlobalRemoveScope;
@@ -122,7 +124,8 @@ export const kernel = {
     call("plan_rollback", { projectRoot, snapshot }),
   planRollbackRecord: (recordId: string) => call("plan_rollback_record", { recordId }),
   applyPlan: (plan: ChangePlanExt) => call("apply_plan", { plan }),
-  pickDirectory: () => call("pick_directory"),
+  pickDirectory: (title?: string) =>
+    call("pick_directory", title === undefined ? undefined : { title }),
   revealSettings: () => call("reveal_settings"),
   settings: () => call("settings"),
   saveSettings: (form: SettingsForm) => call("save_settings", { form }),
@@ -143,7 +146,8 @@ export const kernel = {
   planDemoteGlobal: (assets: string[], projects: string[]) =>
     call("plan_demote_global", { assets, projects }),
   searchAssets: (query: string, market: boolean) => call("search_assets", { query, market }),
-  planAdd: (projectRoot: string, asset: string) => call("plan_add", { projectRoot, asset }),
+  planAdd: (projectRoot: string, asset: string, kind?: AssetKind) =>
+    call("plan_add", kind === undefined ? { projectRoot, asset } : { projectRoot, asset, kind }),
   planAdoptAndRemoveGlobal: (scope: GlobalRemoveScope, items: GlobalItemRef[]) =>
     call("plan_adopt_and_remove_global", { scope, items }),
   planUnregisterProject: (projectRoot: string) => call("plan_unregister_project", { projectRoot }),
