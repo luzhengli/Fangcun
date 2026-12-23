@@ -1,29 +1,22 @@
-import { FolderIcon, LayersIcon, PlusIcon } from "@/components/Icons";
-import { Pill, StatusDot } from "@/components/ui/Badge";
+import { useWriteBlock } from "@/components/modals/governance/planFlow";
 import { Button } from "@/components/ui/Button";
+import { QueryState } from "@/components/ui/QueryState";
 import { kernel } from "@/ipc/commands";
-import { useReadOnly, useTools } from "@/ipc/queries";
+import { useTools } from "@/ipc/queries";
+import type { ToolInfo } from "@/ipc/types";
+import { errorText } from "@/lib/format";
 import { PageHeader } from "@/shell/PageHeader";
 import { useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
 
-/**
- * 5 秒空态冷启动欢迎台：
- * 顶部绿点直出已探测到的本机 Agent（Claude Code · Codex · Antigravity）与零改动声明，
- * 两张大卡分别引导「接入第一个本地项目」与「安装第一个技能或 MCP」。
- */
+/** 还没有接入项目时的首屏（6.2）：检测到了什么、接入第一个项目。 */
 export function WelcomePage() {
-  const readOnly = useReadOnly();
-  const tools = useTools().data ?? [];
+  const writeBlock = useWriteBlock();
+  const toolsQuery = useTools();
   const openModal = useModals((s) => s.openModal);
-  const showToast = useToast((s) => s.show);
+  const showError = useToast((s) => s.showError);
 
-  const detectedNames = tools.filter((t) => t.support === "full").map((t) => t.name);
-  const toolSummary =
-    detectedNames.length > 0 ? detectedNames.join(" · ") : "Claude Code · Codex · Antigravity";
-
-  const handleOnboard = async () => {
-    if (readOnly) return;
+  const onboard = async () => {
     try {
       const picked = await kernel.pickDirectory();
       if (!picked) return;
@@ -33,26 +26,14 @@ export function WelcomePage() {
         projectName: picked.split("/").pop() ?? "新项目",
         projectPath: picked,
       });
-    } catch (err) {
-      showToast(`选择目录失败：${err instanceof Error ? err.message : String(err)}`);
+    } catch (error) {
+      showError(`选择目录失败：${errorText(error)}`);
     }
   };
 
   return (
     <div className="fc-scroll-pane relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-      <PageHeader
-        right={
-          <Button
-            variant="default"
-            disabled={readOnly}
-            title={readOnly ? "只读保护中" : undefined}
-            onClick={() => void handleOnboard()}
-          >
-            <PlusIcon />
-            <span>接入项目</span>
-          </Button>
-        }
-      >
+      <PageHeader>
         <div
           data-tauri-drag-region=""
           className="flex min-w-0 items-baseline gap-[9px] select-none"
@@ -73,67 +54,65 @@ export function WelcomePage() {
       </PageHeader>
 
       <div className="px-6 pt-3.5 pb-28 max-[960px]:px-3.5">
-        <div className="mx-auto my-7 flex max-w-[740px] flex-col gap-[18px]">
-          <section className="rounded-lg border border-line bg-insp px-[26px] py-6">
-            <div className="mb-3 inline-flex flex-wrap items-center gap-[7px] rounded-full bg-ok-weak px-2.5 py-[3px] text-[12px] font-semibold text-ok">
-              <StatusDot tone="ok" />
-              <span>已检测到本机工具：{toolSummary} · 当前未改动任何文件</span>
-            </div>
-            <h2 className="mt-0 mb-2 text-[21px] font-bold tracking-[-0.02em] text-tx-1">
-              看清你的 Agent 加载了什么，安全隔离每个项目
+        <div className="mx-auto my-7 flex max-w-[640px] flex-col gap-[18px]">
+          <QueryState
+            query={toolsQuery}
+            loadingText="正在检测本机工具…"
+            errorTitle="检测本机工具失败"
+            className="py-2"
+          >
+            {(tools) => <Detected tools={tools} />}
+          </QueryState>
+
+          <section className="flex flex-col gap-3 rounded-lg border border-line bg-insp px-[26px] py-6">
+            <h2 className="m-0 text-[21px] font-bold tracking-[-0.02em] text-tx-1">
+              看清每个项目加载了什么
             </h2>
-            <p className="m-0 max-w-[580px] text-[13px] text-tx-2">
-              方寸直接管理各 Agent 工具的原生配置（Skills、MCP
-              与规则指令），不改变你的运行方式。每次写入前都会预览并自动备份，随时可撤销。
+            <p className="m-0 text-[13px] text-tx-2">
+              方寸读写各 Agent 工具原生位置的 Skills、MCP 和指令文件。写入前列出全部文件并留快照。
+            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <Button
+                variant="primary"
+                disabled={writeBlock !== null}
+                title={writeBlock ?? undefined}
+                onClick={() => void onboard()}
+              >
+                接入第一个项目
+              </Button>
+              <Button
+                disabled={writeBlock !== null}
+                title={writeBlock ?? undefined}
+                onClick={() =>
+                  openModal({ kind: "add-asset", defaultProjectRoot: null, defaultTab: "market" })
+                }
+              >
+                添加技能或 MCP
+              </Button>
+            </div>
+            {writeBlock ? <p className="m-0 text-[12px] text-tx-2">{writeBlock}</p> : null}
+            <p className="m-0 text-[12px] text-tx-3">
+              接入：选一个代码目录，看过要写入的文件后确认，进入项目页。技能和 MCP
+              装进项目清单，还没有接入项目时要先在添加窗口里选目录接入。
             </p>
           </section>
-
-          <div className="grid grid-cols-2 gap-3 max-[960px]:grid-cols-1">
-            <button
-              type="button"
-              disabled={readOnly}
-              onClick={() => void handleOnboard()}
-              className="flex flex-col gap-[9px] rounded-md border border-line-2 bg-raised p-[18px] text-left shadow-1 transition-colors duration-fast ease-out-quart hover:border-accent disabled:opacity-45"
-            >
-              <Pill variant="ok" className="self-start">
-                推荐第一步
-              </Pill>
-              <h3 className="m-0 flex items-center gap-[7px] text-[14.5px] font-semibold text-tx-1">
-                <FolderIcon />
-                <span>接入第一个本地项目</span>
-              </h3>
-              <p className="m-0 flex-1 text-[12.5px] text-tx-2">
-                选择一个代码目录，自动识别已有技能、MCP 与规则文件，按协作人数自动推荐管理方式。
-              </p>
-              <span className="inline-flex self-start rounded-sm border border-cta bg-cta px-[9px] py-1 text-[12px] font-medium text-on-cta shadow-1">
-                选择项目目录
-              </span>
-            </button>
-
-            <button
-              type="button"
-              disabled={readOnly}
-              onClick={() =>
-                openModal({ kind: "add-asset", defaultProjectRoot: null, defaultTab: "market" })
-              }
-              className="flex flex-col gap-[9px] rounded-md border border-line-2 bg-raised p-[18px] text-left shadow-1 transition-colors duration-fast ease-out-quart hover:border-accent disabled:opacity-45"
-            >
-              <Pill className="self-start">从零开始</Pill>
-              <h3 className="m-0 flex items-center gap-[7px] text-[14.5px] font-semibold text-tx-1">
-                <LayersIcon />
-                <span>安装第一个技能或 MCP</span>
-              </h3>
-              <p className="m-0 flex-1 text-[12.5px] text-tx-2">
-                搜索 skills.sh、粘贴 GitHub 仓库或添加自定义
-                MCP。默认装入指定项目或技能库，不拖慢全局。
-              </p>
-              <span className="inline-flex self-start rounded-sm border border-line-2 bg-raised px-[9px] py-1 text-[12px] font-medium text-tx-1 shadow-1">
-                打开安装向导
-              </span>
-            </button>
-          </div>
         </div>
       </div>
     </div>
   );
+}
+
+/** 只写内核真的检测到的工具。 */
+function Detected({ tools }: { tools: ToolInfo[] }) {
+  const detected = tools.filter((t) => t.detected);
+  if (detected.length === 0) {
+    return (
+      <p className="m-0 text-[12.5px] text-tx-2">
+        没有检测到支持的工具
+        {tools.length > 0 ? `（支持 ${tools.map((t) => t.name).join("、")}）` : ""}。
+      </p>
+    );
+  }
+  const names = detected.map((t) => (t.support === "full" ? t.name : `${t.name}（只读扫描）`));
+  return <p className="m-0 text-[12.5px] text-tx-2">本机检测到：{names.join(" · ")}</p>;
 }
