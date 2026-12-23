@@ -168,3 +168,51 @@ fn projects_with_secrets_are_not_checked_and_say_so() {
         .lacks("没有待同步的变更")
         .lacks("钥匙串里没有");
 }
+
+/// 换了 `FANGCUN_HOME`，计划里的路径仍显示成 `~/.fangcun/…`：台账不算待同步变更。
+#[test]
+fn custom_fangcun_home_ledger_is_not_pending() {
+    let env = Env::new("custom-home");
+    let other = env.base.join("other-home");
+    env.run_with_home(&env.proj, &other, &["--yes", "init", "--from-existing"])
+        .ok();
+    let json = env
+        .run_with_home(&env.proj, &other, &["--json", "status"])
+        .ok()
+        .json();
+    let paths: Vec<&str> = json["pendingSync"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    assert!(!paths.is_empty());
+    assert!(
+        !paths.iter().any(|p| p.starts_with("~/.fangcun")),
+        "{paths:?}"
+    );
+    env.run_with_home(&env.proj, &other, &["--yes", "sync"])
+        .ok();
+    env.run_with_home(&env.proj, &other, &["status"])
+        .ok()
+        .has("没有本地改动，没有待同步的变更。");
+}
+
+/// 个人覆盖里的 GitHub skill 不在锁里，解析要联网：`status` 不查，照实说。
+#[test]
+fn personal_github_skills_are_not_fetched_by_status() {
+    let env = Env::new("personal-status");
+    env.adopted_project("link");
+    let clone = env.cloned_project();
+    let cache = env.personal_github_skill(&clone);
+    env.run_in(&clone, &["status"])
+        .ok()
+        .has("没有检查待同步变更：fangcun.local.toml 里的 extra 来自 GitHub")
+        .lacks("没有待同步的变更");
+    assert!(!cache.exists(), "status 不该联网取来源");
+    let json = env.run_in(&clone, &["--json", "status"]).ok().json();
+    assert!(json["syncUnchecked"].as_str().unwrap().contains("extra"));
+    // 刚克隆下来的项目照样自动登记。
+    let registry = fs::read_to_string(env.home.join(".fangcun/projects.toml")).unwrap();
+    assert!(registry.contains(clone.to_str().unwrap()), "{registry}");
+}
