@@ -274,3 +274,71 @@ fn local_sources_use_the_recorded_directory() {
         .unwrap();
     assert_eq!(resolved.commit.as_deref(), Some(first.as_str()));
 }
+
+#[test]
+fn only_bindings_that_resolved_something_are_written_down() {
+    let base = std::env::temp_dir().join(format!("fangcun-source-bound-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    write(&base.join("used/a/SKILL.md"), &skill_md("a", "x"));
+    fs::create_dir_all(base.join("unused")).unwrap();
+    let home = FangcunHome::at(base.join("fangcun"));
+    let library = Library::open(&home).unwrap();
+    let sources = Sources::open(&home).deferring_ingests();
+    sources.remember_local("used", &base.join("used")).unwrap();
+    sources
+        .remember_local("unused", &base.join("unused"))
+        .unwrap();
+    for name in ["used", "unused"] {
+        let source = SourceRef(format!("local:{name}"));
+        let _ = sources.resolve_skill(&library, "a", &source, None, None);
+    }
+    let (names, text) = sources.take_bound().unwrap().unwrap();
+    assert_eq!(names, ["used"]);
+    assert!(!text.contains("unused"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn promote_never_writes_through_a_link_and_ignores_untracked_files_behind_one() {
+    let base = std::env::temp_dir().join(format!("fangcun-source-linked-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    write(&repo.join("lib/foo/SKILL.md"), &skill_md("foo", "x"));
+    write(&repo.join("lib/foo/real/run.sh"), "echo\n");
+    std::os::unix::fs::symlink("real", repo.join("lib/foo/scripts")).unwrap();
+    std::os::unix::fs::symlink("lib/foo", repo.join("foo")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    let parent = git(&repo, &["rev-parse", "HEAD"]);
+    // 项目里那份是从提交导出的：没有这个没跟踪的文件。
+    let from = base.join("copy");
+    write(&from.join("SKILL.md"), &skill_md("foo", "edited"));
+    write(&from.join("real/run.sh"), "echo\n");
+    write(&from.join("scripts/run.sh"), "echo\n");
+    write(&repo.join("lib/foo/real/untracked.md"), "mine\n");
+    let pending = |path: &str| PendingPromotion {
+        repo: repo.clone(),
+        branch: "main".to_owned(),
+        parent: parent.clone(),
+        path: path.to_owned(),
+        from: from.clone(),
+        message: "m".to_owned(),
+        fingerprint: hash_dir(&from),
+    };
+
+    let through = Sources::promote_changes(&pending("foo")).unwrap();
+    assert!(through.files.is_empty() && through.refused == ["foo"]);
+    assert!(through.check().is_err());
+
+    let inside = Sources::promote_changes(&pending("lib/foo")).unwrap();
+    assert!(inside.refused.is_empty(), "{:?}", inside.refused);
+    assert_eq!(inside.files, [("SKILL.md".to_owned(), FileOp::Modify)]);
+
+    // 删掉软链目录里跟踪着的文件那份实体拷贝，写不回去。
+    fs::remove_file(from.join("scripts/run.sh")).unwrap();
+    let deleted = Sources::promote_changes(&pending("lib/foo")).unwrap();
+    assert_eq!(deleted.refused, ["scripts/run.sh"]);
+    let _ = fs::remove_dir_all(&base);
+}

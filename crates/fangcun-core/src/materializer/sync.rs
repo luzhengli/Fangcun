@@ -1386,8 +1386,10 @@ fn ensure_object(
         .commit
         .as_ref()
         .map(|c| VersionPolicy::Pin(c.clone()));
+    // 哈希核对过之前，解析出的内容不许挂进计划。
+    let probe = sources.probe();
     let resolve = |policy: Option<&VersionPolicy>| {
-        sources.resolve_skill(
+        probe.resolve_skill(
             library,
             name,
             &SourceRef(locked.source.clone()),
@@ -1409,6 +1411,7 @@ fn ensure_object(
             locked.source
         )));
     }
+    sources.accept(library, &probe)?;
     if let Some(object) = library.locate(&locked.hash)? {
         return Ok(ResolvedObject::OnDisk(object));
     }

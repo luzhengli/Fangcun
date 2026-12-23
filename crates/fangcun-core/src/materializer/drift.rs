@@ -13,7 +13,7 @@
 //! - **回流**：只对 `local:` 来源。修改写回来源目录、在那里提交，本项目 pin 到新提交；
 //!   分支在应用后才挪（[`crate::library::source::Sources::finish_promote`]）。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -21,10 +21,10 @@ use ts_rs::TS;
 
 use super::ledger::{Ledger, PathKind};
 use super::{After, Change, ChangeOp, PlanBuilder, State};
-use crate::Result;
 use crate::journal::FileOp;
-use crate::library::content::{DirHashCache, hash_dir, hashed_files};
+use crate::library::content::{DirHashCache, HashedFile, hash_dir, hashed_files};
 use crate::model::ContentHash;
+use crate::{Error, Result};
 
 /// 一处漂移。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,11 +151,14 @@ pub fn replace_dir(
     }
     for file in &files {
         let target = dest.join(&file.rel);
+        // 上级这次从软链换成目录时，现在读到的是软链那头的东西，一样也得写。
         let same = current == State::Dir
+            && !builder.under_replaced(&target)
             && State::read(&target).ok()
                 == Some(State::File(crate::library::content::hash_bytes(
                     &file.bytes,
-                )));
+                )))
+            && executable(&target) == executable(&file.source);
         if same {
             continue;
         }
@@ -165,6 +168,127 @@ pub fn replace_dir(
         changed += 1;
     }
     Ok(changed)
+}
+
+fn executable(path: &Path) -> bool {
+    super::snapshot::file_mode(path) & 0o111 != 0
+}
+
+/// 写回源仓库时改它的工作目录：只动 `files`（和提交同一份清单）里列的，别的文件、软链一概不碰。
+/// `detail` 挂在第一个改写的文件上。
+pub(crate) fn write_listed(
+    builder: &mut PlanBuilder,
+    dest: &Path,
+    from: &Path,
+    files: &[(String, FileOp)],
+    detail: String,
+) -> Result<()> {
+    let contents: BTreeMap<String, HashedFile> = hashed_files(from)
+        .into_iter()
+        .map(|f| (f.rel.clone(), f))
+        .collect();
+    let writes: Vec<(&Path, &HashedFile)> = files
+        .iter()
+        .filter(|(_, op)| *op != FileOp::Remove)
+        .filter_map(|(rel, _)| Some((Path::new(rel), contents.get(rel)?)))
+        .collect();
+    let mut gone: BTreeSet<PathBuf> = BTreeSet::new();
+    for (rel, _) in files.iter().filter(|(_, op)| *op == FileOp::Remove) {
+        let path = dest.join(rel);
+        // 上级已经不是目录时这个文件本来就不在。
+        if matches!(State::read(&path), Ok(State::File(_))) {
+            gone.insert(path);
+        }
+    }
+    let removed: Vec<PathBuf> = gone.iter().cloned().collect();
+    // 文件换成目录：这个位置不单列删除，建目录时顶掉它。
+    let mut turned: BTreeSet<PathBuf> = BTreeSet::new();
+    for (rel, _) in &writes {
+        for up in rel.ancestors().skip(1) {
+            let path = dest.join(up);
+            if up != Path::new("") && gone.contains(&path) {
+                turned.insert(path);
+            }
+        }
+    }
+    for path in removed.iter().filter(|p| !turned.contains(*p)) {
+        builder.remove(path, String::new())?;
+    }
+    // 删空了的目录一起去掉，深的在前。
+    let mut dirs: Vec<PathBuf> = removed
+        .iter()
+        .flat_map(|p| {
+            p.ancestors()
+                .skip(1)
+                .take_while(|d| *d != dest && d.starts_with(dest))
+        })
+        .map(Path::to_path_buf)
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    for dir in dirs.iter().rev() {
+        let entries = std::fs::read_dir(dir).map_err(super::snapshot::io(dir))?;
+        let emptied = entries.flatten().all(|e| gone.contains(&e.path()));
+        if !emptied
+            || writes
+                .iter()
+                .any(|(rel, _)| dest.join(rel).starts_with(dir) && dest.join(rel) != *dir)
+        {
+            continue;
+        }
+        gone.insert(dir.clone());
+        // 目录换成文件：写文件时顶掉这个空目录，不单列删除。
+        if !writes.iter().any(|(rel, _)| dest.join(rel) == *dir) {
+            builder.remove(dir, String::new())?;
+        }
+    }
+    for path in &turned {
+        builder.dir(path, String::new())?;
+    }
+    // 只改大小写的改名：大小写不敏感的盘上两个名字是同一个文件，删了旧名就得重写新名。
+    let renamed: BTreeSet<String> = removed
+        .iter()
+        .map(|p| p.to_string_lossy().to_lowercase())
+        .collect();
+    let mut detail = Some(detail);
+    for (rel, file) in writes {
+        let target = dest.join(rel);
+        let source_mode = super::snapshot::file_mode(&file.source);
+        let mut mode = source_mode;
+        let now = if builder.under_replaced(&target) {
+            State::Absent
+        } else {
+            State::read(&target)?
+        };
+        match now {
+            State::File(hash) => {
+                let current = super::snapshot::file_mode(&target);
+                let wanted = source_mode & 0o111 != 0;
+                // 已有的文件只跟着改可执行位，别的权限保持原样。
+                mode = match (wanted, current & 0o111 != 0) {
+                    (true, false) => current | ((current & 0o444) >> 2),
+                    (false, true) => current & !0o111,
+                    _ => current,
+                };
+                if mode == current
+                    && hash == crate::library::content::hash_bytes(&file.bytes)
+                    && !renamed.contains(&target.to_string_lossy().to_lowercase())
+                {
+                    continue;
+                }
+            }
+            State::Dir if !gone.contains(&target) => {
+                return Err(Error::Blocked(format!(
+                    "写回源仓库：{} 是一个目录，里面有方寸不会动的文件，写不成同名文件。源仓库和项目都没有改动",
+                    target.display()
+                )));
+            }
+            _ => {}
+        }
+        let line = detail.take().unwrap_or_default();
+        builder.write_file_mode(&target, file.bytes.clone(), mode, line)?;
+    }
+    Ok(())
 }
 
 /// 删掉 `dir` 里不在 `keep` 里的东西。返回删完之后这个目录是不是空的。

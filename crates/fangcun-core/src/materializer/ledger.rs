@@ -190,8 +190,8 @@ pub fn redactions(
     out
 }
 
-/// 配置文件里 `path` 那个服务的敏感字段（支持 `env.<var>`、`headers.<key>`、`oauth.clientSecret` 以及 JSONC）。
-/// `var` 是变量名、请求头名，或写成 `headers.<key>`。
+/// 配置文件里 `path` 那个服务的敏感字段（支持 `env.<var>`、`headers.<key>`、`oauth.<key>` 以及 JSONC）。
+/// `var` 是变量名、请求头名，或写成 `headers.<key>`、`oauth.<key>`。
 fn env_value(file: &Path, path: &[String], var: &str) -> Option<String> {
     let var = var.strip_prefix("headers.").unwrap_or(var);
     let text = fs::read_to_string(file).ok()?;
@@ -215,10 +215,8 @@ fn env_value(file: &Path, path: &[String], var: &str) -> Option<String> {
         {
             return Some(v.to_owned());
         }
-        if var == "clientSecret" || var == "oauth.clientSecret" {
-            return Some(node.get("oauth")?.get("clientSecret")?.as_str()?.to_owned());
-        }
-        return None;
+        let field = oauth_key(var)?;
+        return Some(node.get("oauth")?.get(field)?.as_str()?.to_owned());
     }
     let root: serde_json::Value = super::jsonc::parse_value(&text).ok()?;
     let mut node = &root;
@@ -239,10 +237,14 @@ fn env_value(file: &Path, path: &[String], var: &str) -> Option<String> {
     {
         return Some(v.to_owned());
     }
-    if var == "clientSecret" || var == "oauth.clientSecret" {
-        return Some(node.get("oauth")?.get("clientSecret")?.as_str()?.to_owned());
-    }
-    None
+    let field = oauth_key(var)?;
+    Some(node.get("oauth")?.get(field)?.as_str()?.to_owned())
+}
+
+/// 台账里的字段名指的是 `oauth` 里的哪个键。旧台账也有单写 `clientSecret` 的。
+fn oauth_key(var: &str) -> Option<&str> {
+    var.strip_prefix("oauth.")
+        .or_else(|| (var == "clientSecret").then_some(var))
 }
 
 /// 收编过的位置（M1-12）：原来是一份副本，现在是指向资产库的软链；
