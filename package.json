@@ -14,6 +14,7 @@
     "build:web": "pnpm --filter @fangcun/desktop build:web",
     "cli": "cargo run --quiet -p fangcun-cli --",
     "bindings": "cargo test --quiet -p fangcun-core export_bindings",
+    "realkernel:update": "FANGCUN_UPDATE_SNAPSHOTS=1 cargo test --quiet -p fangcun-core --test ui_snapshot",
     "screens": "pnpm --filter @fangcun/desktop screens",
     "window-shot": "pnpm --filter @fangcun/desktop window-shot",
     "icons": "node tools/icons/build.js",
