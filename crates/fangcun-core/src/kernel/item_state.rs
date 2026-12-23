@@ -110,7 +110,7 @@ pub(super) fn mark_in_library<'a>(
     }
 }
 
-/// 项目层 skill 的锁定提交号和跟随分支。清单或锁读不出来时不给。
+/// 项目层 skill 的锁定提交号、固定的版本和跟随的分支。清单或锁读不出来时不给。
 pub(super) fn attach_locked(
     context: &mut EffectiveContext,
     project_root: &Path,
@@ -130,10 +130,12 @@ pub(super) fn attach_locked(
             .as_ref()
             .and_then(|l| l.skills.get(&item.name))
             .and_then(|s| s.commit.clone());
-        item.track = declared
+        let decl = declared
             .as_ref()
             .and_then(|d| d.skills.get(&item.name))
-            .and_then(|d| d.decl.track.clone());
+            .map(|d| &d.decl);
+        item.pin = decl.and_then(|d| d.pin.clone());
+        item.track = decl.and_then(|d| d.track.clone());
     }
 }
 

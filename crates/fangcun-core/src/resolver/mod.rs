@@ -161,6 +161,10 @@ pub struct EffectiveItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub locked_commit: Option<String>,
+    /// 清单里这一项 skill 固定的版本（原样）。跟随分支或没写时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pin: Option<String>,
     /// 清单里这一项 skill 跟随的分支。固定版本或没写时没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -712,6 +716,7 @@ fn instruction_item(file: &InstructionFile, home: &Path, tool_name: &str) -> Eff
         manual_secret_fields: Vec::new(),
         in_library: false,
         locked_commit: None,
+        pin: None,
         track: None,
         secret_blocked: None,
     }
@@ -1047,6 +1052,7 @@ fn skills(
                 manual_secret_fields: Vec::new(),
                 in_library: is_adopted(copy),
                 locked_commit: None,
+                pin: None,
                 track: None,
                 secret_blocked: None,
             });
@@ -1224,6 +1230,7 @@ fn single_global(
         manual_secret_fields: Vec::new(),
         in_library: is_adopted(copy),
         locked_commit: None,
+        pin: None,
         track: None,
         secret_blocked: None,
     }
@@ -1426,6 +1433,7 @@ fn mcp(
                 manual_secret_fields: entry.inline_secret_fields(),
                 in_library: false,
                 locked_commit: None,
+                pin: None,
                 track: None,
                 secret_blocked: secret_block(entry, project_root),
             });
@@ -1602,6 +1610,7 @@ fn mcp(
                 manual_secret_fields: manual,
                 in_library: false,
                 locked_commit: None,
+                pin: None,
                 track: None,
                 secret_blocked: secret_block(entry, project_root),
             });

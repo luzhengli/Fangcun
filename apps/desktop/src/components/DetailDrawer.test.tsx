@@ -178,6 +178,16 @@ describe("详情抽屉", () => {
     expect(dialog).toHaveTextContent("正在计算会改哪些文件");
   });
 
+  it.each([
+    [{ pin: "v1.0.0" }, "现在：固定 v1.0.0"],
+    [{ pin: "a".repeat(40) }, "现在：固定 aaaaaaa"],
+    [{ track: "dev" }, "现在：跟随 dev 分支"],
+    [{}, "现在：没有固定版本，也没有指定分支"],
+  ])("写明清单里现在的策略 %#", async (fields, text) => {
+    const dialog = await openPolicy({ lockedCommit: COMMIT, ...fields });
+    expect(dialog).toHaveTextContent(text);
+  });
+
   it("已经在跟随某个分支时，跟随选项用那个分支", async () => {
     const planSync = vi.spyOn(kernel, "planSync").mockResolvedValue(makePlan({ changes: [] }));
     const dialog = await openPolicy({ lockedCommit: COMMIT, track: "dev" });

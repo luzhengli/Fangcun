@@ -7,6 +7,14 @@ import { ModalDialog } from "@/components/ui/Dialog";
 import { kernel } from "@/ipc/commands";
 import type { EffectiveItemExt } from "@/ipc/types";
 
+/** 清单里现在写的策略。完整提交号只显示前 7 位。 */
+function currentPolicy(item: EffectiveItemExt): string {
+  if (item.pin) {
+    return `固定 ${/^[0-9a-f]{40}$/.test(item.pin) ? item.pin.slice(0, 7) : item.pin}`;
+  }
+  return item.track ? `跟随 ${item.track} 分支` : "没有固定版本，也没有指定分支";
+}
+
 /** 改一项资产的版本策略：选好、看内核算出的清单、确认后应用同一份计划。 */
 export function VersionPolicyDialog({
   projectRoot,
@@ -53,7 +61,7 @@ export function VersionPolicyDialog({
       }}
       compact
       title={`版本策略 · ${item.name}`}
-      subtitle={item.track ? `现在：跟随 ${item.track} 分支` : undefined}
+      subtitle={`现在：${currentPolicy(item)}`}
       footerLeft={flow.consequence() ?? "写前自动保留快照"}
       footerRight={
         <Button disabled={flow.submitting} onClick={onClose}>

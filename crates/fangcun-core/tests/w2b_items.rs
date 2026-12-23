@@ -71,6 +71,7 @@ fn items_say_whether_they_are_in_the_library_and_what_is_locked() {
     assert_eq!(managed["inLibrary"], true, "{managed:#}");
     assert_eq!(managed["lockedCommit"], commit.as_str(), "{managed:#}");
     assert_eq!(managed["track"], "main", "{managed:#}");
+    assert!(managed.get("pin").is_none(), "{managed:#}");
 
     let loose = named(&found, "loose", "project");
     assert_eq!(loose["inLibrary"], false, "{loose:#}");
@@ -81,6 +82,28 @@ fn items_say_whether_they_are_in_the_library_and_what_is_locked() {
     assert!(loose.get("track").is_none_or(Value::is_null), "{loose:#}");
     let glob = named(&found, "glob", "global");
     assert_eq!(glob["inLibrary"], false, "{glob:#}");
+}
+
+#[test]
+fn items_carry_the_pinned_version_as_written() {
+    let f = Fixture::new("w2b-pin");
+    let root = f.project("demo", BOTH, SyncMode::Link);
+    let k = f.kernel(&[&root]);
+    let commit = local_source(&f, &k);
+    write(
+        &root.join("fangcun.toml"),
+        &format!(
+            "[project]\ntargets = [\"claude-code\", \"codex\"]\nmode = \"link\"\n\n\
+             [skills]\nharness = {{ source = \"local:mine\", pin = \"{commit}\" }}\n"
+        ),
+    );
+    k.apply(&k.plan_lock(&root).unwrap()).unwrap();
+    k.apply(&k.plan_sync(&root).unwrap()).unwrap();
+
+    let found = items(&f.kernel(&[&root]), &root, "claude-code");
+    let managed = named(&found, "harness", "project");
+    assert_eq!(managed["pin"], commit.as_str(), "{managed:#}");
+    assert!(managed.get("track").is_none(), "{managed:#}");
 }
 
 #[test]

@@ -145,6 +145,10 @@ inLibrary?: boolean,
  */
 lockedCommit?: string, 
 /**
+ * 清单里这一项 skill 固定的版本（原样）。跟随分支或没写时没有。
+ */
+pin?: string, 
+/**
  * 清单里这一项 skill 跟随的分支。固定版本或没写时没有。
  */
 track?: string, 
