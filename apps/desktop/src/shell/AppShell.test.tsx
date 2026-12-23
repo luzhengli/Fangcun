@@ -110,7 +110,7 @@ describe("方案 B 窗口骨架与全局快捷键", () => {
     // 首次 ⌘, 打开居中设置弹窗
     fireEvent.keyDown(window, { key: ",", metaKey: true });
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByText("只读保护模式")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "只读模式" })).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/projects");
 
     // 再次 ⌘, 关闭设置弹窗，原页保持不变
@@ -139,12 +139,12 @@ describe("方案 B 窗口骨架与全局快捷键", () => {
     expect(router.state.location.pathname).toBe("/timemachine");
   });
 
-  it("只读保护模式开启时紧贴 52px 顶栏下方出现常驻提醒条（绝不遮挡红绿灯区）并禁用写入口", async () => {
+  it("只读模式开启时紧贴 52px 顶栏下方出现常驻提醒条（绝不遮挡红绿灯区）并禁用写入口", async () => {
     resetFixtures("readonly");
     renderApp("/projects");
 
     const banner = await screen.findByTestId("readonly-banner");
-    expect(within(banner).getByText("只读保护中")).toBeInTheDocument();
+    expect(banner).toHaveTextContent("只读模式 · 不写入任何文件");
     expect(screen.getByRole("button", { name: "添加" })).toBeDisabled();
 
     // 确认只读横幅挂载在 52px 主顶栏之后，不占 y=0 窗口顶部红绿灯安全区
@@ -157,10 +157,10 @@ describe("方案 B 窗口骨架与全局快捷键", () => {
     renderApp("/");
 
     expect(
-      await screen.findByText(/已检测到本机工具：Claude Code · Codex · Antigravity/),
+      await screen.findByText("本机检测到：Claude Code · Codex · Antigravity"),
     ).toBeInTheDocument();
-    expect(screen.getByText("接入第一个本地项目")).toBeInTheDocument();
-    expect(screen.getByText("安装第一个技能或 MCP")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "接入第一个项目" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "添加技能或 MCP" })).toBeInTheDocument();
   });
 
   it("侧栏为有待写入草稿的项目显示「待写 N」徽标，且按项目隔离", async () => {

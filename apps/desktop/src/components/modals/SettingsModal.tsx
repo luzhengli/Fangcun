@@ -1,19 +1,24 @@
+import { type ReactNode, useEffect } from "react";
 import { MoonIcon, SunIcon } from "@/components/Icons";
 import { Kbd } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { CardBox, SettingRow } from "@/components/ui/Card";
 import { ModalDialog } from "@/components/ui/Dialog";
-import { InfoPopover, PopRow } from "@/components/ui/InfoPopover";
+import { InfoPopover, PopMuted, PopRow } from "@/components/ui/InfoPopover";
+import { QueryState } from "@/components/ui/QueryState";
 import { Switch } from "@/components/ui/Switch";
 import { kernel } from "@/ipc/commands";
-import { useSaveSettings, useSettings } from "@/ipc/queries";
+import { useSaveSettings, useSettings, useSettingsIssue } from "@/ipc/queries";
+import type { SettingsForm } from "@/ipc/types";
+import { errorText } from "@/lib/format";
 import { useToast } from "@/state/toast";
 import { type ThemePreference, useUi } from "@/state/ui";
 
 /**
  * 居中悬浮设置浮层（460px）：
  * - 在当前页面之上居中浮现，不跳转路由；
- * - 再次按 `⌘,`、`Esc`、点遮罩或 `×` 立即关闭回到原页。
+ * - 再次按 `⌘,`、`Esc`、点遮罩或 `×` 立即关闭回到原页；
+ * - 外观之外分写入、快照、通知、隐私四组（6.1）。
  */
 export function SettingsModal() {
   const open = useUi((s) => s.settingsOpen);
@@ -22,26 +27,32 @@ export function SettingsModal() {
   const setTheme = useUi((s) => s.setTheme);
   const settingsQuery = useSettings();
   const save = useSaveSettings();
+  const issue = useSettingsIssue();
   const showToast = useToast((s) => s.show);
+  const showError = useToast((s) => s.showError);
 
-  const settingsReady =
-    !settingsQuery.isLoading && !settingsQuery.isError && Boolean(settingsQuery.data);
-  const form = settingsQuery.data ?? {
-    readOnly: true,
-    snapshotDays: 30,
-    snapshotKeep: 20,
-    notifyDrift: false,
+  // 浮层常驻挂载：关掉时清掉上次的失败，下次打开不带着旧错误。
+  const { reset } = save;
+  useEffect(() => {
+    if (!open) reset();
+  }, [open, reset]);
+
+  const submit = (form: SettingsForm) => {
+    save.mutate(form, {
+      // 保存时内核可能按改好的文件重开，外壳那条「现在只读」要跟着重读。
+      onSuccess: () => void issue.refetch(),
+      // 失败时重读一次，界面跟磁盘现在的内容一致。
+      onError: () => void settingsQuery.refetch(),
+    });
   };
 
-  const patchSettings = (patch: Partial<typeof form>) => {
-    if (!settingsQuery.data || save.isPending) return;
-    save.mutate(
-      { ...settingsQuery.data, ...patch },
-      {
-        onError: (err) =>
-          showToast(`保存设置失败：${err instanceof Error ? err.message : String(err)}`),
-      },
-    );
+  const revealSettings = async () => {
+    try {
+      await kernel.revealSettings();
+      showToast("✓ 已在访达中定位 ~/.fangcun/settings.toml");
+    } catch (error) {
+      showError(`在访达显示设置文件失败：${errorText(error)}`);
+    }
   };
 
   const themeOptions: Array<{ id: ThemePreference; label: string; icon?: "sun" | "moon" }> = [
@@ -56,6 +67,14 @@ export function SettingsModal() {
       onOpenChange={setOpen}
       compact
       hideFooter
+      error={
+        save.isError
+          ? {
+              message: `保存设置失败：${errorText(save.error)}`,
+              onRetry: () => save.variables && submit(save.variables),
+            }
+          : null
+      }
       title={
         <>
           <span>设置</span>
@@ -65,6 +84,7 @@ export function SettingsModal() {
     >
       <CardBox>
         <SettingRow
+          last
           title="外观"
           desc="切换浅色、深色或跟随系统"
           control={
@@ -84,139 +104,223 @@ export function SettingsModal() {
             </div>
           }
         />
+      </CardBox>
 
+      <QueryState query={settingsQuery} loadingText="正在读取设置…" errorTitle="读取设置失败">
+        {(form) => <KernelSettings form={form} busy={save.isPending} onChange={submit} />}
+      </QueryState>
+
+      <Group label="隐私">
         <SettingRow
           last
           title={
             <>
-              <span>只读保护模式</span>
-              <InfoPopover label="了解只读保护模式">
-                <div>
-                  开启后顶部会常驻提醒条，所有文件修改与检查更新都会被拦截，仅保留浏览与扫描。
+              <span>本地优先 · 零遥测</span>
+              <InfoPopover label="了解什么时候联网" side="top">
+                <div data-testid="privacy-network" className="flex flex-col gap-[5px]">
+                  <div>只在下面三种情况联网：</div>
+                  <div>
+                    <strong>检查更新</strong>
+                    ：启动约 3 秒后查一次（只读模式下不查），以及点「检查更新」时。经本机 git
+                    拉取已接入项目锁定的来源，GitHub 来源访问 github.com。
+                  </div>
+                  <div>
+                    <strong>在线搜索</strong>
+                    ：在添加弹窗里主动搜索时，经本机 curl 请求 skills.sh，发送搜索词。
+                  </div>
+                  <div>
+                    <strong>拉取来源</strong>
+                    ：添加、接入、同步、升级要从 GitHub 来源取内容，或本机缺少锁定版本时，经本机 git
+                    访问 github.com，发送仓库名；私有仓库用本机已有的 git 凭据。
+                  </div>
+                  <PopMuted>使用统计只读本机会话日志。</PopMuted>
                 </div>
               </InfoPopover>
             </>
           }
-          desc="暂停所有文件修改与检查更新"
+          desc="不需要账号，不上报使用数据"
+          control={null}
+        />
+      </Group>
+
+      <div className="flex items-center justify-between gap-3 px-1 py-0.5 text-[12px] text-tx-3">
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2.5">
+          <span className="min-w-0">
+            <code className="font-mono text-[11.5px] select-text">~/.fangcun/settings.toml</code> ·
+            可手改
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span>快捷键</span>
+            <InfoPopover label="查看键盘快捷键" side="top">
+              <PopRow shortcut="⌘K" desc="打开或关闭命令面板" />
+              <PopRow shortcut="⌘," desc="打开或关闭设置" />
+              <PopRow shortcut="⌘↩" desc="执行弹窗主按钮；没有弹窗时应用待写入改动" />
+              <PopRow shortcut="⌘F" desc="聚焦当前页的搜索框" />
+              <PopRow shortcut="⌘1–3" desc="收件箱、全局与技能库、时光机" />
+              <PopRow shortcut="⌘\" desc="收起或展开侧栏（⌃⌘S 同样）" />
+              <PopRow shortcut="↑↓" desc="在列表和命令面板里选择，↩ 打开" />
+              <PopRow shortcut="Esc" desc="关闭弹窗、抽屉或气泡" />
+            </InfoPopover>
+          </span>
+        </span>
+        <Button size="sm" variant="quiet" onClick={() => void revealSettings()}>
+          在访达显示
+        </Button>
+      </div>
+    </ModalDialog>
+  );
+}
+
+/** 一组设置：小灰字标题加卡片。 */
+function Group({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex shrink-0 flex-col gap-1">
+      <h3 className="m-0 px-1 text-[11px] font-medium text-tx-3">{label}</h3>
+      <CardBox>{children}</CardBox>
+    </div>
+  );
+}
+
+function Stepper({
+  value,
+  unit,
+  label,
+  step,
+  min,
+  max,
+  busy,
+  onChange,
+}: {
+  value: number;
+  unit: string;
+  /** 按钮读屏名里的量，例如「快照保留天数」。 */
+  label: string;
+  step: number;
+  min: number;
+  max: number;
+  busy: boolean;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <Button
+        size="sm"
+        disabled={busy}
+        aria-label={`减少${label}`}
+        onClick={() => onChange(Math.max(min, value - step))}
+      >
+        −
+      </Button>
+      <strong className="min-w-[46px] text-center font-mono text-[12.5px] text-tx-1">
+        {value} {unit}
+      </strong>
+      <Button
+        size="sm"
+        disabled={busy}
+        aria-label={`增加${label}`}
+        onClick={() => onChange(Math.min(max, value + step))}
+      >
+        +
+      </Button>
+    </div>
+  );
+}
+
+/** 写入、快照、通知三组：值都来自 `settings.toml`。 */
+function KernelSettings({
+  form,
+  busy,
+  onChange,
+}: {
+  form: SettingsForm;
+  busy: boolean;
+  onChange: (form: SettingsForm) => void;
+}) {
+  return (
+    <>
+      <Group label="写入">
+        <SettingRow
+          last
+          title={
+            <>
+              <span>只读模式</span>
+              <InfoPopover label="了解只读模式">
+                <div>开启后顶部常驻提醒条；文件写入、检查更新和在线搜索都会被拒绝。</div>
+              </InfoPopover>
+            </>
+          }
+          desc="拒绝一切写入，只体检和查看"
           control={
             <Switch
               checked={form.readOnly}
-              disabled={!settingsReady || save.isPending}
-              aria-label="只读保护模式"
-              onCheckedChange={(checked) => patchSettings({ readOnly: checked })}
+              disabled={busy}
+              aria-label="只读模式"
+              onCheckedChange={(readOnly) => onChange({ ...form, readOnly })}
             />
           }
         />
-      </CardBox>
+      </Group>
 
-      <CardBox>
+      <Group label="快照">
         <SettingRow
           title={
             <>
               <span>快照保留天数</span>
               <InfoPopover label="了解快照保留规则">
                 <div>
-                  每次写入前自动保留一份文件快照，超过天数后清理旧备份，但每个项目至少保留设定数量。
+                  每次写入前自动保留一份文件快照，超过天数后清理旧快照，但每个项目至少保留设定数量。
                 </div>
               </InfoPopover>
             </>
           }
-          desc="过期备份自动清理"
+          desc="过期快照自动清理"
           control={
-            <div className="flex items-center gap-1.5">
-              <Button
-                size="sm"
-                disabled={!settingsReady || save.isPending}
-                aria-label="减少快照保留天数"
-                onClick={() => patchSettings({ snapshotDays: Math.max(7, form.snapshotDays - 5) })}
-              >
-                −
-              </Button>
-              <strong className="min-w-[46px] text-center font-mono text-[12.5px] text-tx-1">
-                {form.snapshotDays} 天
-              </strong>
-              <Button
-                size="sm"
-                disabled={!settingsReady || save.isPending}
-                aria-label="增加快照保留天数"
-                onClick={() =>
-                  patchSettings({ snapshotDays: Math.min(365, form.snapshotDays + 5) })
-                }
-              >
-                +
-              </Button>
-            </div>
+            <Stepper
+              value={form.snapshotDays}
+              unit="天"
+              label="快照保留天数"
+              step={5}
+              min={7}
+              max={365}
+              busy={busy}
+              onChange={(snapshotDays) => onChange({ ...form, snapshotDays })}
+            />
           }
         />
-
         <SettingRow
           last
           title="每项目至少保留"
-          desc="超过天数也会留存最近备份"
+          desc="超过天数也会留存最近快照"
           control={
-            <div className="flex items-center gap-1.5">
-              <Button
-                size="sm"
-                disabled={!settingsReady || save.isPending}
-                aria-label="减少最少保留快照数"
-                onClick={() => patchSettings({ snapshotKeep: Math.max(5, form.snapshotKeep - 5) })}
-              >
-                −
-              </Button>
-              <strong className="min-w-[46px] text-center font-mono text-[12.5px] text-tx-1">
-                {form.snapshotKeep} 个
-              </strong>
-              <Button
-                size="sm"
-                disabled={!settingsReady || save.isPending}
-                aria-label="增加最少保留快照数"
-                onClick={() =>
-                  patchSettings({ snapshotKeep: Math.min(100, form.snapshotKeep + 5) })
-                }
-              >
-                +
-              </Button>
-            </div>
+            <Stepper
+              value={form.snapshotKeep}
+              unit="个"
+              label="最少保留快照数"
+              step={5}
+              min={5}
+              max={100}
+              busy={busy}
+              onChange={(snapshotKeep) => onChange({ ...form, snapshotKeep })}
+            />
           }
         />
-      </CardBox>
+      </Group>
 
-      <div className="flex items-center justify-between px-1 py-0.5 text-[12px] text-tx-3">
-        <span className="inline-flex items-center gap-2.5">
-          <span className="inline-flex items-center gap-1">
-            <span>本地优先 · 零遥测</span>
-            <InfoPopover label="了解隐私与配置文件" side="top">
-              <div>
-                设置保存在本机 <code>~/.fangcun/settings.toml</code>
-                （可直接手改）。统计仅读取本机会话日志，不联网上传。
-              </div>
-            </InfoPopover>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span>快捷键</span>
-            <InfoPopover label="查看键盘快捷键" side="top">
-              <PopRow shortcut="⌘K" desc="打开快捷命令与全局搜索" />
-              <PopRow shortcut="⌘," desc="打开或关闭设置浮层" />
-              <PopRow shortcut="⌘↩" desc="提交当前弹层或待写入改动" />
-              <PopRow shortcut="Esc" desc="关闭当前浮层、抽屉或下拉菜单" />
-            </InfoPopover>
-          </span>
-        </span>
-        <Button
-          size="sm"
-          variant="quiet"
-          onClick={async () => {
-            try {
-              await kernel.revealSettings();
-              showToast("✓ 已在访达中定位 ~/.fangcun/settings.toml");
-            } catch {
-              showToast("配置文件位于 ~/.fangcun/settings.toml");
-            }
-          }}
-        >
-          在访达显示配置文件
-        </Button>
-      </div>
-    </ModalDialog>
+      <Group label="通知">
+        <SettingRow
+          last
+          title="本地改动系统通知"
+          desc="发现新的本地改动时发一条系统通知"
+          control={
+            <Switch
+              checked={form.notifyDrift}
+              disabled={busy}
+              aria-label="本地改动系统通知"
+              onCheckedChange={(notifyDrift) => onChange({ ...form, notifyDrift })}
+            />
+          }
+        />
+      </Group>
+    </>
   );
 }

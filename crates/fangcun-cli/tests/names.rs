@@ -23,6 +23,23 @@ fn disable_unknown_name_fails_with_near_names() {
 }
 
 #[test]
+fn enable_unknown_name_fails_with_near_names() {
+    let env = Env::new("enable-typo");
+    env.adopted_project("link");
+    env.run(&["--yes", "disable", "gamma"]).ok();
+    let manifest = env.read("fangcun.toml");
+    env.run(&["--yes", "enable", "gama"])
+        .fail()
+        .has("gama")
+        .has("gamma");
+    assert_eq!(env.read("fangcun.toml"), manifest);
+    env.run(&["--yes", "enable", "gamma"]).ok();
+    assert!(!env.read("fangcun.toml").contains("gamma\""));
+    // 已经恢复过的再恢复一次不算错。
+    env.run(&["--yes", "enable", "gamma"]).ok();
+}
+
+#[test]
 fn update_unknown_name_fails_with_near_names() {
     let env = Env::new("update-typo");
     env.adopted_project("link");
@@ -130,7 +147,7 @@ fn things_only_the_desktop_can_do_say_where() {
         .has("绑定来源");
     env.run(&["--yes", "add", "local:nosuch@gamma"])
         .fail()
-        .has("新增本地目录来源");
+        .has("点「添加本地来源」");
 }
 
 #[test]

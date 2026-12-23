@@ -341,7 +341,7 @@ fn a_directory_without_a_manifest_or_one_that_was_unregistered_is_not_registered
     let f = fixture("nomanifest");
     let kernel_ = kernel(&f);
     let error = kernel_.plan_sync(&f.proj).unwrap_err().to_string();
-    assert!(error.contains("还没登记"), "{error}");
+    assert!(error.contains("还没接入"), "{error}");
     assert!(!home_of(&f).projects_file().exists());
 
     write(&f.proj.join("fangcun.toml"), &mcp_manifest(&["a"]));
@@ -353,7 +353,7 @@ fn a_directory_without_a_manifest_or_one_that_was_unregistered_is_not_registered
         ),
     );
     let error = kernel_.plan_lock(&f.proj).unwrap_err().to_string();
-    assert!(error.contains("还没登记"), "{error}");
+    assert!(error.contains("还没接入"), "{error}");
 }
 
 #[test]

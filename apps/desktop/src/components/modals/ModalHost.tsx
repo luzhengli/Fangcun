@@ -1,4 +1,5 @@
-import { useModals } from "@/state/modals";
+import { Fragment } from "react";
+import { type ActiveModalState, useModals } from "@/state/modals";
 import { AddAssetModal } from "./AddAssetModal";
 import {
   BackupKeepModal,
@@ -7,6 +8,7 @@ import {
   ConfirmDraftModal,
   DemoteModal,
   GlobalRemoveModal,
+  LocalSourceModal,
   ModeSwitchModal,
   RemoveItemModal,
   RollbackPreviewModal,
@@ -20,6 +22,17 @@ import {
   UpgradeModal,
 } from "./WorkflowModals";
 
+const modalIds = new WeakMap<object, number>();
+let nextModalId = 1;
+
+/** 每次 `openModal` 给一个新编号，上一个弹窗的状态和计划不会带到下一个。 */
+function modalId(modal: object): number {
+  const known = modalIds.get(modal);
+  if (known !== undefined) return known;
+  modalIds.set(modal, nextModalId);
+  return nextModalId++;
+}
+
 /** 统一居中安全确认弹层宿主：所有高危/跨项目/供应链决策均经此 720px/460px 弹层闭环。 */
 export function ModalHost() {
   const modal = useModals((s) => s.modal);
@@ -27,6 +40,10 @@ export function ModalHost() {
 
   if (!modal) return null;
 
+  return <Fragment key={modalId(modal)}>{renderModal(modal, closeModal)}</Fragment>;
+}
+
+function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => void) {
   switch (modal.kind) {
     case "add-asset":
       return (
@@ -34,6 +51,7 @@ export function ModalHost() {
           defaultProjectRoot={modal.defaultProjectRoot}
           defaultTab={modal.defaultTab}
           asset={modal.asset}
+          assetKind={modal.assetKind}
           onClose={closeModal}
         />
       );
@@ -53,6 +71,7 @@ export function ModalHost() {
           asset={modal.asset}
           itemName={modal.itemName}
           onClose={closeModal}
+          onApplied={modal.onApplied}
         />
       );
     case "upgrade":
@@ -62,6 +81,7 @@ export function ModalHost() {
           asset={modal.asset}
           itemName={modal.itemName}
           onClose={closeModal}
+          onApplied={modal.onApplied}
         />
       );
     case "conflict":
@@ -73,11 +93,17 @@ export function ModalHost() {
           globalVer={modal.globalVer}
           projectVer={modal.projectVer}
           onClose={closeModal}
+          onApplied={modal.onApplied}
         />
       );
     case "secret-migrate":
       return (
-        <SecretMigrateModal findingId={modal.findingId} title={modal.title} onClose={closeModal} />
+        <SecretMigrateModal
+          findingId={modal.findingId}
+          title={modal.title}
+          onClose={closeModal}
+          onApplied={modal.onApplied}
+        />
       );
     case "demote":
       return (
@@ -85,8 +111,6 @@ export function ModalHost() {
           assets={modal.assets}
           title={modal.title}
           usedByProjects={modal.usedByProjects}
-          sharedDir={modal.sharedDir}
-          externalWarning={modal.externalWarning}
           onClose={closeModal}
         />
       );
@@ -96,18 +120,19 @@ export function ModalHost() {
       return (
         <BackupKeepModal
           asset={modal.asset}
-          location={modal.location}
-          sharedDir={modal.sharedDir}
           findingId={modal.findingId}
           assetKind={modal.assetKind}
           projectRoot={modal.projectRoot}
           onClose={closeModal}
+          onApplied={modal.onApplied}
         />
       );
     case "bind-source":
       return (
         <BindSourceModal asset={modal.asset} assetKind={modal.assetKind} onClose={closeModal} />
       );
+    case "local-source":
+      return <LocalSourceModal onClose={closeModal} />;
     case "mode-switch":
       return (
         <ModeSwitchModal
@@ -124,7 +149,6 @@ export function ModalHost() {
           projectName={modal.projectName}
           assetKind={modal.assetKind}
           assetName={modal.assetName}
-          files={modal.files}
           onClose={closeModal}
         />
       );

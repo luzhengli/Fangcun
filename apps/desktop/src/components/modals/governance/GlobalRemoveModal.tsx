@@ -1,0 +1,62 @@
+import { useState } from "react";
+import { kernel } from "@/ipc/commands";
+import type { ToolId } from "@/ipc/types";
+import type { GlobalRemoveSelection } from "@/state/modals";
+import { showWritten } from "../workflow/success";
+import { PlanDialog } from "./planFlow";
+
+export function GlobalRemoveModal({
+  tool,
+  items,
+  onClose,
+}: {
+  tool: ToolId;
+  items: GlobalRemoveSelection[];
+  onClose: () => void;
+}) {
+  const [scopeMode, setScopeMode] = useState<"single" | "all">("single");
+
+  const refs = items.flatMap((it) =>
+    (it.members.length > 0 ? it.members : [it.name]).map((name) => ({ kind: it.kind, name })),
+  );
+
+  return (
+    <PlanDialog
+      title={`移出全局 · ${items.length} 项`}
+      planKey={["global-remove", scopeMode, tool, refs]}
+      getPlan={() =>
+        kernel.planAdoptAndRemoveGlobal(
+          scopeMode === "all" ? { type: "all-full-tools" } : { type: "single-tool", tool },
+          refs,
+        )
+      }
+      primaryLabel={`确认移出 ${items.length} 项`}
+      failureSubject="移出全局失败"
+      scope={{ kind: "global" }}
+      onApplied={(applied, plan) => showWritten(`已移出全局 ${items.length} 项`, applied, plan)}
+      onClose={onClose}
+    >
+      <p className="m-0 text-[12.5px] text-tx-1">未收录的先收录进资产库；只改全局层，不动项目。</p>
+      <div className="flex flex-wrap items-center gap-4 text-[12px] text-tx-2">
+        <label className="inline-flex items-center gap-1.5">
+          <input
+            type="radio"
+            name="rm-scope"
+            checked={scopeMode === "single"}
+            onChange={() => setScopeMode("single")}
+          />
+          <span>仅移出当前查看工具</span>
+        </label>
+        <label className="inline-flex items-center gap-1.5">
+          <input
+            type="radio"
+            name="rm-scope"
+            checked={scopeMode === "all"}
+            onChange={() => setScopeMode("all")}
+          />
+          <span>从全部受支持工具全局层一并移出</span>
+        </label>
+      </div>
+    </PlanDialog>
+  );
+}

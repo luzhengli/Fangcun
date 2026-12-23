@@ -96,7 +96,7 @@ pub fn with_registered(home: &FangcunHome, roots: &[PathBuf], at: &Timestamp) ->
     file.project.sort_by(|a, b| a.path.cmp(&b.path));
     file.ignored.sort_by(|a, b| a.path.cmp(&b.path));
     toml::to_string(&file).map_err(|e| Error::Parse {
-        origin: "登记表".to_owned(),
+        origin: "项目列表".to_owned(),
         message: e.to_string(),
     })
 }
@@ -115,7 +115,7 @@ pub fn with_unregistered(home: &FangcunHome, root: &Path, at: &Timestamp) -> Res
     file.project.sort_by(|a, b| a.path.cmp(&b.path));
     file.ignored.sort_by(|a, b| a.path.cmp(&b.path));
     toml::to_string(&file).map_err(|e| Error::Parse {
-        origin: "登记表".to_owned(),
+        origin: "项目列表".to_owned(),
         message: e.to_string(),
     })
 }

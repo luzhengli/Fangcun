@@ -95,7 +95,8 @@ export function BudgetStrip({
 
   const liveTotal = liveInst + liveSkill;
   const saved = Math.max(0, baseTotal - liveTotal);
-  const pct = Math.min(100, Math.round((liveTotal / effectiveLimit) * 100));
+  const pct = Math.round((liveTotal / effectiveLimit) * 100);
+  const over = Math.max(0, liveTotal - effectiveLimit);
   const barSum = segments.reduce((sum, seg) => sum + seg.cost, 0);
   const remSpace = Math.max(0, effectiveLimit - barSum);
 
@@ -107,9 +108,13 @@ export function BudgetStrip({
       className="mb-3 flex min-h-[46px] flex-nowrap items-center gap-3 rounded-md border border-line bg-insp px-3 py-[7px]"
     >
       <div className="flex shrink-0 items-baseline gap-[5px] whitespace-nowrap">
+        <span className="text-[11px] font-medium text-tx-3">常驻 · 估算</span>
         <span
           data-testid="live-budget-num"
-          className="text-[15px] font-bold tracking-[-0.02em] text-tx-1"
+          className={cn(
+            "text-[15px] font-bold tracking-[-0.02em]",
+            over > 0 ? "text-warn" : "text-tx-1",
+          )}
         >
           {fmtK(liveTotal)}
         </span>
@@ -134,10 +139,15 @@ export function BudgetStrip({
           ) : null}
           {tool === "antigravity" ? (
             <PopMuted>
-              Antigravity 规则（20k）与技能/MCP（20k）分开计费，超限会自动降级为按需指针。
+              Antigravity 规则（20k）与技能/MCP（20k）分开计算，超限会自动降级为按需指针。
             </PopMuted>
           ) : null}
         </InfoPopover>
+        {over > 0 ? (
+          <span data-testid="budget-over" className="text-[12px] font-semibold text-warn">
+            超出 {fmtK(over)}
+          </span>
+        ) : null}
         {saved > 0 ? (
           <span className="rounded-full bg-ok-weak px-1.5 py-px text-[11px] font-semibold text-ok">
             省 {fmtK(saved)}
@@ -205,8 +215,8 @@ export function BudgetStrip({
           aria-label={budgetMode === "kind" ? "切换为按来源层查看" : "切换为按类型查看"}
           title={
             budgetMode === "kind"
-              ? "当前按类型着色 · 点击切按来源层"
-              : "当前按来源层着色 · 点击切按类型"
+              ? "当前按类型着色 · 点击切换为按来源层"
+              : "当前按来源层着色 · 点击切换为按类型"
           }
         >
           {budgetMode === "kind" ? <GridIcon /> : <LayersIcon />}
@@ -217,7 +227,7 @@ export function BudgetStrip({
           disabled={readOnly}
           onClick={onOpenBudget}
           aria-label="调整项目预算"
-          title={readOnly ? "只读保护中" : "调整项目预算上限"}
+          title={readOnly ? "只读模式" : "调整项目预算上限"}
         >
           <SlidersIcon />
         </Button>

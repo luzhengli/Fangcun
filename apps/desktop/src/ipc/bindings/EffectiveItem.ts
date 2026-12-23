@@ -7,6 +7,7 @@ import type { DriftInfo } from "./DriftInfo";
 import type { ItemActivity } from "./ItemActivity";
 import type { RuleTrigger } from "./RuleTrigger";
 import type { Scope } from "./Scope";
+import type { SecretBlock } from "./SecretBlock";
 import type { TokenEstimate } from "./TokenEstimate";
 import type { ToolUsage } from "./ToolUsage";
 import type { UpdateInfo } from "./UpdateInfo";
@@ -132,4 +133,26 @@ hasPlaintextSecret: boolean,
  * 只能手动改的明文凭据在哪些字段（`args[1]`、`url`），不带值。密钥迁移动不了它们，
  * 所以不计入 `has_plaintext_secret`。
  */
-manualSecretFields?: Array<string>, };
+manualSecretFields?: Array<string>, 
+/**
+ * 这一份由资产库管着：skill 是链到正本的受管软链、收录时保留的实体或同步进项目的实体；
+ * MCP 是资产库里有同样的配置。指令文件恒为否。
+ */
+inLibrary?: boolean, 
+/**
+ * `fangcun.lock` 里这一项 skill 锁定的提交号（完整）。没锁、锁里没有提交（本地来源没写版本）
+ * 或全局层时没有。
+ */
+lockedCommit?: string, 
+/**
+ * 清单里这一项 skill 固定的版本（原样）。跟随分支或没写时没有。
+ */
+pin?: string, 
+/**
+ * 清单里这一项 skill 跟随的分支。固定版本或没写时没有。
+ */
+track?: string, 
+/**
+ * 有明文密钥但密钥迁移动不了它时的原因。能迁、或没有明文时没有。
+ */
+secretBlocked?: SecretBlock, };

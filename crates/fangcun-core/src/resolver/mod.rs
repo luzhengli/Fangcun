@@ -151,6 +151,56 @@ pub struct EffectiveItem {
     #[serde(default)]
     #[ts(optional, as = "Option<Vec<String>>")]
     pub manual_secret_fields: Vec<String>,
+    /// 这一份由资产库管着：skill 是链到正本的受管软链、收录时保留的实体或同步进项目的实体；
+    /// MCP 是资产库里有同样的配置。指令文件恒为否。
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
+    pub in_library: bool,
+    /// `fangcun.lock` 里这一项 skill 锁定的提交号（完整）。没锁、锁里没有提交（本地来源没写版本）
+    /// 或全局层时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub locked_commit: Option<String>,
+    /// 清单里这一项 skill 固定的版本（原样）。跟随分支或没写时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pin: Option<String>,
+    /// 清单里这一项 skill 跟随的分支。固定版本或没写时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub track: Option<String>,
+    /// 有明文密钥但密钥迁移动不了它时的原因。能迁、或没有明文时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub secret_blocked: Option<SecretBlock>,
+}
+
+/// 明文密钥迁移动不了这一条的原因。和 `materializer::secret_migrate` 的取舍同一套。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum SecretBlock {
+    /// 写在全局层配置里。
+    GlobalLayer,
+    /// 写在个人层配置里。
+    PersonalLayer,
+    /// 项目配置文件被 `.gitignore` 忽略。
+    GitIgnored,
+}
+
+/// 密钥迁移只处理提交进仓库的项目配置（6.1 #13）。
+fn secret_block(entry: &McpEntry, project_root: &Path) -> Option<SecretBlock> {
+    if !entry.has_plaintext_secret() {
+        return None;
+    }
+    match entry.scope {
+        Scope::Global => Some(SecretBlock::GlobalLayer),
+        Scope::Personal => Some(SecretBlock::PersonalLayer),
+        Scope::Project | Scope::Bundle => {
+            crate::scanner::fsutil::is_gitignored(project_root, &entry.file)
+                .then_some(SecretBlock::GitIgnored)
+        }
+    }
 }
 
 /// 检查器的漂移块：差异和三种处理能不能用。
@@ -664,6 +714,11 @@ fn instruction_item(file: &InstructionFile, home: &Path, tool_name: &str) -> Eff
         lazy: false,
         has_plaintext_secret: false,
         manual_secret_fields: Vec::new(),
+        in_library: false,
+        locked_commit: None,
+        pin: None,
+        track: None,
+        secret_blocked: None,
     }
 }
 
@@ -995,6 +1050,11 @@ fn skills(
                 lazy: false,
                 has_plaintext_secret: false,
                 manual_secret_fields: Vec::new(),
+                in_library: is_adopted(copy),
+                locked_commit: None,
+                pin: None,
+                track: None,
+                secret_blocked: None,
             });
         }
     }
@@ -1168,6 +1228,11 @@ fn single_global(
         lazy: false,
         has_plaintext_secret: false,
         manual_secret_fields: Vec::new(),
+        in_library: is_adopted(copy),
+        locked_commit: None,
+        pin: None,
+        track: None,
+        secret_blocked: None,
     }
 }
 
@@ -1366,6 +1431,11 @@ fn mcp(
                 lazy: entry.lazy_by_default,
                 has_plaintext_secret: entry.has_plaintext_secret(),
                 manual_secret_fields: entry.inline_secret_fields(),
+                in_library: false,
+                locked_commit: None,
+                pin: None,
+                track: None,
+                secret_blocked: secret_block(entry, project_root),
             });
         }
         if entries.is_empty() {
@@ -1498,8 +1568,9 @@ fn mcp(
                 )
             };
             if !manual.is_empty() {
-                reason
-                    .push_str("启动参数或地址里直接写了凭据，不能一键迁移，手动改成环境变量引用。");
+                reason.push_str(
+                    "启动参数或地址里直接写了凭据，不能自动迁移，请手动改成环境变量引用。",
+                );
             }
             items.push(EffectiveItem {
                 overridden_by: if overridden { winner_id.clone() } else { None },
@@ -1537,12 +1608,17 @@ fn mcp(
                 lazy: entry.lazy_by_default,
                 has_plaintext_secret: secret,
                 manual_secret_fields: manual,
+                in_library: false,
+                locked_commit: None,
+                pin: None,
+                track: None,
+                secret_blocked: secret_block(entry, project_root),
             });
         }
     }
 }
 
-fn mcp_id(entry: &McpEntry) -> String {
+pub(crate) fn mcp_id(entry: &McpEntry) -> String {
     format!(
         "mcp:{}:{}:{}",
         entry.name,

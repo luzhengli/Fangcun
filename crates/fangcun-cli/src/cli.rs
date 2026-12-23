@@ -34,7 +34,7 @@ pub enum Command {
     #[command(after_help = "例子：\n  fangcun doctor")]
     Doctor,
 
-    /// 登记项目，生成清单与锁
+    /// 接入项目，生成清单与锁
     #[command(after_help = "例子：\n  fangcun init --from-existing --mode vendor")]
     Init {
         /// 从目录现状反推清单与锁

@@ -156,6 +156,10 @@ pub struct Finding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub target: Option<FindingTarget>,
+    /// 命令行里处理或查看这一条的命令，照抄能运行（R6.2-02）；给不出完整命令时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub command: Option<String>,
 }
 
 impl Finding {
@@ -182,6 +186,7 @@ impl Finding {
             projects: Vec::new(),
             tool: None,
             target: Some(target),
+            command: None,
         }
     }
 
@@ -483,13 +488,17 @@ fn duplicates(scan: &Scan, facts: &Facts, findings: &mut Vec<Finding>, extra: &m
         let same_installed = installed.iter().filter(|c| c.hash.0 == majority).count();
         *extra += count_u32(mergeable.saturating_sub(1));
 
-        finding.title = if forked > 0 {
+        finding.title = if same < 2 {
+            format!("{name} 有 {count} 份副本，内容各不相同")
+        } else if forked > 0 {
             format!("{name} 有 {count} 份副本，{forked} 份内容已分化")
         } else {
             format!("{name} 有 {count} 份副本")
         };
         finding.intro = if mergeable < 2 {
             "存入本机资产库统一管理，原位置自动换为软链。".to_owned()
+        } else if same_installed < 2 {
+            "存入本机资产库统一管理。内容不同的副本各存为一个版本，原位置自动换为软链。".to_owned()
         } else if same_installed < installed.len() {
             format!(
                 "存入本机资产库统一管理。{same_installed} 份相同的副本合并为同一版本，内容不同的另存为独立版本，原位置自动换为软链。"
@@ -513,6 +522,8 @@ fn duplicates(scan: &Scan, facts: &Facts, findings: &mut Vec<Finding>, extra: &m
                     "仓库源目录"
                 } else if is_managed(copy, facts) {
                     "已收录"
+                } else if same < 2 {
+                    "内容不同"
                 } else if is_same {
                     "相同"
                 } else {
@@ -538,7 +549,11 @@ fn duplicates(scan: &Scan, facts: &Facts, findings: &mut Vec<Finding>, extra: &m
                 Some(format!("{mergeable} 份 → 1 份")),
             )
         };
-        finding.brief = format!("{same} 份内容相同");
+        finding.brief = if same < 2 {
+            "内容各不相同".to_owned()
+        } else {
+            format!("{same} 份内容相同")
+        };
         finding.action = "收录到资产库".to_owned();
         finding.foot = "原位置换为受管软链，Agent 读取不变，事前自动备份。".to_owned();
         findings.push(finding);
@@ -595,7 +610,7 @@ fn repos(scan: &Scan, findings: &mut Vec<Finding>) {
     finding.title = format!("{} 个仓库存放着相同的 skill", shared.len());
     finding.intro = format!("同一批 skill 出现在 {} 个仓库里。", shared.len());
     finding.locations = locations;
-    finding.action = "去资产库查看 →".to_owned();
+    finding.action = "去技能库查看 →".to_owned();
     finding.foot = "不写文件。".to_owned();
     findings.push(finding);
 }
@@ -725,7 +740,7 @@ fn tool_global_tax(
         let users: Vec<String> = projects.iter().map(|p| super::project_name(p)).collect();
         let mut finding = tax(format!("global-tax:{}:{}", tool.0, group.label));
         finding.metric = Some(format_k(TokenEstimate(resident)));
-        finding.metric_note = Some("每个项目都在缴".to_owned());
+        finding.metric_note = Some("每个项目都常驻（估算）".to_owned());
         finding.impact = Some(format!("每个项目 −{}", format_k(TokenEstimate(resident))));
         finding.brief = if users.is_empty() {
             "近 30 天没有项目用到".to_owned()
@@ -750,7 +765,7 @@ fn tool_global_tax(
             FindingLocation {
                 path: format!("{} …", shown.join(" · ")),
                 detail: format!("{} 项", group.members.len()),
-                note: format!("常驻约 {}", format_k(TokenEstimate(resident))),
+                note: format!("常驻 {}（估算）", format_k(TokenEstimate(resident))),
                 tone: Some(LocationTone::Muted),
             },
             FindingLocation {
@@ -792,7 +807,7 @@ fn tool_global_tax(
                 tone: Some(LocationTone::Warn),
             })
             .collect();
-        finding.foot = "资产库保留正本，可在「活动」回滚。".to_owned();
+        finding.foot = "资产库保留正本，可在「时光机」回滚。".to_owned();
         findings.push(finding);
     }
 }
@@ -1095,7 +1110,7 @@ fn secrets(scan: &Scan, findings: &mut Vec<Finding>) {
         "项目 MCP 配置的启动参数或地址里直接写了凭据。只记位置，不读出、不上传值本身。".to_owned();
     finding.locations = locations;
     finding.action = "查看配置所在项目 →".to_owned();
-    finding.foot = "不能一键迁移：手动改成环境变量引用。".to_owned();
+    finding.foot = "不能自动迁移：请手动改成环境变量引用。".to_owned();
     findings.push(finding);
 }
 

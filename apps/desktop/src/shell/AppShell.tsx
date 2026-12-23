@@ -15,6 +15,7 @@ import type { KernelEventExt } from "@/ipc/types";
 import { useDrafts } from "@/state/drafts";
 import { useUi } from "@/state/ui";
 import { INBOX_PATH, SHARED_PATH, TIMEMACHINE_PATH } from "./nav";
+import { ShellNotices } from "./ShellNotices";
 import { Sidebar } from "./Sidebar";
 
 const KERNEL_EVENT_COALESCE_MS = 80;
@@ -36,7 +37,7 @@ function isKernelEvent(value: unknown): value is KernelEventExt {
 
 /**
  * 方案 B 窗口骨架：
- * - 顶部常驻只读保护横幅（仅开启只读时出现）
+ * - 主区顶部常驻说明（`ShellNotices`：设置文件读不出来、第一次关窗）；只读条在各页顶栏下
  * - 220px 3 空间左侧栏（窄于 960px 变滑出抽屉）
  * - 唯一 `<main>` 地标承载全宽主工作区
  * - 440px 详情抽屉、720px/460px 安全弹层宿主、居中悬浮设置、⌘K 面板、8s Toast
@@ -54,6 +55,7 @@ export function AppShell() {
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
         <main tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col bg-win outline-none">
+          <ShellNotices />
           <Outlet />
         </main>
       </div>
@@ -175,15 +177,19 @@ function useNativeMenuEvents() {
     void listen<string>("navigate", (event) => {
       if (typeof event.payload === "string" && event.payload.startsWith("/")) {
         useUi.getState().setPaletteOpen(false);
-        if (event.payload === "/settings") {
+        // 别名只换路径，查询参数原样带上。
+        const at = event.payload.search(/[?#]/);
+        const path = at < 0 ? event.payload : event.payload.slice(0, at);
+        const rest = event.payload.slice(path.length);
+        if (path === "/settings") {
           useUi.getState().setSettingsOpen(true);
-        } else if (event.payload === "/checkup") {
-          navigate(INBOX_PATH);
-        } else if (event.payload === "/global" || event.payload === "/library") {
-          useUi.getState().setSharedTab(event.payload === "/library" ? "library" : "global");
-          navigate(SHARED_PATH);
-        } else if (event.payload === "/activity") {
-          navigate(TIMEMACHINE_PATH);
+        } else if (path === "/checkup") {
+          navigate(INBOX_PATH + rest);
+        } else if (path === "/global" || path === "/library") {
+          useUi.getState().setSharedTab(path === "/library" ? "library" : "global");
+          navigate(SHARED_PATH + rest);
+        } else if (path === "/activity") {
+          navigate(TIMEMACHINE_PATH + rest);
         } else {
           navigate(event.payload);
         }

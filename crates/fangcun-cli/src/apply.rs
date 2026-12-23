@@ -8,6 +8,7 @@ use fangcun_core::journal::RecordFilter;
 use fangcun_core::materializer::rollback::scopes_of;
 use fangcun_core::materializer::{Applied, ChangeOp, ChangePlan, SnapshotScope};
 use fangcun_core::model::{NoteTone, PlanNote};
+use fangcun_core::paths::shell_quote;
 use fangcun_core::{Error, Kernel, Result};
 use serde::Serialize;
 
@@ -227,20 +228,8 @@ fn in_project(here: &Path, root: &Path, id: u32) -> String {
     if canonical(here) == canonical(root) {
         format!("fangcun rollback {id}")
     } else {
-        format!("cd {} && fangcun rollback {id}", quoted(root))
-    }
-}
-
-/// shell 里要加引号的路径加上单引号。
-fn quoted(path: &Path) -> String {
-    let text = path.display().to_string();
-    if text
-        .chars()
-        .all(|c| c.is_alphanumeric() || "/._-+@".contains(c))
-    {
-        text
-    } else {
-        format!("'{}'", text.replace('\'', "'\\''"))
+        let dir = shell_quote(&root.display().to_string());
+        format!("cd {dir} && fangcun rollback {id}")
     }
 }
 

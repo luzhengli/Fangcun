@@ -1,0 +1,281 @@
+{
+  "scenario": "empty",
+  "calls": [
+    {
+      "command": "recheck_project",
+      "args": {
+        "projectRoot": null
+      },
+      "result": []
+    },
+    {
+      "command": "checkup",
+      "args": null,
+      "result": {
+        "scannedAt": "2026-12-20T09:00:00Z",
+        "toolsScanned": 9,
+        "projectDirsScanned": 0,
+        "sessionsRead": 0,
+        "assetsFound": 0,
+        "duplicateCopies": 0,
+        "unknownSource": 0,
+        "findings": [],
+        "progress": {
+          "handled": 0,
+          "total": 0
+        }
+      }
+    },
+    {
+      "command": "tools",
+      "args": null,
+      "result": [
+        {
+          "id": "antigravity",
+          "name": "Antigravity",
+          "support": "full",
+          "detected": true
+        },
+        {
+          "id": "claude-code",
+          "name": "Claude Code",
+          "support": "full",
+          "detected": true
+        },
+        {
+          "id": "codex",
+          "name": "Codex",
+          "support": "full",
+          "detected": true
+        },
+        {
+          "id": "copilot",
+          "name": "Copilot CLI",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "cursor",
+          "name": "Cursor",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "gemini",
+          "name": "Gemini CLI",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "opencode",
+          "name": "opencode",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "trae",
+          "name": "Trae",
+          "support": "scan-only",
+          "detected": false
+        },
+        {
+          "id": "windsurf",
+          "name": "Windsurf",
+          "support": "scan-only",
+          "detected": false
+        }
+      ]
+    },
+    {
+      "command": "overview",
+      "args": null,
+      "result": {
+        "projects": 0,
+        "library": 0,
+        "bundles": 0,
+        "global": 0,
+        "pending": 0
+      }
+    },
+    {
+      "command": "projects",
+      "args": null,
+      "result": []
+    },
+    {
+      "command": "settings",
+      "args": null,
+      "result": {
+        "readOnly": false,
+        "snapshotDays": 30,
+        "snapshotKeep": 20,
+        "notifyDrift": false
+      }
+    },
+    {
+      "command": "settings_issue",
+      "args": null,
+      "result": null
+    },
+    {
+      "command": "last_upstream_check",
+      "args": null,
+      "result": null
+    },
+    {
+      "command": "upstream_errors",
+      "args": null,
+      "result": []
+    },
+    {
+      "command": "secrets",
+      "args": null,
+      "result": []
+    },
+    {
+      "command": "local_sources",
+      "args": null,
+      "result": []
+    },
+    {
+      "command": "library_overview",
+      "args": null,
+      "result": {
+        "projectTotal": 0,
+        "kinds": {
+          "skill": 0,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "sources": [],
+        "multiVersion": 0,
+        "drift": 0,
+        "updatable": 0,
+        "unknown": 0,
+        "rows": [],
+        "projects": []
+      }
+    },
+    {
+      "command": "search_assets",
+      "args": {
+        "query": "",
+        "market": false
+      },
+      "result": []
+    },
+    {
+      "command": "global_overview",
+      "args": {
+        "tool": "antigravity"
+      },
+      "result": {
+        "tool": "antigravity",
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "projectTotal": 0,
+        "kinds": {
+          "skill": 0,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "rarelyUsed": 0,
+        "neverUsed": 0,
+        "rows": [],
+        "otherTools": []
+      }
+    },
+    {
+      "command": "global_overview",
+      "args": {
+        "tool": "claude-code"
+      },
+      "result": {
+        "tool": "claude-code",
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "projectTotal": 0,
+        "kinds": {
+          "skill": 0,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "rarelyUsed": 0,
+        "neverUsed": 0,
+        "rows": [],
+        "otherTools": []
+      }
+    },
+    {
+      "command": "global_overview",
+      "args": {
+        "tool": "codex"
+      },
+      "result": {
+        "tool": "codex",
+        "budget": {
+          "limit": 20000,
+          "instructions": 0,
+          "skills": 0,
+          "mcp": 0,
+          "mcpUnestimated": 0
+        },
+        "projectTotal": 0,
+        "kinds": {
+          "skill": 0,
+          "mcp": 0,
+          "instruction": 0
+        },
+        "rarelyUsed": 0,
+        "neverUsed": 0,
+        "rows": [],
+        "otherTools": []
+      }
+    },
+    {
+      "command": "unregistered_targets",
+      "args": {
+        "targets": []
+      },
+      "result": []
+    },
+    {
+      "command": "activity",
+      "args": {
+        "filter": {
+          "kind": null,
+          "project": null
+        }
+      },
+      "result": [
+        {
+          "id": "record-1",
+          "at": "2026-12-20T09:00:00Z",
+          "kind": "checkup",
+          "title": "首次体检：扫描 9 个工具、0 个项目目录",
+          "project": null,
+          "projectLabel": "全局层",
+          "trigger": "first-launch",
+          "snapshot": null,
+          "snapshots": [],
+          "reverts": null,
+          "status": "read-only",
+          "summary": "只读扫描，未改动任何文件。发现 0 项资产、0 条待处理，读了近 30 天的 0 份会话记录。",
+          "files": [],
+          "command": "fangcun doctor",
+          "output": "0 条发现 · 只读"
+        }
+      ]
+    }
+  ]
+}

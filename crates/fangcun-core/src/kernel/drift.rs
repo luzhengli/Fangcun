@@ -346,13 +346,13 @@ impl Kernel {
                 };
                 drift::replace_dir(&mut builder, &modified, &original.dir, detail)?;
                 builder.note(PlanNote::info(
-                    "如需找回被还原的本地修改，在「活动」页对此记录执行回滚即可",
+                    "如需找回被还原的本地修改，在「时光机」页对此记录执行回滚即可",
                 ));
             }
             DriftChoice::Fork => {
                 if !in_manifest {
                     return Err(Error::Blocked(format!(
-                        "{asset} 来自套装，暂不支持转为独立文件：先在套装里去掉它"
+                        "{asset} 来自套装，暂不支持转为项目独立文件：先在套装里去掉它"
                     )));
                 }
                 let text = std::fs::read_to_string(&manifest_file).map_err(|source| Error::Io {
@@ -410,7 +410,7 @@ impl Kernel {
                 let source = SourceRef(locked.source.clone());
                 let Ok(Source::Local { name: local }) = Source::parse(&source) else {
                     return Err(Error::Blocked(
-                        "GitHub 来源暂不支持写回源仓库，可还原锁定版或转为独立文件".to_owned(),
+                        "GitHub 来源暂不支持写回源仓库，可还原锁定版或转为项目独立文件".to_owned(),
                     ));
                 };
                 let Some(decl) = project.manifest.skills.get(asset).cloned() else {
@@ -529,7 +529,7 @@ impl Kernel {
                     )));
                 }
                 builder.note(PlanNote::warning(
-                    "推送回源仓库会生成新的 git 提交，无法通过方寸快照自动撤销（如需撤回请在源仓库执行 git revert）",
+                    "写回源仓库会生成新的 git 提交，无法通过方寸快照自动撤销（如需撤回请在源仓库执行 git revert）",
                 ));
             }
         }
@@ -843,7 +843,7 @@ impl Kernel {
                     self.update_info_with(root, &item.name, &upstream, library.as_ref(), &mut locks)
             {
                 if has_drift {
-                    item.label = "本地有修改 · 有新版".to_owned();
+                    item.label = "本地已改 · 有新版".to_owned();
                 } else {
                     item.state = Some(crate::model::AssetState::Updatable);
                     item.label = format!("可更新 ↑ {}", update.to);
