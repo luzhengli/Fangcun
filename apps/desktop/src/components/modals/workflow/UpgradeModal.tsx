@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pill } from "@/components/ui/Badge";
+import { NoticeRow, Pill } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { CardBox, DiffBox } from "@/components/ui/Card";
 import { cn } from "@/components/ui/cn";
@@ -139,7 +139,14 @@ export function UpgradeModal({ projectRoot, asset, itemName, onClose }: UpgradeM
                   </Button>
                   {expanded ? <DiffBox lines={diffEntries(update.files)} /> : null}
                 </CardBox>
-              ) : null}
+              ) : (
+                // 内核取不到新版本时差异列表是空的，不能当成没有改动。
+                <div data-testid="update-content-missing">
+                  <NoticeRow tone="warn">
+                    取不到新版本内容，看不到改了什么。重新检查上游后再试。
+                  </NoticeRow>
+                </div>
+              )}
 
               <CardBox className="shrink-0">
                 <strong className="text-[13px] text-tx-1">要升级的项目</strong>

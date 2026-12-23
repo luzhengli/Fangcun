@@ -560,6 +560,35 @@ describe("UpgradeModal", () => {
     );
   });
 
+  it("差异列表为空时写明取不到内容，不说没有差异", async () => {
+    mockContext({
+      ...UPDATE,
+      files: [],
+      scripts: false,
+      others: [
+        { project: "/p/gone", name: "gone", note: "跟随 main", blocked: "unavailable" },
+      ],
+    });
+    vi.spyOn(kernel, "planSync").mockResolvedValue(
+      plan(1, {
+        changes: [],
+        notes: [{ tone: "warning", text: "demo 取不到新版本内容，这次没有升" }],
+      }),
+    );
+    open();
+    const dialog = await screen.findByRole("dialog");
+    expect(await screen.findByTestId("update-content-missing")).toHaveTextContent(
+      "取不到新版本内容，看不到改了什么。重新检查上游后再试。",
+    );
+    expect(dialog).not.toHaveTextContent(/没有差异|0 个文件/);
+    expect(screen.getByRole("checkbox", { name: /gone/ })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: /gone/ }).closest("label")).toHaveTextContent(
+      "取不到新版本内容，重新检查上游后再试",
+    );
+    expect(await screen.findByText("demo 取不到新版本内容，这次没有升")).toBeInTheDocument();
+    expect(primary()).toBeDisabled();
+  });
+
   it("脚本没展开复核时不能写入，截断的行数照实写出", async () => {
     mockContext();
     mockPlans();
