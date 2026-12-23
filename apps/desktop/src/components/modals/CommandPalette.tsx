@@ -157,7 +157,7 @@ function PaletteBody() {
     {
       id: "open-settings",
       title: "打开设置",
-      desc: "调整外观、只读保护与快照保留",
+      desc: "调整外观、只读模式与快照保留",
       hint: "⌘,",
       run: closeAnd(() => setSettingsOpen(true)),
     },

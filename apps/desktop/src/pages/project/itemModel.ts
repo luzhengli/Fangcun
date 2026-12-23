@@ -64,13 +64,12 @@ function isAdopted(item: EffectiveItemExt): boolean {
   return item.reason.includes("已收录进资产库");
 }
 
+/** 内核对查不到来源的项标「来源未知」；还没收录的按 6.3 写「未收录」。 */
 function itemLabel(item: EffectiveItemExt): string {
-  const raw = item.label;
-  if (isAdopted(item)) return raw;
-  if (item.state === "unknown-source" && (raw === "来源未知" || raw.includes("未收录"))) {
-    return "外部手动安装（未备份）";
+  if (item.state === "unknown-source" && item.label === "来源未知" && !isAdopted(item)) {
+    return "未收录";
   }
-  return raw.replace(/未收录/g, "外部手动安装（未备份）");
+  return item.label;
 }
 
 function toneForItem(item: ProjectItem, tool: ToolId): SemanticTone {

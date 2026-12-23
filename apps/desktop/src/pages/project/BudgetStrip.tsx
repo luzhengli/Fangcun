@@ -227,7 +227,7 @@ export function BudgetStrip({
           disabled={readOnly}
           onClick={onOpenBudget}
           aria-label="调整项目预算"
-          title={readOnly ? "只读保护中" : "调整项目预算上限"}
+          title={readOnly ? "只读模式" : "调整项目预算上限"}
         >
           <SlidersIcon />
         </Button>

@@ -284,7 +284,7 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
 
   const computing = syncPlanQuery.isFetching || syncPlanQuery.isPlaceholderData;
   const previewOff = readOnly
-    ? "只读保护中，不计算会改哪些文件"
+    ? "只读模式，不计算会改哪些文件"
     : !context.hasManifest
       ? "这个项目还没有 fangcun.toml，算不出会改哪些文件"
       : null;

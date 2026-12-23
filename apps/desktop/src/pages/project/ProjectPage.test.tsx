@@ -444,7 +444,7 @@ describe("项目上下文工作台（方案 B Round 2 + Antigravity 原生支持
 
     // 2) 未备份全局技能 lark-doc 既归一化文案又保留行内开关
     const larkRow = document.querySelector('[data-item-row="lark-doc"]') as HTMLElement;
-    expect(within(larkRow).getByText("外部手动安装（未备份）")).toBeInTheDocument();
+    expect(within(larkRow).getByText("未收录")).toBeInTheDocument();
     fireEvent.click(within(larkRow).getByRole("switch"));
 
     // 3) 首次新增 .agents/skills.json 与写入内部 ~/.fangcun/ 不误升格为弹层，也绝不打印 MCP ~/.claude.json 误报
