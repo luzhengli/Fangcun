@@ -127,10 +127,14 @@ pub fn plan(
     let mut out_of_scope: Vec<String> = Vec::new();
     let mut extra_file_notes: Vec<String> = Vec::new();
     let mut blocked_extra_dirs: Vec<String> = Vec::new();
+    // B15：回滚只操作快照明确记录过的路径，绝不递归删除快照后用户新增的文件。
+    // 按整条记录算，不按单个范围：旧记录里，软链换成的目录和它里面的文件可能分在两个范围。
+    let recorded_paths: BTreeSet<&Path> = snapshots
+        .iter()
+        .flat_map(|(_, snapshot)| &snapshot.entries)
+        .map(|e| e.path.as_path())
+        .collect();
     for (scope, snapshot) in snapshots {
-        // B15：回滚只操作快照明确记录过的路径，绝不递归删除快照后用户新增的文件。
-        let recorded_paths: BTreeSet<&Path> =
-            snapshot.entries.iter().map(|e| e.path.as_path()).collect();
         let mut currents: Vec<Saved> = Vec::with_capacity(snapshot.entries.len());
         for entry in &snapshot.entries {
             currents.push(snapshot::current(&entry.path)?);

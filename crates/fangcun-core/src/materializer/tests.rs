@@ -305,3 +305,107 @@ fn read_only_kernel_refuses_to_apply_an_issued_plan() {
     assert!(matches!(kernel.apply(&plan), Err(Error::ReadOnly(_))));
     assert!(!f.proj.join("a.md").exists());
 }
+
+#[test]
+fn a_config_rewrite_based_on_an_older_read_is_stale() {
+    let f = fixture("basis");
+    let config = f.proj.join(".mcp.json");
+    fs::write(&config, "{\"a\":1}\n").unwrap();
+
+    let mut b = builder(&f);
+    // 配置合并的写法：先问计划里有没有排过这个文件，没有再读磁盘。
+    assert!(b.planned_bytes(&config).is_none());
+    let original = fs::read_to_string(&config).unwrap();
+    // 读完、还没写进计划时，别人改了同一个文件。
+    fs::write(&config, "{\"a\":1,\"theirs\":2}\n").unwrap();
+    let merged = original.replace("\"a\":1", "\"a\":1,\"ours\":3");
+    b.write_file(&config, merged.into_bytes(), "新增键")
+        .unwrap();
+    let plan = f.kernel.issue(b);
+
+    assert!(matches!(f.kernel.apply(&plan), Err(Error::StalePlan(_))));
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        "{\"a\":1,\"theirs\":2}\n"
+    );
+    assert!(!snapshot_dir_exists(&f));
+}
+
+#[test]
+fn a_file_the_plan_depends_on_is_checked_even_when_not_written() {
+    let f = fixture("depends");
+    let manifest = f.proj.join("fangcun.toml");
+    fs::write(&manifest, "[project]\n").unwrap();
+
+    let mut b = builder(&f);
+    b.depends_on(&manifest);
+    b.write_file(&f.proj.join("out.txt"), b"x".to_vec(), "新增")
+        .unwrap();
+    let plan = f.kernel.issue(b);
+    fs::write(&manifest, "[project]\nbudget = 1\n").unwrap();
+
+    assert!(matches!(f.kernel.apply(&plan), Err(Error::StalePlan(_))));
+    assert!(!f.proj.join("out.txt").exists());
+}
+
+/// 旧记录里，软链换回的目录和它里面的文件分在两个范围的快照里：
+/// 撤销时不能把里面的文件当成快照后新增的。
+#[test]
+fn records_split_across_scopes_can_still_be_rolled_back() {
+    let f = fixture("split");
+    let global = f.home.join(".claude/skills/alpha");
+    let target = f.kernel.home().root().join("library/objects/abc");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("SKILL.md"), "v1\n").unwrap();
+    fs::create_dir_all(global.parent().unwrap()).unwrap();
+    let project = SnapshotScope::Project(f.proj.clone());
+    let inner = global.join("SKILL.md");
+
+    // 写入前是软链；写入后是实体目录加一个文件。
+    std::os::unix::fs::symlink(&target, &global).unwrap();
+    let own = f.kernel.home();
+    let p = snapshot::capture_entries(own, &project, "旧记录", &[(&inner, true)], &[]).unwrap();
+    let g = snapshot::capture_entries(
+        own,
+        &SnapshotScope::Global,
+        "旧记录",
+        &[(&global, false)],
+        &[],
+    )
+    .unwrap();
+    fs::remove_file(&global).unwrap();
+    fs::create_dir(&global).unwrap();
+    fs::write(&inner, "v1\n").unwrap();
+    snapshot::record_after(own, &project, p).unwrap();
+    snapshot::record_after(own, &SnapshotScope::Global, g).unwrap();
+
+    let mut entry = secret_record(
+        SecretOp::Store,
+        "x",
+        "旧记录".to_owned(),
+        None,
+        Trigger::Cli,
+    );
+    entry.id = "old-split".to_owned();
+    entry.kind = RecordKind::Rollback;
+    entry.irrevocable_reason = None;
+    entry.command = None;
+    entry.files = Vec::new();
+    entry.snapshot = Some(p);
+    entry.snapshots = vec![
+        crate::journal::RecordSnapshot {
+            project: Some(ProjectId(f.proj.display().to_string())),
+            id: p,
+        },
+        crate::journal::RecordSnapshot {
+            project: None,
+            id: g,
+        },
+    ];
+    Journal::open(own).record(entry).unwrap();
+
+    let plan = f.kernel.plan_rollback_record("old-split").unwrap();
+    assert!(!plan.blocked, "{:?}", plan.notes);
+    f.kernel.apply(&plan).unwrap();
+    assert_eq!(fs::read_link(&global).unwrap(), target);
+}

@@ -341,8 +341,8 @@ fn vendor_mode_copies_files_and_replaces_an_edited_copy_with_a_backup() {
     let ignore = fs::read_to_string(f.proj.join(".gitignore")).unwrap();
     assert!(!ignore.contains("/.agents/skills/tdd"), "{ignore}");
 
-    // 回滚：改过的那份原样回来。
-    let plan = kernel.plan_rollback(&f.proj, SnapshotId(1)).unwrap();
+    // 回滚：改过的那份原样回来。同步留下的是快照 #2（#1 是写 fangcun.lock 那次）。
+    let plan = kernel.plan_rollback(&f.proj, SnapshotId(2)).unwrap();
     kernel.apply(&plan).unwrap();
     let mut now = tree(&f.proj);
     now.retain(|k, _| !k.starts_with("fangcun."));

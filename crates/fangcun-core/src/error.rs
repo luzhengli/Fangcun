@@ -33,6 +33,14 @@ pub enum Error {
     #[error("锁与清单不一致：{0}")]
     Frozen(String),
 
+    /// `fangcun sync --frozen`：按锁应还原的项还原不了。
+    #[error("按锁应还原的项没有还原，没有写入任何项目文件：{0}")]
+    Unrestored(String),
+
+    /// 别的方寸进程正拿着写锁，等了这么多秒还没放。什么都没写。
+    #[error("另一个方寸进程正在写入，等了 {0} 秒还没结束，这次没有写入任何东西。请稍后重试")]
+    Busy(u64),
+
     /// 要应用的计划不是这个内核出的，或者已经应用过。
     #[error("预览计划 #{0} 已过期，未执行任何写入，请重新预览")]
     PlanNotFound(u32),
@@ -83,7 +91,8 @@ impl Error {
             Error::StalePlan(_) => "stale-plan",
             Error::PlanNotFound(_) => "plan-not-found",
             Error::Blocked(_) => "blocked",
-            Error::Frozen(_) => "frozen",
+            Error::Frozen(_) | Error::Unrestored(_) => "frozen",
+            Error::Busy(_) => "busy",
             Error::Database { .. } => "database",
             Error::Source(_) => "source",
             Error::UnknownTool(_) => "unknown-tool",

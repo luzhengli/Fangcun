@@ -2,7 +2,9 @@
 //!
 //! 只读模式（7.5）和快照保留期（6.7）。界面在主窗口的「设置」页（6.1，M1-24），也可以手改这个文件。
 
+use std::fmt;
 use std::fs;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -69,6 +71,29 @@ impl From<&Settings> for SettingsForm {
     }
 }
 
+/// 设置文件读不出来。只说是哪个文件、第几行，不带文件内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsIssue {
+    pub path: PathBuf,
+    /// 读不了整个文件（权限、编码）时为空。
+    pub line: Option<usize>,
+}
+
+impl SettingsIssue {
+    fn what(&self) -> String {
+        self.line.map_or_else(
+            || "读不了这个文件".to_owned(),
+            |n| format!("第 {n} 行解析失败"),
+        )
+    }
+}
+
+impl fmt::Display for SettingsIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "设置文件 {} {}", self.path.display(), self.what())
+    }
+}
+
 impl Settings {
     /// 写回 `~/.fangcun/settings.toml`。这是方寸自己的文件，不经变更计划；只读模式下也能写，
     /// 不然关不掉只读模式。保留期至少 1 天、每个项目至少留 1 个。
@@ -78,6 +103,10 @@ impl Settings {
                 origin: "设置".into(),
                 message: "快照保留天数和每个项目至少保留的个数都至少是 1".into(),
             });
+        }
+        // 现有的文件读不懂时不覆盖它：里面是用户写的东西。
+        if let Err(issue) = Self::load_checked(home) {
+            return Err(Error::Blocked(format!("{issue}，没有覆盖它。改好后再保存")));
         }
         let settings = Self {
             read_only: form.read_only,
@@ -105,15 +134,32 @@ impl Settings {
 
     /// 文件不存在时用默认值。
     pub fn load(home: &FangcunHome) -> Result<Self> {
+        Self::load_checked(home).map_err(|issue| Error::Parse {
+            origin: issue.path.display().to_string(),
+            message: issue.what(),
+        })
+    }
+
+    /// 同 [`Settings::load`]，出错时返回结构化的位置。
+    pub fn load_checked(home: &FangcunHome) -> std::result::Result<Self, SettingsIssue> {
         let file = home.settings_file();
         let text = match fs::read_to_string(&file) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(source) => return Err(Error::Io { path: file, source }),
+            Err(_) => {
+                return Err(SettingsIssue {
+                    path: file,
+                    line: None,
+                });
+            }
         };
-        toml::from_str(&text).map_err(|e| Error::Parse {
-            origin: file.display().to_string(),
-            message: e.to_string(),
+        toml::from_str(&text).map_err(|e| SettingsIssue {
+            path: file,
+            // toml 的报错原文带着那一行的内容，这里只取行号。
+            line: e
+                .span()
+                .and_then(|span| text.get(..span.start))
+                .map(|before| before.matches('\n').count() + 1),
         })
     }
 }
