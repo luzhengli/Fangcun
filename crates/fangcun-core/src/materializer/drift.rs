@@ -279,7 +279,7 @@ pub(crate) fn write_listed(
             }
             State::Dir if !gone.contains(&target) => {
                 return Err(Error::Blocked(format!(
-                    "写回源仓库：{} 是一个目录，里面有方寸不会动的文件，写不成同名文件。源仓库和项目都没有改动",
+                    "写回源仓库：{} 是一个目录，里面有方寸不会改动的文件，无法替换为同名文件。源仓库和项目都没有改动",
                     target.display()
                 )));
             }

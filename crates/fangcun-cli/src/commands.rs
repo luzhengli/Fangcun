@@ -368,7 +368,7 @@ fn require_disabled(kernel: &Kernel, root: &Path, asset: &str) -> Result<()> {
         return Ok(());
     }
     Err(names::unknown(
-        format!("这个项目停用的资产里叫 {asset} 的"),
+        format!("这个项目里已停用的资产 {asset}"),
         asset,
         &disabled,
     ))

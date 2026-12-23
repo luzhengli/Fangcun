@@ -632,7 +632,7 @@ pub fn plan_mcp(input: &McpAdoptInput<'_>, builder: &mut PlanBuilder) -> Result<
     }
     for secret in &clashes {
         builder.note(PlanNote::warning(format!(
-            "{name} 的几处配置里 {secret} 的值不一样，没有存进钥匙串。用 fangcun secret set {secret} 定一个"
+            "{name} 的几处配置里 {secret} 的值不同，没有存进钥匙串。先把几处的值改成一致再收录，或用 fangcun secret set {secret} 存入要用的那个"
         )));
     }
 

@@ -427,7 +427,7 @@ describe("只读与读取失败", () => {
     open();
     await globalItem("pdf");
     const add = screen.getByRole("button", { name: "添加" });
-    await waitFor(() => expect(add.getAttribute("title")).toMatch(/⌘Q 退出再打开.*在设置里/));
+    await waitFor(() => expect(add.getAttribute("title")).toMatch(/退出方寸（⌘Q）再打开.*在设置里/));
     expect(add).toBeDisabled();
   });
 

@@ -232,7 +232,7 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
         setCollapsedFor(null);
         // 条已经不在屏幕上时另出一条常驻提示。
         if (!mounted.current) {
-          showError(`${message}。回到 ${context.projectName} 的项目页，核对清单后写入`);
+          showError(`${message}。回到 ${context.projectName} 的项目页，核对变更计划后写入`);
         }
         await syncPlanQuery.refetch();
         return;
@@ -345,10 +345,10 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
           >
             {draft.failure}。
             {computing
-              ? "正在按现在的文件重新生成清单。"
+              ? "正在按现在的文件重新计算变更计划。"
               : syncPlanQuery.isError
-                ? "新清单没算出来。"
-                : `清单已按现在的文件重新生成，核对后点「${needsConfirmModal ? "核对并写入" : "写入"}」。`}
+                ? "新的变更计划没算出来。"
+                : `变更计划已按现在的文件重新计算，核对后点「${needsConfirmModal ? "核对并写入" : "写入"}」。`}
           </NoticeRow>
         </div>
       ) : null}

@@ -282,7 +282,7 @@ pub fn plan(input: &RemoveInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
                                         format!("{first} 和 {here} 两处")
                                     };
                                     builder.note(PlanNote::danger(format!(
-                                        "{places} {secret} 的值不同，钥匙串里只能存一个。先把两处的值改成一致，再从全局移除"
+                                        "{places} {secret} 的值不同，钥匙串里只能存一个。先把两处的值改成一致，再移出全局"
                                     )));
                                     builder.block();
                                 }

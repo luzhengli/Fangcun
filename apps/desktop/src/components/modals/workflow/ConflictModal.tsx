@@ -214,7 +214,7 @@ export function ConflictModal({
                         ? `用到它的项目按 ${toolIds.map(agentDisplayName).join("、")} 的记录合起来判断。`
                         : `用到它的项目按 ${agentDisplayName(tool)} 的记录判断。`}
                       {noRecords.length > 0
-                        ? `${noRecords.map(agentDisplayName).join("、")} 没有近 30 天的使用记录，它用过哪些项目查不到。`
+                        ? `${noRecords.map(agentDisplayName).join("、")} 没有近 30 天的使用记录，查不到哪些项目用到它。`
                         : ""}
                     </div>
                   </div>

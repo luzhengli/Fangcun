@@ -128,7 +128,7 @@ describe("项目页：读取中、失败、空", () => {
     renderProject();
     await screen.findByTestId("budget-strip");
     const add = screen.getByRole("button", { name: "添加" });
-    await waitFor(() => expect(add.getAttribute("title")).toMatch(/⌘Q 退出再打开.*在设置里/));
+    await waitFor(() => expect(add.getAttribute("title")).toMatch(/退出方寸（⌘Q）再打开.*在设置里/));
     expect(add).toBeDisabled();
     expect(screen.getByRole("button", { name: "调整项目预算" })).toBeDisabled();
   });

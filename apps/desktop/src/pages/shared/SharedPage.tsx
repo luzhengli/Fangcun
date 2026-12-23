@@ -516,7 +516,7 @@ export function SharedPage() {
                                   <InfoPopover label="查看共享目录联动说明">
                                     <div>
                                       <code className="break-all">{shared.path}</code> 由{" "}
-                                      {shared.names.join("、")} 共同读取。从全局移除会一起影响它们。
+                                      {shared.names.join("、")} 共同读取。移出全局会一起影响它们。
                                     </div>
                                   </InfoPopover>
                                 </>

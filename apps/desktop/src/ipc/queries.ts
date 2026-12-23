@@ -436,7 +436,7 @@ export function useSettingsIssue() {
 
 /** 启动时没读出设置文件时写给人看的原因和放开办法（见外壳的 `save_settings`）。 */
 export const SETTINGS_ISSUE_REASON =
-  "启动时没读出设置文件，现在仍是只读：改好文件后 ⌘Q 退出再打开，或在设置里改任一项让它保存一次";
+  "启动时没读出设置文件，现在仍是只读模式：改好文件后退出方寸（⌘Q）再打开，或在设置里改任一项重新保存设置";
 
 export function useReadOnly(): boolean {
   const settings = useSettings();

@@ -1456,7 +1456,7 @@ impl Kernel {
                 .ok_or_else(|| Error::NotFound(format!("资产库里 {asset} 的版本")))?;
             let spec: McpSpec = library
                 .read_mcp(&latest.hash)?
-                .ok_or_else(|| Error::NotFound(format!("资产库里 {asset} 的正本")))?;
+                .ok_or_else(|| Error::NotFound(format!("资产库里 {asset} 的文件")))?;
             return Ok(Addition::Mcp(
                 asset.to_owned(),
                 McpDecl {
@@ -1522,7 +1522,7 @@ impl Kernel {
         if let Some(skill) = entries.iter().find(|e| e.kind == AssetKind::Skill) {
             let Some(source) = &skill.source else {
                 return Err(Error::Source(format!(
-                    "{} 在资产库里来源未知，加不进清单。先在技能库补上来源后再加",
+                    "{} 在资产库里来源未知，不能加入清单。先在技能库绑定来源后再加",
                     echo(asset)
                 )));
             };
@@ -1535,7 +1535,7 @@ impl Kernel {
                 .ok_or_else(|| Error::NotFound(format!("资产库里 {} 的版本", echo(asset))))?;
             let spec: McpSpec = library
                 .read_mcp(&latest.hash)?
-                .ok_or_else(|| Error::NotFound(format!("资产库里 {} 的正本", echo(asset))))?;
+                .ok_or_else(|| Error::NotFound(format!("资产库里 {} 的文件", echo(asset))))?;
             return Ok(Addition::Mcp(
                 asset.to_owned(),
                 McpDecl {
@@ -1563,7 +1563,7 @@ impl Kernel {
         if Path::new(asset).exists() {
             let shown = echo(asset);
             return Err(Error::Source(format!(
-                "当前目录里有同名的 {shown}，不拿去搜索；要从 skills.sh 装就写 <owner>/<repo>@{shown}。"
+                "当前目录里有同名的 {shown}，不会去 skills.sh 搜索；要从 skills.sh 安装，请写 <owner>/<repo>@{shown}。"
             )));
         }
         let hits = crate::library::market::search(asset)?;

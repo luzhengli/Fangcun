@@ -303,7 +303,7 @@ describe("添加资产：搜索和输入（J-12）", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     await screen.findByText("mine");
     expect(radio("mine").disabled).toBe(true);
-    expect(screen.getByText(/来源未知，加不进项目清单/)).toBeInTheDocument();
+    expect(screen.getByText(/来源未知，先在技能库绑定来源后再加入/)).toBeInTheDocument();
   });
 });
 

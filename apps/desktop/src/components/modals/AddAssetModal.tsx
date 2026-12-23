@@ -77,7 +77,7 @@ function hitKey(hit: AssetHit): string {
 }
 
 function hitBlockReason(hit: AssetHit): string | null {
-  return hit.add === null ? "来源未知，加不进项目清单。" : null;
+  return hit.add === null ? "来源未知，先在技能库绑定来源后再加入。" : null;
 }
 
 /**

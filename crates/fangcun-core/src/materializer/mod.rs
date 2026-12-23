@@ -1263,7 +1263,7 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
     let unindexed = unrecorded
         .iter()
         .filter_map(|pending| library.record(pending).err())
-        .map(|e| format!("技能库索引没记上新版本：{e}"))
+        .map(|e| format!("资产库索引没记上新版本：{e}"))
         .next();
 
     // 6. 把写入后的样子补进快照：回滚时据此判断后来有没有别的变更动过（6.7、N13）。

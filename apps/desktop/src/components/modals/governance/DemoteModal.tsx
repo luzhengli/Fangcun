@@ -145,7 +145,7 @@ export function DemoteModal({
       ) : null}
       {unknown.length > 0 ? (
         <NoticeRow tone="warn">
-          用过它、但不在项目列表里，不写入：
+          以下项目用过它，但不在项目列表里，不写入：
           {unknown.map((u) => `${u.name}（${u.path}）`).join("、")}
         </NoticeRow>
       ) : null}
