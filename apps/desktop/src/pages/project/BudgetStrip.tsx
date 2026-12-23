@@ -95,7 +95,8 @@ export function BudgetStrip({
 
   const liveTotal = liveInst + liveSkill;
   const saved = Math.max(0, baseTotal - liveTotal);
-  const pct = Math.min(100, Math.round((liveTotal / effectiveLimit) * 100));
+  const pct = Math.round((liveTotal / effectiveLimit) * 100);
+  const over = Math.max(0, liveTotal - effectiveLimit);
   const barSum = segments.reduce((sum, seg) => sum + seg.cost, 0);
   const remSpace = Math.max(0, effectiveLimit - barSum);
 
@@ -107,9 +108,13 @@ export function BudgetStrip({
       className="mb-3 flex min-h-[46px] flex-nowrap items-center gap-3 rounded-md border border-line bg-insp px-3 py-[7px]"
     >
       <div className="flex shrink-0 items-baseline gap-[5px] whitespace-nowrap">
+        <span className="text-[11px] font-medium text-tx-3">常驻 · 估算</span>
         <span
           data-testid="live-budget-num"
-          className="text-[15px] font-bold tracking-[-0.02em] text-tx-1"
+          className={cn(
+            "text-[15px] font-bold tracking-[-0.02em]",
+            over > 0 ? "text-warn" : "text-tx-1",
+          )}
         >
           {fmtK(liveTotal)}
         </span>
@@ -138,6 +143,11 @@ export function BudgetStrip({
             </PopMuted>
           ) : null}
         </InfoPopover>
+        {over > 0 ? (
+          <span data-testid="budget-over" className="text-[12px] font-semibold text-warn">
+            超出 {fmtK(over)}
+          </span>
+        ) : null}
         {saved > 0 ? (
           <span className="rounded-full bg-ok-weak px-1.5 py-px text-[11px] font-semibold text-ok">
             省 {fmtK(saved)}
