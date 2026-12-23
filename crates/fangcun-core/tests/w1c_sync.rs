@@ -89,7 +89,7 @@ fn release_turns_managed_links_back_into_files_and_can_be_rolled_back() {
     // 只处理一项。
     let kernel = f.kernel(&[&root]);
     let plans = kernel.plan_release(Some("tdd")).unwrap();
-    assert_eq!(plans.len(), 2, "全局层与项目各一份");
+    assert_eq!(plans.len(), 1, "全局层与项目合成一份");
     let mut records = Vec::new();
     for plan in &plans {
         assert!(!plan.blocked, "{:?}", plan.notes);

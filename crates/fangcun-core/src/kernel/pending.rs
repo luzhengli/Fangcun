@@ -180,14 +180,10 @@ impl Kernel {
     /// 缓存的报告加上处理进度和现查的几类。所有「待处理数」都从它的结果里数。
     pub(super) fn live_report(&self, scan: &Scan, cached: &CheckupReport) -> CheckupReport {
         let mut report = self.with_progress(cached.clone());
-        // 扫描之后目录没了的项目不再算数；涉及的项目剔空了，整条才去掉。
-        report.findings.retain_mut(|f| {
-            if f.projects.is_empty() {
-                return true;
-            }
-            f.projects.retain(|p| Path::new(&p.0).is_dir());
-            !f.projects.is_empty()
-        });
+        // 扫描之后目录没了的项目不再算数；只和它有关的发现整条去掉。
+        report
+            .findings
+            .retain_mut(crate::scanner::forget_missing_projects);
         for finding in &mut report.findings {
             // 一键收录不了的重复，入口是资产库。
             if finding.category == FindingCategory::Duplicate && !finding.ready {

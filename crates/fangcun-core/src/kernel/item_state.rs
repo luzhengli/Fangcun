@@ -49,9 +49,12 @@ pub(super) fn recognize_adopted(context: &mut EffectiveContext, adopted: &Adopte
         let Some(dir) = skill_dir(item) else {
             continue;
         };
+        // 经项目里的软链读到保留的实体目录时（`.claude/skills` → `.agents/skills`），按真实路径认。
+        let real = crate::scanner::fsutil::canonical(&dir);
         let kept = adopted.links.iter().any(|link| {
             link.asset == item.name
-                && link.path == dir
+                && (link.path == dir
+                    || link.kept && crate::scanner::fsutil::canonical(&link.path) == real)
                 && item.version.as_deref() == Some(crate::scanner::short_hash(&link.hash).as_str())
         });
         if !kept {
@@ -94,10 +97,11 @@ pub(super) fn mark_in_library<'a>(
                 let Some(dir) = skill_dir(item) else {
                     continue;
                 };
+                let real = crate::scanner::fsutil::canonical(&dir);
                 item.in_library = ledger.paths.iter().any(|p| {
                     p.asset == item.name
                         && p.kind == PathKind::SkillDir
-                        && project_root.join(&p.path) == dir
+                        && crate::scanner::fsutil::canonical(&project_root.join(&p.path)) == real
                 });
             }
             AssetKind::Mcp => {

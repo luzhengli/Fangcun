@@ -1857,6 +1857,9 @@ impl Kernel {
             let (mut manifest, seed) = if from_existing {
                 let inferred = crate::resolver::infer_project(&input, &sources, &library)?;
                 notes.extend(inferred.notes);
+                if inferred.blocked {
+                    builder.block();
+                }
                 migrate = inferred.secrets;
                 (inferred.manifest, Some(inferred.seed))
             } else {
@@ -2261,7 +2264,12 @@ impl Kernel {
             let original_lock = lock.clone();
             let mut edited = crate::manifest::apply_edits(origin, &text, edits)?;
             // 升级（6.3「可更新」）：pin 的项改清单，锁换到上游那一版。
-            let assets: Vec<String> = upgrades.iter().map(|(a, _)| (*a).clone()).collect();
+            let mut assets: Vec<String> = Vec::new();
+            for (asset, _) in &upgrades {
+                if !assets.contains(asset) {
+                    assets.push((*asset).clone());
+                }
+            }
             let outcome = self.upgrade_lock(
                 &mut builder,
                 project_root,
@@ -2309,18 +2317,26 @@ impl Kernel {
         self.sync_into(&mut builder, &project, &lock, &library, &sources, &[])?;
         // 一起升级的其他项目：各自的清单、锁、同步，各留一个快照。
         let wanted = crate::scanner::fsutil::canonical(project_root);
+        // 同一个项目的几项合成一次：分开做时后一次从磁盘重读，会盖掉前一次的清单和锁。
+        let mut elsewhere: Vec<(PathBuf, PathBuf, Vec<String>)> = Vec::new();
         for (asset, others) in &upgrades {
             for other in *others {
                 let root = PathBuf::from(&other.0);
-                if crate::scanner::fsutil::canonical(&root) == wanted {
+                let real = crate::scanner::fsutil::canonical(&root);
+                if real == wanted {
                     continue;
                 }
-                let assets = [(*asset).clone()];
-                let outcome =
-                    self.upgrade_project(&mut builder, &root, &assets, &library, &sources)?;
-                upgraded += outcome.rows.len();
-                skipped.extend(outcome.skipped);
+                match elsewhere.iter_mut().find(|(r, ..)| *r == real) {
+                    Some((.., assets)) if assets.contains(asset) => {}
+                    Some((.., assets)) => assets.push((*asset).clone()),
+                    None => elsewhere.push((real, root, vec![(*asset).clone()])),
+                }
             }
+        }
+        for (_, root, assets) in &elsewhere {
+            let outcome = self.upgrade_project(&mut builder, root, assets, &library, &sources)?;
+            upgraded += outcome.rows.len();
+            skipped.extend(outcome.skipped);
         }
         if upgraded == 0 && !upgrades.is_empty() && upgrades.len() == edits.len() {
             return Err(Error::Blocked(format!(

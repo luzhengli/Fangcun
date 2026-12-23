@@ -9,18 +9,18 @@ mod collect;
 pub mod fsutil;
 mod usage;
 
-pub(crate) use checkup::only_tool;
 pub use checkup::{
     CheckupProgress, CheckupReport, Facts, Finding, FindingCategory, FindingLocation,
     FindingStatus, FindingTarget, GROUP_MIN, GlobalGroup, LocationTone, common_prefix_label,
     diagnose, finding_ready, format_k, group_global_skills, looks_like_secret, mark_handled,
     short_hash,
 };
+pub(crate) use checkup::{forget_missing_projects, only_tool};
 pub use collect::{
     Collected, InstructionFile, LockInfo, McpEntry, McpOff, ObservedEntry, Reach, SkillCopy,
     SwitchRule, collect, read_locks,
 };
-pub(crate) use collect::{ScanContext, collect_with_ctx, requirement_met};
+pub(crate) use collect::{ScanContext, collect_with_ctx, read_locks_with_ctx, requirement_met};
 pub use usage::{
     ProjectActivity, USAGE_WINDOW_DAYS, UsageCache, UsageKey, UsageStats, collect_usage,
     collect_usage_with_cache, project_root,
@@ -134,7 +134,9 @@ fn scan_with_usage(
     dir_hashes: Arc<DirHashCache>,
     scanned_at: Timestamp,
 ) -> Scan {
-    let locks = read_locks(adapters.iter(), home);
+    // 阶段 1：轻量收集目录结构与配置（延迟目录哈希，同一配置文件整轮只解析一次）。
+    let ctx = ScanContext::deferred(dir_hashes);
+    let locks = read_locks_with_ctx(adapters.iter(), home, &ctx);
 
     let mut projects: Vec<ProjectInfo> = usage
         .projects
@@ -170,8 +172,6 @@ fn scan_with_usage(
         .iter()
         .filter(|a| a.tool.support == SupportLevel::Full)
         .collect();
-    // 阶段 1：轻量收集目录结构与配置（延迟目录哈希，同一配置文件整轮只解析一次）。
-    let ctx = ScanContext::deferred(dir_hashes);
     let mut global = BTreeMap::new();
     for adapter in adapters.iter() {
         global.insert(

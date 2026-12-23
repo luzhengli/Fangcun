@@ -11,7 +11,7 @@ use std::sync::{Arc, RwLock};
 
 use super::fsutil::{
     DirHashCache, canonical, frontmatter, frontmatter_value, hash_bytes, link_target,
-    list_files_with_depth, lookup, read_config,
+    list_files_reporting, lookup, read_config,
 };
 use crate::adapter::{
     Adapter, FileFormat, IncludeSyntax, InstructionLocation, LockFormat, McpLocation,
@@ -268,8 +268,9 @@ pub struct McpEntry {
     pub args: Vec<String>,
     /// 环境变量的名字与值。值只在内核里用来检查明文密钥，不出内核。
     pub env: Vec<(String, String)>,
-    /// HTTP 请求头的名字与值（Antigravity 远程 MCP）。值只在内核里检查明文密钥，不出内核。
-    pub headers: Vec<(String, String)>,
+    /// HTTP 请求头所在的表（`headers` 或 `http_headers`）、名字与值。值只在内核里检查明文密钥，
+    /// 不出内核。
+    pub headers: Vec<(&'static str, String, String)>,
     /// `oauth.clientSecret` 明文值（仅内核内部检测，用 `SecretValue` 包装防止 Debug 泄漏）。
     pub oauth_client_secret: Option<SecretValue>,
     pub url: Option<String>,
@@ -300,9 +301,9 @@ impl McpEntry {
                 out.push((format!("env.{name}"), name.clone()));
             }
         }
-        for (name, value) in &self.headers {
+        for (table, name, value) in &self.headers {
             if looks_like_secret_in_container("headers", name, value) {
-                out.push((format!("headers.{name}"), name.clone()));
+                out.push((format!("{table}.{name}"), name.clone()));
             }
         }
         if let Some(secret) = &self.oauth_client_secret
@@ -443,6 +444,16 @@ impl Reach<'_> {
 
 /// 读全部适配器声明的锁文件。
 pub fn read_locks<'a>(adapters: impl Iterator<Item = &'a Adapter>, home: &Path) -> Vec<LockInfo> {
+    let ctx = ScanContext::immediate(Arc::new(DirHashCache::new()));
+    read_locks_with_ctx(adapters, home, &ctx)
+}
+
+/// 同 [`read_locks`]，读不出来的锁文件记进 `ctx`。
+pub(crate) fn read_locks_with_ctx<'a>(
+    adapters: impl Iterator<Item = &'a Adapter>,
+    home: &Path,
+    ctx: &ScanContext,
+) -> Vec<LockInfo> {
     let mut locks: Vec<LockInfo> = Vec::new();
     for adapter in adapters {
         for location in &adapter.skills {
@@ -456,7 +467,7 @@ pub fn read_locks<'a>(adapters: impl Iterator<Item = &'a Adapter>, home: &Path) 
             if locks.iter().any(|l| l.path == path) {
                 continue;
             }
-            let Some(value) = read_config(&path, false) else {
+            let Some(value) = ctx.read_config(&path, false) else {
                 continue;
             };
             let sources = match lock.format {
@@ -1167,7 +1178,24 @@ fn read_rules(
     };
     for dir in dirs {
         let mut files = Vec::new();
-        list_files_with_depth(&dir, Path::new(""), &mut files, 0, location.max_depth);
+        list_files_reporting(
+            &dir,
+            Path::new(""),
+            &mut files,
+            0,
+            location.max_depth,
+            &mut |path, error| {
+                // 打不开的目录，或指不到东西的规则文件软链。
+                if path == dir
+                    || path.is_dir()
+                    || path
+                        .extension()
+                        .is_some_and(|e| e == location.extension.as_str())
+                {
+                    ctx.mark_read_error(path, error);
+                }
+            },
+        );
         files.sort();
         for rel in files.into_iter().filter(|f| {
             f.extension()
@@ -1534,9 +1562,17 @@ fn read_mcp(
         // Codex 的静态请求头写在 `http_headers`。
         let headers = ["headers", "http_headers"]
             .into_iter()
-            .filter_map(|table| server.get(table).and_then(|v| v.as_object()))
-            .flatten()
-            .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
+            .flat_map(|table| {
+                server
+                    .get(table)
+                    .and_then(|v| v.as_object())
+                    .into_iter()
+                    .flatten()
+                    .map(move |(k, v)| {
+                        let value = v.as_str().unwrap_or_default().to_owned();
+                        (table, k.clone(), value)
+                    })
+            })
             .collect();
         let oauth_client_secret = server
             .pointer("/oauth/clientSecret")

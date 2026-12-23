@@ -25,6 +25,18 @@ pub fn list_files_with_depth(
     depth: u32,
     max_depth: Option<u32>,
 ) {
+    list_files_reporting(dir, rel, out, depth, max_depth, &mut |_, _| {});
+}
+
+/// 同 [`list_files_with_depth`]，打不开的目录和指不到东西的软链交给 `failed`。
+pub(crate) fn list_files_reporting(
+    dir: &Path,
+    rel: &Path,
+    out: &mut Vec<PathBuf>,
+    depth: u32,
+    max_depth: Option<u32>,
+    failed: &mut dyn FnMut(&Path, &std::io::Error),
+) {
     if depth > 8 {
         return;
     }
@@ -33,8 +45,12 @@ pub fn list_files_with_depth(
     {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            failed(dir, &e);
+            return;
+        }
     };
     let descend = max_depth.is_none_or(|limit| depth + 1 < limit);
     for entry in entries.flatten() {
@@ -46,10 +62,14 @@ pub fn list_files_with_depth(
         let rel_path = rel.join(&name);
         if path.is_dir() {
             if descend {
-                list_files_with_depth(&path, &rel_path, out, depth + 1, max_depth);
+                list_files_reporting(&path, &rel_path, out, depth + 1, max_depth, failed);
             }
         } else if path.is_file() {
             out.push(rel_path);
+        } else if entry.file_type().is_ok_and(|t| t.is_symlink())
+            && let Err(e) = fs::metadata(&path)
+        {
+            failed(&path, &e);
         }
     }
 }
