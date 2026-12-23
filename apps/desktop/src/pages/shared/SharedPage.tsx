@@ -42,11 +42,11 @@ const REMOVABLE_STATUS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 能不能写「近 30 天使用」。有使用记录就照写；一条都没有时，只有内核判成「从未使用」的
- * 才写 0——来源未知、停用、覆盖这些状态不代表读到过会话记录。
+ * 能不能写「近 30 天使用」。工具有使用记录时，没有项目触发过就写 0；没有记录时不写 0。
+ * `usedBy` 为空的行（停用、指令文件）不统计使用项目数。
  */
-function knowsUsage(row: GlobalRowExt, usedNames: string[]): boolean {
-  return usedNames.length > 0 || row.status === "never-used";
+function knowsUsage(row: GlobalRowExt, usedNames: string[], hasUsage: boolean): boolean {
+  return usedNames.length > 0 || (hasUsage && row.usedBy !== null);
 }
 
 /** 页签上的数量：没读到不写数字；读失败写「—」，有上次的数就留着并标出这次没读到。 */
@@ -467,7 +467,7 @@ export function SharedPage() {
                         !r.inLibrary &&
                         (r.status === "unknown-source" || r.status === "disabled")
                       ) {
-                        // 没有使用记录可依据：只建议收录，要移出自己勾选。
+                        // 来源未知、停用的项只建议收录，要移出自己勾选。
                         rightAction = adoptButton;
                       } else if (!r.inLibrary) {
                         rightAction =
@@ -525,7 +525,7 @@ export function SharedPage() {
                             <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-tx-3">
                               <StatusDot tone={tone} />
                               <span>{r.summary}</span>
-                              {knowsUsage(r, usedNames) ? (
+                              {knowsUsage(r, usedNames, globalData?.hasUsage === true) ? (
                                 <>
                                   <span>·</span>
                                   <span>

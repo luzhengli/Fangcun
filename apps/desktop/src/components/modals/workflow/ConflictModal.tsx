@@ -67,9 +67,7 @@ export function ConflictModal({
   const unread = toolIds.filter((_, i) => overviews[i]?.isError);
   const unreadError = overviews.find((q) => q.isError)?.error ?? toolsQuery.error;
   const blocked = toolsQuery.isError || unread.length > 0;
-  const noRecords = toolIds.filter((_, i) =>
-    overviews[i]?.data?.rows.some((r) => r.status === "no-usage-data"),
-  );
+  const noRecords = toolIds.filter((_, i) => overviews[i]?.data?.hasUsage === false);
 
   // 在用全局这一份的项目（同一项目只算一次）：接入了的写进它们的清单，其余写不进去。
   const used = new Map<string, ProjectUse>();

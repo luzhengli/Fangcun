@@ -46,9 +46,10 @@ const project = (name: string, extra: Partial<ProjectSummaryExt> = {}): ProjectS
 });
 
 /** 某个工具的全局层：`design` 被这些项目用过。 */
-const overview = (tool: ToolId, users: string[], status = "same-name-conflict") =>
+const overview = (tool: ToolId, users: string[], hasUsage = true) =>
   ({
     tool,
+    hasUsage,
     rows: [
       {
         kind: "skill",
@@ -56,7 +57,7 @@ const overview = (tool: ToolId, users: string[], status = "same-name-conflict") 
         members: ["design"],
         count: 1,
         version: "v1",
-        status,
+        status: "same-name-conflict",
         usage: users.map((name) => ({ name, path: `~/p/${name}`, mark: "used", triggers: 1 })),
       },
     ],
@@ -65,12 +66,12 @@ const overview = (tool: ToolId, users: string[], status = "same-name-conflict") 
 function open(
   usage: Partial<Record<ToolId, string[] | Error>>,
   projects: ProjectSummaryExt[],
-  status: Partial<Record<ToolId, string>> = {},
+  hasUsage: Partial<Record<ToolId, boolean>> = {},
 ) {
   vi.spyOn(kernel, "globalOverview").mockImplementation(async (tool) => {
     const found = usage[tool] ?? [];
     if (found instanceof Error) throw found;
-    return overview(tool, found, status[tool]);
+    return overview(tool, found, hasUsage[tool]);
   });
   vi.spyOn(kernel, "projects").mockResolvedValue(projects);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -150,7 +151,9 @@ describe("同名冲突：移出全局会影响哪些项目", () => {
   });
 
   it("某个工具没有使用记录时写明名单不含它", async () => {
-    open({}, [project("demo")], { codex: "no-usage-data" });
+    // 全局层的行全是同名冲突：行状态盖过了「没有使用数据」，只有内核给的 `hasUsage` 说得清。
+    open({}, [project("demo")], { codex: false });
     expect(await screen.findByText(/Codex 没有近 30 天的使用记录/)).toBeInTheDocument();
+    expect(dialog()).not.toHaveTextContent("Claude Code 没有近 30 天的使用记录");
   });
 });
