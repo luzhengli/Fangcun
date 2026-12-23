@@ -5,6 +5,7 @@ mod w1c_common;
 use std::fs;
 use std::os::unix::fs::symlink;
 
+use fangcun_core::journal::RecordFilter;
 use fangcun_core::model::SyncMode;
 use w1c_common::*;
 
@@ -12,7 +13,6 @@ const CLAUDE: &str = "\"claude-code\"";
 
 /// C-02：目标是指向本地仓库的软链时，换掉软链本身，软链指向的内容逐字节不变。
 #[test]
-#[ignore = "需要 materializer/mod.rs 按 check_below 检查软链下面的路径"]
 fn vendor_sync_replaces_symlink_to_local_repo_without_touching_it() {
     let f = Fixture::new("c02");
     let repo = f.base.join("skill-repo");
@@ -39,6 +39,18 @@ fn vendor_sync_replaces_symlink_to_local_repo_without_touching_it() {
     assert!(!is_symlink(&target));
     assert!(target.join("notes.md").is_file());
     assert_eq!(tree(&repo.join("tdd")), before);
+    let files = tree(&target);
+
+    // 回滚把软链放回去，再撤销这次回滚又换成实体目录，软链指向的内容始终不变。
+    for linked in [true, false, true, false] {
+        let latest = kernel.log(&RecordFilter::default()).unwrap()[0].id.clone();
+        let undo = kernel.plan_rollback_record(&latest).unwrap();
+        assert!(!undo.blocked, "{:?}", undo.notes);
+        kernel.apply(&undo).unwrap();
+        assert_eq!(is_symlink(&target), linked);
+        assert_eq!(tree(&repo.join("tdd")), before);
+    }
+    assert_eq!(tree(&target), files);
 
     // 中间目录是指向仓库外的软链时照样拒绝。
     let outside = f.base.join("outside");

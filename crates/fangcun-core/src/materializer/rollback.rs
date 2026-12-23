@@ -192,6 +192,17 @@ pub fn plan(
             }
         }
 
+        // 现在是软链或文件、这次要还原成目录的路径：里面的东西按它自身的位置判断范围（C-02）。
+        let relinked: Vec<&Path> = snapshot
+            .entries
+            .iter()
+            .zip(&currents)
+            .filter(|(entry, cur)| {
+                entry.state == Saved::Dir && !matches!(cur, Saved::Dir | Saved::Absent)
+            })
+            .map(|(entry, _)| entry.path.as_path())
+            .collect();
+
         for (entry, current) in snapshot.entries.iter().zip(currents).rev() {
             let path = &entry.path;
             if builder.touches(path) || retained_dirs.contains(path.as_path()) {
@@ -214,7 +225,12 @@ pub fn plan(
                 continue;
             }
             // QA-03 防线：在出回滚预览阶段就校验写入范围，绝不允许亮起可点击的回滚计划却在 apply 时炸 out-of-scope。
-            let in_scope = if entry.state == Saved::Dir && current == Saved::Absent {
+            let above = relinked
+                .iter()
+                .find(|dir| path.as_path() != **dir && path.starts_with(dir));
+            let in_scope = if let Some(dir) = above {
+                scope_guard.check_below(dir, path).is_ok()
+            } else if entry.state == Saved::Dir && current == Saved::Absent {
                 scope_guard.check_create_dir(path).is_ok()
             } else {
                 scope_guard.check(path).is_ok()

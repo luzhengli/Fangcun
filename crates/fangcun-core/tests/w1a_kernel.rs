@@ -541,3 +541,23 @@ fn a_permission_failure_says_the_disk_is_unchanged() {
     assert!(!message.contains("部分回退"), "{message}");
     assert_eq!(tree(&f.proj), before);
 }
+
+/// 全新机器：`~/.fangcun` 还不存在时，第一次登记就要成功，并且能回滚。
+#[test]
+fn the_first_write_on_a_fresh_machine_succeeds() {
+    let f = fixture("fresh");
+    fs::remove_dir_all(f.user_home.join(".fangcun")).unwrap();
+    write(&f.proj.join("AGENTS.md"), "# 规则\n");
+    // 命令行来源：顺带的扫描不记体检。桌面应用会先记一条，那时目录已经在了。
+    let k = kernel(&f).with_origin(fangcun_core::journal::Trigger::Cli);
+    let plan = k.plan_init(&f.proj, true, None).unwrap();
+    let own: Vec<_> = fs::read_dir(f.user_home.join(".fangcun"))
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(own.is_empty(), "预览阶段写了 {own:?}");
+    k.apply(&plan).unwrap();
+    assert!(f.proj.join("fangcun.toml").is_file());
+    k.apply(&k.plan_rollback(&f.proj, SnapshotId(1)).unwrap())
+        .unwrap();
+    assert!(!f.proj.join("fangcun.toml").exists());
+}

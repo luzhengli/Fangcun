@@ -1028,7 +1028,15 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
             continue;
         }
         let creates_dir = action.before == State::Absent && action.after == After::Dir;
-        let target = if action.implied {
+        // 上级是这份计划里从软链换成的目录：按软链自身的位置判断，不跟进它现在指向的地方（C-02）。
+        let above = replaced
+            .iter()
+            .rev()
+            .find(|(dir, _)| action.implied && action.path != *dir && action.path.starts_with(dir))
+            .cloned();
+        let target = if let Some((dir, _)) = &above {
+            scope.check_below(dir, &action.path)?
+        } else if action.implied {
             scope
                 .check_create_dir(&action.path)
                 .or_else(|_| scope.check(&action.path))?
@@ -1042,12 +1050,7 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
             Target::Project(root) => SnapshotScope::Project(root),
             Target::Global => SnapshotScope::Global,
         };
-        let inherited = replaced
-            .iter()
-            .rev()
-            .find(|(dir, _)| action.implied && action.path.starts_with(dir))
-            .map(|(_, group)| group.clone());
-        let group = inherited.unwrap_or(group);
+        let group = above.map_or(group, |(_, group)| group);
         if replaces {
             replaced.push((&action.path, group.clone()));
         }
@@ -1056,7 +1059,12 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
 
     // 2. 核对：出计划之后磁盘变了，让调用方重新出计划。
     for action in body.actions.iter().filter(|a| !a.implied) {
-        if State::read(&action.path)? != action.before {
+        let now = State::read(&action.path)?;
+        // 要建的目录已经有人建好了（拿写锁时就会建 `~/.fangcun`）：结果一样，不算过期。
+        // 里面的文件各有各的核对。
+        let already_there =
+            action.before == State::Absent && action.after == After::Dir && now == State::Dir;
+        if now != action.before && !already_there {
             return Err(Error::StalePlan(action.path.clone()));
         }
     }
