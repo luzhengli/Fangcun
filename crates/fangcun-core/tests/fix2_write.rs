@@ -657,3 +657,72 @@ fn the_checkup_reports_a_codex_oauth_token() {
     assert!(shown.contains("oauth.refreshToken"), "体检应报出");
     assert_hidden("体检报告", &shown);
 }
+
+// ───────────── 8：活动记录写不进时一个文件都不写 ─────────────
+
+fn lockable(name: &str) -> (b::Fixture, fangcun_core::Kernel, ChangePlan) {
+    let f = b::fixture(name);
+    let k = b::kernel(&f);
+    b::write(
+        &f.proj.join("fangcun.toml"),
+        &b::manifest("vendor", b::HARNESS),
+    );
+    let plan = k.plan_lock(&f.proj).unwrap();
+    (f, k, plan)
+}
+
+fn assert_nothing_written(f: &b::Fixture) {
+    assert!(!f.proj.join("fangcun.lock").exists());
+    assert!(!f.home.snapshots_dir().exists());
+}
+
+#[test]
+fn a_read_only_journal_file_stops_the_apply() {
+    let (f, k, plan) = lockable("f2-8-file");
+    let records = f.home.journal_dir().join("records.jsonl");
+    b::write(&records, "");
+    with_mode(&records, 0o444, || k.apply(&plan).unwrap_err());
+    assert_nothing_written(&f);
+    assert_eq!(b::read(&records), "");
+}
+
+#[test]
+fn a_read_only_journal_directory_stops_the_first_apply() {
+    let (f, k, plan) = lockable("f2-8-dir");
+    let journal = f.home.journal_dir();
+    fs::create_dir_all(&journal).unwrap();
+    with_mode(&journal, 0o555, || k.apply(&plan).unwrap_err());
+    assert_nothing_written(&f);
+    assert_eq!(names(&journal), Vec::<String>::new());
+    // 改回可写后照常写，记录落了盘。
+    k.apply(&k.plan_lock(&f.proj).unwrap()).unwrap();
+    assert_eq!(names(&journal), ["records.jsonl"]);
+}
+
+// ───────────── 9：记录读不了和没有记录分开 ─────────────
+
+#[test]
+fn a_journal_that_became_unreadable_is_not_served_from_the_cache() {
+    let (f, k, plan) = lockable("f2-9-file");
+    k.apply(&plan).unwrap();
+    assert_eq!(k.log(&Default::default()).unwrap().len(), 1);
+    let records = f.home.journal_dir().join("records.jsonl");
+    let read = with_mode(&records, 0o000, || k.log(&Default::default()));
+    assert!(matches!(read, Err(Error::Io { .. })), "{read:?}");
+    assert_eq!(k.log(&Default::default()).unwrap().len(), 1);
+}
+
+#[test]
+fn a_journal_directory_that_turns_unreadable_is_not_an_empty_journal() {
+    let f = b::fixture("f2-9-dir");
+    let k = b::kernel(&f);
+    let journal = f.home.journal_dir();
+    fs::create_dir_all(&journal).unwrap();
+    assert!(k.log(&Default::default()).unwrap().is_empty());
+    let read = with_mode(&journal, 0o000, || k.log(&Default::default()));
+    assert!(matches!(read, Err(Error::Io { .. })), "{read:?}");
+    // 目录被换成了普通文件。
+    fs::remove_dir(&journal).unwrap();
+    fs::write(&journal, "x").unwrap();
+    assert!(k.log(&Default::default()).is_err());
+}

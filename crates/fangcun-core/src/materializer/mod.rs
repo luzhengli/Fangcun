@@ -1053,8 +1053,8 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
         ));
     }
 
-    // 记不进活动记录的写入撤不回来：记录读不了时一个文件都不写。
-    ctx.journal.ensure_readable().map_err(unchanged)?;
+    // 记不进活动记录的写入撤不回来：记录读不了、写不进时一个文件都不写。
+    ctx.journal.ensure_writable().map_err(unchanged)?;
     // 索引最后才记（见 3.6），坏了的要在写之前发现。
     if !body.ingests.is_empty() {
         crate::library::Library::open(ctx.home)
