@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use fangcun_core::Kernel;
 use fangcun_core::model::{ContentHash, Scope, SyncMode, ToolId};
 use fangcun_core::resolver::mcp_command;
-use fangcun_core::scanner::{Finding, McpEntry};
+use fangcun_core::scanner::{Finding, FindingStatus, McpEntry};
 use w1c_common as c;
 
 const CLAUDE: &str = "\"claude-code\"";
@@ -327,4 +327,60 @@ fn eject_uses_the_writable_spelling_of_an_aliased_global_directory() {
         assert!(!c::is_symlink(&link), "{alias}");
         assert!(c::read(&link.join("SKILL.md")).contains("body"));
     }
+}
+
+// ───────────── 6：逐个服务迁移密钥时的进度 ─────────────
+
+#[test]
+fn migrating_one_server_at_a_time_keeps_a_single_secret_finding() {
+    let f = c::Fixture::new("f2-one-server");
+    let root = f.project("demo", CLAUDE, SyncMode::Link);
+    c::write(
+        &root.join(".mcp.json"),
+        &format!(
+            "{{\"mcpServers\":{{\"github\":{{\"command\":\"npx\",\"env\":{{\"API_TOKEN\":\"{FAKE}\"}}}},\
+             \"slack\":{{\"command\":\"npx\",\"env\":{{\"SLACK_TOKEN\":\"{FAKE}-two\"}}}}}}}}"
+        ),
+    );
+    let k = f.kernel(&[&root]);
+    let secrets = |k: &Kernel| {
+        let report = k.doctor().unwrap();
+        let found: Vec<Finding> = report
+            .findings
+            .into_iter()
+            .filter(|x| x.id.starts_with("secret:"))
+            .collect();
+        (found, report.progress)
+    };
+    let (before, progress) = secrets(&k);
+    assert_eq!(before.len(), 1);
+    let total = progress.total;
+
+    let migrate = |server: &str| {
+        let id = format!("secret:mcp:{}:{server}", root.display());
+        k.apply(&k.plan_secret_migrate(&id, &[]).unwrap())
+            .unwrap()
+            .record
+    };
+    migrate("github");
+    let (found, progress) = secrets(&k);
+    let ids: Vec<&str> = found.iter().map(|x| x.id.as_str()).collect();
+    assert_eq!(ids, ["secret:mcp"], "只有待处理那一条");
+    assert_eq!(found[0].status, FindingStatus::Pending);
+    assert_eq!((progress.total, progress.handled), (total, 0));
+
+    let last = migrate("slack");
+    let (found, progress) = secrets(&k);
+    let ids: Vec<&str> = found.iter().map(|x| x.id.as_str()).collect();
+    assert_eq!(ids, ["secret:mcp"], "迁完以后还是一条");
+    assert_eq!(found[0].status, FindingStatus::Resolved);
+    assert_eq!(found[0].record.as_deref(), Some(last.as_str()));
+    assert_eq!((progress.total, progress.handled), (total, 1));
+
+    // 撤销最后一次，这一条回到待处理。
+    k.apply(&k.plan_rollback_record(&last).unwrap()).unwrap();
+    let (found, progress) = secrets(&k);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].status, FindingStatus::Pending);
+    assert_eq!(progress.handled, 0);
 }

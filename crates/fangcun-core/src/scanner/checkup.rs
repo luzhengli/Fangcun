@@ -375,6 +375,13 @@ pub fn mark_handled(report: &mut CheckupReport, records: &[crate::journal::Recor
         let Some(id) = record.finding.as_deref() else {
             continue;
         };
+        // 项目页逐个服务迁密钥的记录（`secret:…`）和体检的一键迁移是同一条发现：还有待处理的
+        // 就不另列，迁完了只补一条，带最后那次的撤销入口。
+        let id = if id.starts_with("secret:") {
+            "secret:mcp"
+        } else {
+            id
+        };
         if record.status != crate::journal::RecordStatus::Applied
             || report.findings.iter().any(|f| f.id == id)
         {
