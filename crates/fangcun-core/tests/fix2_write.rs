@@ -225,6 +225,35 @@ fn syncing_an_upstream_case_only_rename_keeps_the_files() {
     assert_eq!(b::read(&copy.join("sub/Deep/leaf.txt")), "leaf\n");
 }
 
+#[test]
+fn promote_can_swap_a_file_and_a_directory_across_a_case_change() {
+    let (f, k) = cased("f2-2-swap");
+    b::write(&f.mine.join("harness/Plain"), "plain\n");
+    b::commit_all(&f.mine, "plain");
+    k.apply(&k.plan_lock(&f.proj).unwrap()).unwrap();
+    k.apply(&k.plan_sync(&f.proj).unwrap()).unwrap();
+    let copy = f.proj.join(".agents/skills/harness");
+    fs::remove_dir_all(copy.join("Sub")).unwrap();
+    b::write(&copy.join("sub"), "now a file\n");
+    fs::remove_file(copy.join("Plain")).unwrap();
+    b::write(&copy.join("plain/inner.txt"), "now a directory\n");
+    let plan = k
+        .plan_drift(&f.proj, "harness", DriftChoice::Promote)
+        .unwrap();
+    k.apply(&plan).unwrap();
+    let source = f.mine.join("harness");
+    assert_eq!(b::read(&source.join("sub")), "now a file\n");
+    assert_eq!(
+        b::read(&source.join("plain/inner.txt")),
+        "now a directory\n"
+    );
+    let found = names(&source);
+    for name in ["plain", "sub"] {
+        assert!(found.contains(&name.to_owned()), "{found:?}");
+    }
+    assert!(!found.contains(&"Sub".to_owned()) && !found.contains(&"Plain".to_owned()));
+}
+
 // ───────────── 3：拷入仓库时的软链上级与可执行位 ─────────────
 
 fn takeover(name: &str, prepare: impl Fn(&Path)) -> std::path::PathBuf {

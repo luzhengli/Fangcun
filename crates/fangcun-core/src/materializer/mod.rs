@@ -1090,12 +1090,10 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
             .rev()
             .find(|(dir, _)| action.implied && action.path != *dir && action.path.starts_with(dir))
             .cloned();
+        // 只改大小写的改名里被顶掉旧名的那些也标着 `implied`：写文件照常过 `check`，不借
+        // 建目录的放行。
         let target = if let Some((dir, _)) = &above {
             scope.check_below(dir, &action.path)?
-        } else if action.implied {
-            scope
-                .check_create_dir(&action.path)
-                .or_else(|_| scope.check(&action.path))?
         } else if creates_dir {
             scope.check_create_dir(&action.path)?
         } else {
