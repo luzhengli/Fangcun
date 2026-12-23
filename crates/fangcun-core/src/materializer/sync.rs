@@ -997,6 +997,16 @@ impl Run<'_, '_> {
                     self.new.keys.push(owned.clone());
                     continue;
                 }
+                // 远程服务（url）迁移密钥时写的个人层条目：清单里声明不了远程服务，
+                // 提交的配置里还有它就留着，删了会连不上。
+                let migrated_remote = owned
+                    .secrets
+                    .keys()
+                    .any(|k| k.starts_with("headers.") || k.starts_with("oauth."));
+                if is_target && migrated_remote && committed_has(adapter, input.root, name) {
+                    self.new.keys.push(owned.clone());
+                    continue;
+                }
                 if pending.doc.remove(&key_path, name) {
                     rows.push(format!("删除键 {shown}.{name}（本机个人层）"));
                 }
@@ -1521,6 +1531,32 @@ impl ProjectMcpFile {
         };
         (server, dropped)
     }
+}
+
+/// 这个工具提交进仓库的 MCP 配置里还有没有叫 `name` 的服务。
+fn committed_has(adapter: &crate::adapter::Adapter, root: &Path, name: &str) -> bool {
+    adapter
+        .mcp
+        .iter()
+        .filter(|l| l.scope == Scope::Project)
+        .any(|location| {
+            let Ok(text) = std::fs::read_to_string(root.join(&location.file)) else {
+                return false;
+            };
+            match ConfigDoc::parse(location.format, Some(&text)) {
+                Ok(ConfigDoc::Json(doc)) => location
+                    .key
+                    .iter()
+                    .try_fold(&doc, |node, key| node.get(key))
+                    .is_some_and(|servers| servers.get(name).is_some()),
+                Ok(ConfigDoc::Toml(doc)) => location
+                    .key
+                    .iter()
+                    .try_fold(doc.as_item(), |node, key| node.get(key))
+                    .is_some_and(|servers| servers.get(name).is_some()),
+                Err(_) => false,
+            }
+        })
 }
 
 /// 键路径里的 `{project}` 换成项目根目录。

@@ -1,6 +1,8 @@
 //! 明文密钥一键合规迁移（§6.1 #13、Blocker-4、规则 9）：
 //! 把已提交项目 MCP 配置文件（`.mcp.json`、`.codex/config.toml`、`.agents/mcp_config.json`）中的
-//! 明文密钥（涵盖 `env`、`headers`、`oauth.clientSecret`）迁入本机钥匙串，并在提交配置中改为引用或移除。
+//! 明文密钥（涵盖 `env`、`headers`、`http_headers`、`oauth.clientSecret`）迁入本机钥匙串，并在提交配置中
+//! 改为引用。只改适配器声明了能引用环境变量的字段（`reference-containers`、`env-forward`）；
+//! 其余字段一个字不动，计划里列为「需要手动处理」。方寸从不删掉让服务能连上的字段。
 //!
 //! 安全红线：
 //! - 严守规则 9：密钥明文值全程留在 Rust 进程内，绝不过 IPC、日志、快照或 `Change.diff`。
@@ -8,8 +10,9 @@
 //!   或显式确认不可撤销地覆写现有钥匙串条目。
 //! - 未接入项目：通过 `builder.registers(root)` 同笔原子完成项目接入 + 写清单/锁 + 迁入钥匙串 +
 //!   写 Claude Code 个人层 `~/.claude.json`，确保 MCP 不断连、绝不撞 `OutOfScope`。
-//! - 工具差异诚实告知：Claude Code 写 `${VAR}` + 个人层 `~/.claude.json`；Codex 写 `env_vars` 并提示终端导出；
-//!   Antigravity 普通配置不支持环境变量展开，移除明文后诚实引导改用 OAuth 或本机全局手动配置。
+//! - 工具差异照实说：Claude Code 写 `${VAR}` + 个人层 `~/.claude.json`（整条原样）；Codex 的 `env`
+//!   写 `env_vars` 并提示终端导出；Antigravity 没有引用写法，全部列为手动处理。
+//! - 快照不能带明文：要改写的文件里这次不动的明文，一并备份进钥匙串，快照里换占位。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -22,7 +25,7 @@ use ts_rs::TS;
 use super::PlanBuilder;
 use super::ledger::{KeyKind, Ledger, OwnedKey};
 use super::sync::ConfigDoc;
-use crate::adapter::{Adapter, AdapterRegistry, FileFormat};
+use crate::adapter::{Adapter, AdapterRegistry, EnvReference, FileFormat};
 use crate::model::{PlanNote, Scope, Timestamp, ToolId};
 use crate::paths::FangcunHome;
 use crate::registry::RegisteredProject;
@@ -74,7 +77,8 @@ pub struct SecretRefOverride {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SecretFieldKind {
     Env(String),
-    Header(String),
+    /// 请求头所在的键（`headers` 或 Codex 的 `http_headers`）和头名。
+    Header(&'static str, String),
     OauthClientSecret,
 }
 
@@ -82,17 +86,86 @@ impl SecretFieldKind {
     fn label(&self) -> String {
         match self {
             Self::Env(v) => format!("env.{v}"),
-            Self::Header(h) => format!("headers.{h}"),
+            Self::Header(table, h) => format!("{table}.{h}"),
             Self::OauthClientSecret => "oauth.clientSecret".to_owned(),
+        }
+    }
+
+    /// 适配器 `reference-containers` 里对应的名字。
+    fn container(&self) -> &str {
+        match self {
+            Self::Env(_) => "env",
+            Self::Header(table, _) => table,
+            Self::OauthClientSecret => "oauth.clientSecret",
         }
     }
 
     fn slug(&self) -> &str {
         match self {
             Self::Env(v) => v.as_str(),
-            Self::Header(h) => h.as_str(),
+            Self::Header(_, h) => h.as_str(),
             Self::OauthClientSecret => "oauth-client-secret",
         }
+    }
+}
+
+/// 这个工具的这个字段能怎么处理。
+enum Handling<'a> {
+    /// 字段里写环境变量引用。
+    Reference(&'a EnvReference),
+    /// 从 `env` 里拿掉，改成按名字转发（Codex 的 `env_vars`）。
+    Forward(&'a str),
+    /// 适配器没有声明引用能力：文件不动。
+    Manual,
+}
+
+/// 只认适配器声明的能力，没声明的一律当作不支持（K-22）。
+fn handling<'a>(adapter: Option<&'a Adapter>, field: &SecretFieldKind) -> Handling<'a> {
+    let Some(fields) = adapter.and_then(|a| a.mcp_fields.as_ref()) else {
+        return Handling::Manual;
+    };
+    if let Some(reference) = &fields.env_reference
+        && fields
+            .reference_containers
+            .iter()
+            .any(|c| c == field.container())
+    {
+        return Handling::Reference(reference);
+    }
+    match (&fields.env_forward, field) {
+        (Some(forward), SecretFieldKind::Env(_)) => Handling::Forward(forward),
+        _ => Handling::Manual,
+    }
+}
+
+fn tool_label(adapter: Option<&Adapter>, tool: &ToolId) -> String {
+    adapter.map_or_else(|| tool.as_str().to_owned(), |a| a.tool.name.clone())
+}
+
+fn manual_reason(tool: &str, field: &SecretFieldKind) -> String {
+    format!(
+        "需要手动处理：{tool} 没有声明 {} 能引用环境变量，方寸不改 {}",
+        field.container(),
+        field.label()
+    )
+}
+
+/// 请求头改成引用时用的变量名：从钥匙串引用名来。
+fn variable_name(ref_name: &str) -> String {
+    let name: String = ref_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{name}")
+    } else {
+        name
     }
 }
 
@@ -106,9 +179,54 @@ struct SecretHit {
     command: Option<String>,
     args: Vec<String>,
     all_env: Vec<(String, String)>,
+    /// JSON 配置里这个服务改动前的整条，写个人层时照抄。
+    original: Option<Value>,
     tool: ToolId,
     field: SecretFieldKind,
     value: SecretValue,
+}
+
+/// 从哪里进来的，决定处理哪些服务。
+enum Filter<'a> {
+    All,
+    /// `secret:mcp:<项目根>:<服务名>`：项目页某一行。
+    Server {
+        root: &'a str,
+        name: &'a str,
+    },
+    /// `secret:<服务名>`，后面带 `:<字段>` 时也按整个服务处理：只迁服务里的一个变量，
+    /// 清单声明会漏掉其余变量，下次同步会把它们删掉。
+    Named(&'a str),
+}
+
+impl<'a> Filter<'a> {
+    fn parse(finding_id: &'a str) -> Self {
+        let Some(rest) = finding_id
+            .strip_prefix("secret:")
+            .filter(|rest| !rest.is_empty() && *rest != "mcp")
+        else {
+            return Self::All;
+        };
+        match rest.strip_prefix("mcp:").and_then(|r| r.rsplit_once(':')) {
+            Some((root, name)) => Self::Server { root, name },
+            None => Self::Named(rest),
+        }
+    }
+
+    fn server(&self, root: &Path, server: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Server { root: wanted, name } => {
+                *name == server && canonical(Path::new(wanted)) == canonical(root)
+            }
+            Self::Named(wanted) => {
+                *wanted == server
+                    || wanted
+                        .strip_prefix(server)
+                        .is_some_and(|rest| rest.starts_with(':'))
+            }
+        }
+    }
 }
 
 /// 扫描并按 `(规范文件路径, 配置键, 字段路径)` 去重收集项目提交配置里的全部明文密钥（QA-11、B09、B10）。
@@ -120,9 +238,7 @@ fn collect_hits_live(
     adapters: &AdapterRegistry,
     finding_id: &str,
 ) -> (Vec<SecretHit>, BTreeMap<PathBuf, (ConfigDoc, String)>) {
-    let filter_sub = finding_id
-        .strip_prefix("secret:")
-        .filter(|rest| !rest.is_empty() && *rest != "mcp");
+    let filter = Filter::parse(finding_id);
 
     let mut seen: BTreeSet<(PathBuf, String, String)> = BTreeSet::new();
     let mut hits = Vec::new();
@@ -141,6 +257,9 @@ fn collect_hits_live(
                 continue;
             };
             for entry in collected.mcp.iter().filter(|m| m.scope == Scope::Project) {
+                if !filter.server(root, &entry.name) {
+                    continue;
+                }
                 // B09：复用与体检报告完全一致的 `.gitignore` 判定。
                 if crate::scanner::fsutil::is_gitignored(root, &entry.file) {
                     continue;
@@ -165,69 +284,18 @@ fn collect_hits_live(
                     continue;
                 };
 
-                // 1. `env` 里的明文（来自实时文件字节，B09/B10）
+                // `env`、请求头、`oauth.clientSecret` 里的明文（护栏 C，值来自实时文件字节，B09/B10）。
+                let mut found: Vec<(SecretFieldKind, &str)> = Vec::new();
                 for (var, val) in &live_server.env {
-                    if !secrets::looks_like_secret_in_container("env", var, val) {
-                        continue;
+                    if secrets::looks_like_secret_in_container("env", var, val) {
+                        found.push((SecretFieldKind::Env(var.clone()), val));
                     }
-                    let field = SecretFieldKind::Env(var.clone());
-                    let field_label = field.label();
-                    if let Some(sub) = filter_sub
-                        && entry.name != sub
-                        && !format!("{}:{}", entry.name, var).contains(sub)
-                    {
-                        continue;
-                    }
-                    if !seen.insert((canon_file.clone(), entry.key.clone(), field_label.clone())) {
-                        continue;
-                    }
-                    hits.push(SecretHit {
-                        id: format!("{}::{}::{}", canon_file.display(), entry.key, field_label),
-                        project_root: root.clone(),
-                        file: entry.file.clone(),
-                        key_path: key_path.clone(),
-                        server: entry.name.clone(),
-                        command: live_server.command.clone(),
-                        args: live_server.args.clone(),
-                        all_env: live_server.env.clone(),
-                        tool: tool_id.clone(),
-                        field,
-                        value: SecretValue::new(val.clone()),
-                    });
                 }
-
-                // 2. `headers` 里的明文（护栏 C、B09/B10）
-                for (h_key, h_val) in &live_server.headers {
-                    if !secrets::looks_like_secret_in_container("headers", h_key, h_val) {
-                        continue;
+                for (table, key, val) in &live_server.headers {
+                    if secrets::looks_like_secret_in_container("headers", key, val) {
+                        found.push((SecretFieldKind::Header(table, key.clone()), val));
                     }
-                    let field = SecretFieldKind::Header(h_key.clone());
-                    let field_label = field.label();
-                    if let Some(sub) = filter_sub
-                        && entry.name != sub
-                        && !format!("{}:{}", entry.name, field_label).contains(sub)
-                    {
-                        continue;
-                    }
-                    if !seen.insert((canon_file.clone(), entry.key.clone(), field_label.clone())) {
-                        continue;
-                    }
-                    hits.push(SecretHit {
-                        id: format!("{}::{}::{}", canon_file.display(), entry.key, field_label),
-                        project_root: root.clone(),
-                        file: entry.file.clone(),
-                        key_path: key_path.clone(),
-                        server: entry.name.clone(),
-                        command: live_server.command.clone(),
-                        args: live_server.args.clone(),
-                        all_env: live_server.env.clone(),
-                        tool: tool_id.clone(),
-                        field,
-                        value: SecretValue::new(h_val.clone()),
-                    });
                 }
-
-                // 3. `oauth.clientSecret` 里的明文（护栏 C、B09/B10）
                 if let Some(secret) = &live_server.oauth_client_secret
                     && secrets::looks_like_secret_in_container(
                         "oauth.clientSecret",
@@ -235,33 +303,27 @@ fn collect_hits_live(
                         secret,
                     )
                 {
-                    let field = SecretFieldKind::OauthClientSecret;
-                    let field_label = field.label();
-                    let matches_sub = filter_sub.is_none_or(|sub| {
-                        entry.name == sub || format!("{}:{}", entry.name, field_label).contains(sub)
-                    });
-                    if matches_sub
-                        && seen.insert((canon_file.clone(), entry.key.clone(), field_label))
-                    {
-                        hits.push(SecretHit {
-                            id: format!(
-                                "{}::{}::{}",
-                                canon_file.display(),
-                                entry.key,
-                                field.label()
-                            ),
-                            project_root: root.clone(),
-                            file: entry.file.clone(),
-                            key_path: key_path.clone(),
-                            server: entry.name.clone(),
-                            command: live_server.command.clone(),
-                            args: live_server.args.clone(),
-                            all_env: live_server.env.clone(),
-                            tool: tool_id.clone(),
-                            field,
-                            value: SecretValue::new(secret.clone()),
-                        });
+                    found.push((SecretFieldKind::OauthClientSecret, secret));
+                }
+                for (field, value) in found {
+                    let label = field.label();
+                    if !seen.insert((canon_file.clone(), entry.key.clone(), label.clone())) {
+                        continue;
                     }
+                    hits.push(SecretHit {
+                        id: format!("{}::{}::{label}", canon_file.display(), entry.key),
+                        project_root: root.clone(),
+                        file: entry.file.clone(),
+                        key_path: key_path.clone(),
+                        server: entry.name.clone(),
+                        command: live_server.command.clone(),
+                        args: live_server.args.clone(),
+                        all_env: live_server.env.clone(),
+                        original: live_server.original.clone(),
+                        tool: tool_id.clone(),
+                        field,
+                        value: SecretValue::new(value.to_owned()),
+                    });
                 }
             }
         }
@@ -273,8 +335,10 @@ struct LiveServerData {
     command: Option<String>,
     args: Vec<String>,
     env: Vec<(String, String)>,
-    headers: Vec<(String, String)>,
+    /// （所在的键，头名，值）。
+    headers: Vec<(&'static str, String, String)>,
     oauth_client_secret: Option<String>,
+    original: Option<Value>,
 }
 
 fn read_live_server(doc: &ConfigDoc, key_path: &[String], server: &str) -> Option<LiveServerData> {
@@ -313,7 +377,9 @@ fn read_live_server(doc: &ConfigDoc, key_path: &[String], server: &str) -> Optio
                 .and_then(Value::as_object)
                 .map(|obj| {
                     obj.iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                        .filter_map(|(k, v)| {
+                            v.as_str().map(|s| ("headers", k.clone(), s.to_owned()))
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
@@ -328,6 +394,7 @@ fn read_live_server(doc: &ConfigDoc, key_path: &[String], server: &str) -> Optio
                 env,
                 headers,
                 oauth_client_secret,
+                original: Some(entry.clone()),
             })
         }
         ConfigDoc::Toml(doc) => {
@@ -369,8 +436,14 @@ fn read_live_server(doc: &ConfigDoc, key_path: &[String], server: &str) -> Optio
                 pairs
             };
             let env = read_table_pairs("env");
-            let mut headers = read_table_pairs("headers");
-            headers.extend(read_table_pairs("http_headers"));
+            let headers = ["headers", "http_headers"]
+                .into_iter()
+                .flat_map(|table| {
+                    read_table_pairs(table)
+                        .into_iter()
+                        .map(move |(k, v)| (table, k, v))
+                })
+                .collect();
             let oauth_client_secret = entry
                 .get("oauth")
                 .and_then(|o| o.get("clientSecret"))
@@ -382,6 +455,7 @@ fn read_live_server(doc: &ConfigDoc, key_path: &[String], server: &str) -> Optio
                 env,
                 headers,
                 oauth_client_secret,
+                original: None,
             })
         }
     }
@@ -406,31 +480,20 @@ fn resolve_location(adapter: &Adapter, entry: &McpEntry) -> (FileFormat, Vec<Str
     (format, key_path)
 }
 
-fn tool_guidance(adapter: Option<&Adapter>, field: &SecretFieldKind) -> String {
-    let Some(adapter) = adapter else {
-        return "移除配置文件里的明文，值存入本机钥匙串".to_owned();
-    };
-    let is_env = matches!(field, SecretFieldKind::Env(_));
-    let has_ref = adapter
-        .mcp_fields
-        .as_ref()
-        .and_then(|f| f.env_reference.as_ref())
-        .is_some();
-    let has_forward = adapter
-        .mcp_fields
-        .as_ref()
-        .and_then(|f| f.env_forward.as_ref())
-        .is_some();
-    let has_personal = adapter.mcp.iter().any(|l| l.scope == Scope::Personal);
-
-    if is_env && has_ref && has_personal {
-        "将改写为环境变量引用并同步写入本机个人配置 ~/.claude.json，MCP 保持不断连".to_owned()
-    } else if is_env && has_forward {
-        "将改写为 env_vars 转发并移除明文；启动 Codex 前请在终端导出该环境变量".to_owned()
-    } else if adapter.tool.id.as_str() == ToolId::ANTIGRAVITY {
-        "Antigravity 普通配置不支持环境变量展开；迁入钥匙串并移除明文后，建议改用远程 OAuth 或在本机全局配置中手动维护".to_owned()
-    } else {
-        "将移除配置文件里的明文并存入本机钥匙串".to_owned()
+fn tool_guidance(adapter: Option<&Adapter>, tool: &ToolId, field: &SecretFieldKind) -> String {
+    let name = tool_label(adapter, tool);
+    let has_personal = adapter.is_some_and(|a| a.mcp.iter().any(|l| l.scope == Scope::Personal));
+    match handling(adapter, field) {
+        Handling::Reference(_) if has_personal => {
+            "将改写为环境变量引用并同步写入本机个人配置 ~/.claude.json，MCP 保持不断连".to_owned()
+        }
+        Handling::Reference(_) => {
+            format!("将改写为环境变量引用；启动 {name} 前请设好这个环境变量")
+        }
+        Handling::Forward(forward) => {
+            format!("将改写为 {forward} 转发并移除明文；启动 {name} 前请在终端导出该环境变量")
+        }
+        Handling::Manual => manual_reason(&name, field),
     }
 }
 
@@ -446,8 +509,11 @@ pub fn inspect_status(
     let (hits, _) = collect_hits_live(scan, adapters, finding_id);
     let mut out = Vec::with_capacity(hits.len());
     for hit in hits {
+        let adapter = adapters.get(&hit.tool);
         let suggested_ref = secrets::reference_name(&hit.server, hit.field.slug());
+        let manual = matches!(handling(adapter, &hit.field), Handling::Manual);
         let (collision, already_stored_same) = match secrets_store.get(&suggested_ref)? {
+            _ if manual => (false, false),
             Some(existing) if existing == hit.value => (false, true),
             Some(_) => (true, false),
             None => (false, false),
@@ -457,7 +523,7 @@ pub fn inspect_status(
             .strip_prefix(&hit.project_root)
             .map(|r| r.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|_| display_path(&hit.file, user_home));
-        let adapter = adapters.get(&hit.tool);
+        let tool_note = tool_guidance(adapter, &hit.tool, &hit.field);
         out.push(SecretFindingItem {
             id: hit.id,
             project_name: crate::scanner::project_name(&hit.project_root),
@@ -470,7 +536,7 @@ pub fn inspect_status(
             suggested_ref,
             collision,
             already_stored_same,
-            tool_note: tool_guidance(adapter, &hit.field),
+            tool_note,
         });
     }
     Ok(out)
@@ -491,7 +557,28 @@ pub struct MigrateInput<'a> {
 pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     let (hits, live_docs) = collect_hits_live(input.scan, input.adapters, input.finding_id);
     if hits.is_empty() {
-        return Err(Error::NotFound("需要迁移的明文密钥配置".to_owned()));
+        return Err(nothing_to_migrate(input));
+    }
+    // 适配器没声明引用能力的字段不动，只在计划里列出来（K-22）。
+    let (hits, manual): (Vec<SecretHit>, Vec<SecretHit>) = hits.into_iter().partition(|hit| {
+        !matches!(
+            handling(input.adapters.get(&hit.tool), &hit.field),
+            Handling::Manual
+        )
+    });
+    for hit in &manual {
+        let name = tool_label(input.adapters.get(&hit.tool), &hit.tool);
+        builder.note(PlanNote::warning(format!(
+            "{}（{} · {}）",
+            manual_reason(&name, &hit.field),
+            display_path(&hit.file, input.user_home),
+            hit.server
+        )));
+    }
+    if hits.is_empty() {
+        builder.block();
+        builder.set_title(format!("{} 处明文密钥需要手动处理", manual.len()));
+        return Ok(());
     }
 
     let override_map: BTreeMap<&str, &SecretRefOverride> =
@@ -509,14 +596,15 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         BTreeMap::new();
     // 收集已写入项目提交配置的 MCP 键，同步进项目台账。
     let mut committed_mcp_keys: BTreeMap<PathBuf, Vec<OwnedKey>> = BTreeMap::new();
-    // 收集需要写入 Claude 个人层 `~/.claude.json` 的服务（按 (project_root, tool_id, server) 分组）。
-    let mut personal_writes: BTreeMap<(PathBuf, ToolId, String), PersonalMcpWrite> =
-        BTreeMap::new();
+    // 收集需要写入 Claude 个人层 `~/.claude.json` 的服务（按 (project_root, tool_id, server) 分组）：
+    // 改动前的整条。
+    let mut personal_writes: BTreeMap<(PathBuf, ToolId, String), Value> = BTreeMap::new();
     // 收集已处理过的密钥名，避免重复 store_secret 冲突。
     let mut planned_secrets: BTreeMap<String, SecretValue> = BTreeMap::new();
     let mut collision_refs: Vec<String> = Vec::new();
-    let mut codex_vars: BTreeSet<String> = BTreeSet::new();
-    let mut agy_servers: BTreeSet<String> = BTreeSet::new();
+    // （工具名，要在终端导出的变量）。
+    let mut forwarded: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut header_vars: BTreeSet<String> = BTreeSet::new();
 
     for hit in &hits {
         let ov = override_map.get(hit.id.as_str()).copied();
@@ -586,58 +674,35 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         }
 
         // 3. 修改已提交的项目配置文件（直接使用步骤 0 实时读取的同一份 `ConfigDoc`，B10）。
+        // 这里只改写引用或改成按名字转发，从不删字段。
         let adapter = input.adapters.get(&hit.tool);
-        let env_ref = adapter
-            .and_then(|a| a.mcp_fields.as_ref())
-            .and_then(|f| f.env_reference.as_ref());
-        let env_forward = adapter
-            .and_then(|a| a.mcp_fields.as_ref())
-            .and_then(|f| f.env_forward.as_deref());
         let has_personal =
             adapter.is_some_and(|a| a.mcp.iter().any(|l| l.scope == Scope::Personal));
 
         if let Some((doc, _orig, rows)) = docs.get_mut(&hit.file) {
-            match &hit.field {
-                SecretFieldKind::Env(var) => {
-                    if let Some(env_ref) = env_ref {
-                        let placeholder = env_ref.render(var);
-                        set_doc_env(doc, &hit.key_path, &hit.server, var, &placeholder);
-                        rows.push(format!("{} 的 {var} 改为环境变量引用", hit.server));
-                    } else if let Some(forward_field) = env_forward {
-                        remove_doc_env_and_forward(
-                            doc,
-                            &hit.key_path,
-                            &hit.server,
-                            var,
-                            forward_field,
-                        );
-                        rows.push(format!("{} 的 {var} 改为 {forward_field} 转发", hit.server));
-                        codex_vars.insert(var.clone());
-                    } else {
-                        remove_doc_env(doc, &hit.key_path, &hit.server, var);
-                        rows.push(format!(
-                            "移除 {} 的明文 {var}（已备份至钥匙串）",
-                            hit.server
-                        ));
-                        agy_servers.insert(hit.server.clone());
-                    }
+            match (handling(adapter, &hit.field), &hit.field) {
+                (Handling::Reference(reference), SecretFieldKind::Env(var)) => {
+                    let placeholder = reference.render(var);
+                    set_doc_value(doc, &hit.key_path, &hit.server, "env", var, &placeholder);
+                    rows.push(format!("{} 的 {var} 改为环境变量引用", hit.server));
                 }
-                SecretFieldKind::Header(header_key) => {
-                    remove_doc_header(doc, &hit.key_path, &hit.server, header_key);
+                (Handling::Reference(reference), SecretFieldKind::Header(table, header)) => {
+                    let var = variable_name(&ref_name);
+                    let placeholder = reference.render(&var);
+                    set_doc_value(doc, &hit.key_path, &hit.server, table, header, &placeholder);
                     rows.push(format!(
-                        "移除 {} 的明文请求头 {header_key}（已备份至钥匙串）",
+                        "{} 的请求头 {header} 改为环境变量引用 {placeholder}",
                         hit.server
                     ));
-                    agy_servers.insert(hit.server.clone());
+                    header_vars.insert(var);
                 }
-                SecretFieldKind::OauthClientSecret => {
-                    remove_doc_oauth_secret(doc, &hit.key_path, &hit.server);
-                    rows.push(format!(
-                        "移除 {} 的明文 oauth.clientSecret（已备份至钥匙串）",
-                        hit.server
-                    ));
-                    agy_servers.insert(hit.server.clone());
+                (Handling::Forward(forward), SecretFieldKind::Env(var)) => {
+                    remove_doc_env_and_forward(doc, &hit.key_path, &hit.server, var, forward);
+                    rows.push(format!("{} 的 {var} 改为 {forward} 转发", hit.server));
+                    forwarded.insert((tool_label(adapter, &hit.tool), var.clone()));
                 }
+                // 能引用的 oauth.clientSecret 还没有哪个工具声明；声明了再写，之前不动文件。
+                _ => {}
             }
         }
 
@@ -685,25 +750,29 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
             }
         }
 
-        // 4. 对于有个人层的工具（Claude Code），把带明文的服务同步写进个人层 `~/.claude.json`，确保 MCP 不断连！
+        // 4. 对于有个人层的工具（Claude Code），把带明文的服务整条写进个人层 `~/.claude.json`
+        // （9.3），同名时个人层优先，MCP 不断连。本机命令启动的服务用不到请求头和 oauth，不抄；
+        // 它们只改了请求头时也就不用写个人层。
         if has_personal
-            && let SecretFieldKind::Env(var) = &hit.field
-            && let Some(command) = &hit.command
+            && let Some(original) = &hit.original
+            && (hit.command.is_none() || matches!(hit.field, SecretFieldKind::Env(_)))
         {
-            let entry = personal_writes
+            personal_writes
                 .entry((
                     hit.project_root.clone(),
                     hit.tool.clone(),
                     hit.server.clone(),
                 ))
-                .or_insert_with(|| PersonalMcpWrite {
-                    command: command.clone(),
-                    args: hit.args.clone(),
-                    env: hit.all_env.iter().cloned().collect(),
-                    secret_refs: BTreeMap::new(),
+                .or_insert_with(|| {
+                    let mut entry = original.clone();
+                    if hit.command.is_some()
+                        && let Some(fields) = entry.as_object_mut()
+                    {
+                        fields.shift_remove("headers");
+                        fields.shift_remove("oauth");
+                    }
+                    entry
                 });
-            entry.env.insert(var.clone(), hit.value.expose().to_owned());
-            entry.secret_refs.insert(var.clone(), ref_name.clone());
         }
     }
 
@@ -716,11 +785,15 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         )));
     }
 
+    // 快照里不能有明文：要改写的文件里这次不动的明文，备份进钥匙串后在快照里换占位。
+    let mut backups = Backups::new(input.secrets, &planned_secrets);
+
     // 5. 写入所有受修改的项目配置文件（护栏 B：JSONC 保注释，拒写并告警）。
     for (file, (doc, orig, rows)) in docs {
         if rows.is_empty() {
             continue;
         }
+        backups.cover(&file, orig.as_deref(), input.user_home, builder)?;
         let rendered = match doc.render_preserving(orig.as_deref()) {
             Ok(text) => text,
             Err(reason) => {
@@ -872,7 +945,7 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
             }
         }
     }
-    for ((project_root, tool_id, server), write) in personal_writes {
+    for ((project_root, tool_id, server), original) in personal_writes {
         let Some(adapter) = input.adapters.get(&tool_id) else {
             continue;
         };
@@ -904,11 +977,18 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
             .map(|k| k.replace("{project}", &project_str))
             .collect();
         if let Some((doc, _orig, rows)) = personal_docs.get_mut(&path) {
-            write_personal_server(doc, &key_path, &server, &write);
+            write_personal_server(doc, &key_path, &server, &original);
             rows.push(format!(
                 "写入个人层 {server}（{}，密钥取自钥匙串）",
                 crate::scanner::project_name(&project_root)
             ));
+        }
+
+        // 整条里的每一处明文都记进台账，之后改这个文件时快照里照样换占位。
+        let mut secret_refs = BTreeMap::new();
+        for (field, value) in entry_secrets(&original) {
+            let name = backups.name_for(&server, &field, value, builder)?;
+            secret_refs.insert(field, name);
         }
 
         let ledger = match ledgers.entry(project_root.clone()) {
@@ -930,13 +1010,14 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
             kind: KeyKind::McpPersonal,
             tool: Some(tool_id),
             path: full,
-            secrets: write.secret_refs,
+            secrets: secret_refs,
         });
     }
     for (path, (doc, orig, rows)) in personal_docs {
         if rows.is_empty() {
             continue;
         }
+        backups.cover(&path, orig.as_deref(), input.user_home, builder)?;
         let rendered = doc
             .render_preserving(orig.as_deref())
             .map_err(|message| Error::Parse {
@@ -953,23 +1034,253 @@ pub fn plan(input: &MigrateInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
         )?;
     }
 
-    if !codex_vars.is_empty() {
-        let list: Vec<&str> = codex_vars.iter().map(String::as_str).collect();
+    backups.note(builder);
+    let mut by_tool: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (tool, var) in &forwarded {
+        by_tool.entry(tool).or_default().push(var);
+    }
+    for (tool, vars) in by_tool {
         builder.note(PlanNote::info(format!(
-            "Codex 不支持不提交的个人层配置，已改为 env_vars 转发。启动 Codex 前请在终端导出：{}",
-            list.join("、")
+            "{tool} 项目里没有不提交的配置，已改为 env_vars 转发。启动 {tool} 前请在终端导出：{}",
+            vars.join("、")
         )));
     }
-    if !agy_servers.is_empty() {
-        let list: Vec<&str> = agy_servers.iter().map(String::as_str).collect();
-        builder.note(PlanNote::warning(format!(
-            "Antigravity 普通配置不支持环境变量展开：已将 {} 的明文备份进钥匙串并从项目文件移除，建议改用远程 OAuth 或在本机全局配置中手动维护",
+    if !header_vars.is_empty() {
+        let list: Vec<&str> = header_vars.iter().map(String::as_str).collect();
+        builder.note(PlanNote::info(format!(
+            "请求头改成了环境变量引用：本机从个人层取原值；别的机器要把 {} 设成完整的请求头值",
             list.join("、")
         )));
     }
 
     builder.set_title(format!("将 {} 处明文密钥迁入本机钥匙串", hits.len()));
     Ok(())
+}
+
+/// 一处也没找到时说明原因：这个服务的明文在全局层、个人层或被 git 忽略的文件里时，迁不了。
+fn nothing_to_migrate(input: &MigrateInput<'_>) -> Error {
+    let filter = Filter::parse(input.finding_id);
+    let project = input
+        .scan
+        .project_items
+        .iter()
+        .flat_map(|(root, per_tool)| {
+            per_tool
+                .values()
+                .flat_map(|c| c.mcp.iter())
+                .map(move |entry| (Some(root.as_path()), entry))
+        });
+    let global = input
+        .scan
+        .global
+        .values()
+        .flat_map(|c| c.mcp.iter())
+        .map(|entry| (None, entry));
+    let mut places = BTreeSet::new();
+    for (root, entry) in project.chain(global) {
+        // 全局层的服务按名字对，项目里的还要对上项目。
+        let wanted = match (&filter, root) {
+            (Filter::Server { name, .. }, None) => *name == entry.name,
+            (_, None) => filter.server(Path::new(""), &entry.name),
+            (_, Some(root)) => filter.server(root, &entry.name),
+        };
+        if !wanted || !entry.has_plaintext_secret() {
+            continue;
+        }
+        let layer = match (entry.scope, root) {
+            (Scope::Global, _) => "全局层",
+            (Scope::Personal, _) => "个人层",
+            (_, Some(root)) if crate::scanner::fsutil::is_gitignored(root, &entry.file) => {
+                "被 git 忽略的文件"
+            }
+            _ => continue,
+        };
+        places.insert(format!(
+            "{}（{layer}，{}）",
+            display_path(&entry.file, input.user_home),
+            entry.name
+        ));
+    }
+    if places.is_empty() {
+        return Error::NotFound("需要迁移的明文密钥配置".to_owned());
+    }
+    let list: Vec<String> = places.into_iter().collect();
+    Error::Blocked(format!(
+        "明文在全局层、个人层或不提交的文件里，这里只迁提交进仓库的项目配置，需要手动处理：{}",
+        list.join("、")
+    ))
+}
+
+/// 要进快照的配置文件里，这次不改的明文：备份进钥匙串并登记换占位。
+struct Backups<'a> {
+    store: &'a dyn SecretStore,
+    /// 引用名 → 值：本次计划已经登记过的。
+    known: BTreeMap<String, SecretValue>,
+    /// 每个文件里另外备份了几处。
+    counts: BTreeMap<String, usize>,
+}
+
+impl<'a> Backups<'a> {
+    fn new(store: &'a dyn SecretStore, planned: &BTreeMap<String, SecretValue>) -> Self {
+        Self {
+            store,
+            known: planned.clone(),
+            counts: BTreeMap::new(),
+        }
+    }
+
+    /// 这个值在钥匙串里叫什么；还没有就排进计划。同名不同值时名字后面加值的指纹。
+    fn name_for(
+        &mut self,
+        server: &str,
+        field: &str,
+        value: &str,
+        builder: &mut PlanBuilder,
+    ) -> Result<String> {
+        if let Some((name, _)) = self.known.iter().find(|(_, v)| v.expose() == value) {
+            return Ok(name.clone());
+        }
+        let slug = field.rsplit('.').next().unwrap_or(field);
+        let mut name = secrets::reference_name(server, slug);
+        let secret = SecretValue::new(value.to_owned());
+        let stored = self.store.get(&name)?;
+        if self.known.contains_key(&name) || stored.as_ref().is_some_and(|v| *v != secret) {
+            let mark = super::snapshot::sha256_hex(value.as_bytes());
+            name = format!("{name}-{}", &mark[..8]);
+        }
+        if self.store.get(&name)?.is_none() {
+            builder.store_secret(&name, secret.clone());
+        }
+        builder.redact(&name, secret.clone());
+        self.known.insert(name.clone(), secret);
+        Ok(name)
+    }
+
+    /// 登记 `path` 改动前内容里的全部明文。
+    fn cover(
+        &mut self,
+        path: &Path,
+        original: Option<&str>,
+        user_home: &Path,
+        builder: &mut PlanBuilder,
+    ) -> Result<()> {
+        let Some(text) = original else {
+            return Ok(());
+        };
+        let known: Vec<(String, SecretValue)> = self
+            .known
+            .iter()
+            .map(|(n, v)| (n.clone(), v.clone()))
+            .collect();
+        if secrets::find_unredacted_config_secrets(text, path, &known)?.is_empty() {
+            return Ok(());
+        }
+        let parsed: Value = if path.extension().is_some_and(|e| e == "toml") {
+            toml::from_str::<toml::Value>(text)
+                .ok()
+                .and_then(|v| serde_json::to_value(v).ok())
+        } else {
+            super::jsonc::parse_value(text).ok()
+        }
+        .ok_or_else(|| {
+            Error::Blocked(format!(
+                "读不懂 {}，没法确认里面的明文，没有改",
+                display_path(path, user_home)
+            ))
+        })?;
+        let mut found = Vec::new();
+        walk_secrets(&parsed, "", None, &mut found);
+        for (server, field, value) in found {
+            if self.known.values().any(|v| v.expose() == value) {
+                continue;
+            }
+            self.name_for(&server, &field, value, builder)?;
+            *self
+                .counts
+                .entry(display_path(path, user_home))
+                .or_default() += 1;
+        }
+        Ok(())
+    }
+
+    fn note(&self, builder: &mut PlanBuilder) {
+        for (file, count) in &self.counts {
+            builder.note(PlanNote::info(format!(
+                "{file} 里另有 {count} 处明文这次不改；为了能撤销，也备份进钥匙串（快照里只放占位）"
+            )));
+        }
+    }
+}
+
+/// 配置里像明文密钥的值：（所属服务，字段名，值）。容器的认法和快照落盘前的核对一致。
+fn walk_secrets<'v>(
+    value: &'v Value,
+    server: &str,
+    container: Option<&'static str>,
+    out: &mut Vec<(String, String, &'v str)>,
+) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let (next, owner) = match key.as_str() {
+                    "env" => (Some("env"), server),
+                    "headers" | "http_headers" => (Some("headers"), server),
+                    "oauth" => (Some("oauth"), server),
+                    _ if container.is_none() => (None, key.as_str()),
+                    _ => (container, server),
+                };
+                match (child, next) {
+                    (Value::String(text), Some(c))
+                        if secrets::looks_like_secret_in_container(c, key, text) =>
+                    {
+                        out.push((owner.to_owned(), key.clone(), text));
+                    }
+                    (Value::String(_), _) => {}
+                    _ => walk_secrets(child, owner, next, out),
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                walk_secrets(item, server, container, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 一个服务整条里的明文：（台账里的字段名，值）。字段名的写法和 [`super::ledger::redactions`] 一致。
+fn entry_secrets(entry: &Value) -> Vec<(String, &str)> {
+    let mut out = Vec::new();
+    for container in ["env", "headers"] {
+        for (key, value) in entry
+            .get(container)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(text) = value.as_str()
+                && secrets::looks_like_secret_in_container(container, key, text)
+            {
+                // 请求头带前缀：同步靠它认出这是远程服务迁移时写的条目。
+                let field = if container == "headers" {
+                    format!("headers.{key}")
+                } else {
+                    key.clone()
+                };
+                out.push((field, text));
+            }
+        }
+    }
+    if let Some(text) = entry
+        .get("oauth")
+        .and_then(|o| o.get("clientSecret"))
+        .and_then(Value::as_str)
+        && secrets::looks_like_secret_in_container("oauth.clientSecret", "clientSecret", text)
+    {
+        out.push(("oauth.clientSecret".to_owned(), text));
+    }
+    out
 }
 
 /// 与 `resolver::lock::mcp_hash` 保持一致的 MCP 声明内容哈希（B11）。
@@ -983,24 +1294,13 @@ fn mcp_decl_hash(decl: &crate::manifest::McpDecl) -> crate::model::ContentHash {
     crate::library::content::hash_bytes(canonical.to_string().as_bytes())
 }
 
-struct PersonalMcpWrite {
-    command: String,
-    args: Vec<String>,
-    env: BTreeMap<String, String>,
-    secret_refs: BTreeMap<String, String>,
-}
-
-fn write_personal_server(
-    doc: &mut ConfigDoc,
-    key_path: &[String],
-    server: &str,
-    write: &PersonalMcpWrite,
-) {
+/// 把整条 `original` 写进个人层；那里已经有同名条目时逐个字段盖过去，多出来的字段留着。
+fn write_personal_server(doc: &mut ConfigDoc, key_path: &[String], server: &str, original: &Value) {
     let ConfigDoc::Json(root) = doc else {
         return;
     };
     let mut node = root;
-    for seg in key_path {
+    for seg in key_path.iter().map(String::as_str).chain([server]) {
         if !node.is_object() {
             *node = Value::Object(serde_json::Map::new());
         }
@@ -1008,38 +1308,17 @@ fn write_personal_server(
             return;
         };
         node = map
-            .entry(seg.clone())
+            .entry(seg.to_owned())
             .or_insert_with(|| Value::Object(serde_json::Map::new()));
     }
     if !node.is_object() {
         *node = Value::Object(serde_json::Map::new());
     }
-    let Some(servers) = node.as_object_mut() else {
+    let (Some(fields), Some(source)) = (node.as_object_mut(), original.as_object()) else {
         return;
     };
-    let entry = servers
-        .entry(server.to_owned())
-        .or_insert_with(|| Value::Object(serde_json::Map::new()));
-    if !entry.is_object() {
-        *entry = Value::Object(serde_json::Map::new());
-    }
-    let Some(fields) = entry.as_object_mut() else {
-        return;
-    };
-    fields.insert("command".to_owned(), Value::String(write.command.clone()));
-    if !write.args.is_empty() {
-        fields.insert(
-            "args".to_owned(),
-            Value::Array(write.args.iter().cloned().map(Value::String).collect()),
-        );
-    }
-    if !write.env.is_empty() {
-        let env_map: serde_json::Map<String, Value> = write
-            .env
-            .iter()
-            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-            .collect();
-        fields.insert("env".to_owned(), Value::Object(env_map));
+    for (key, value) in source {
+        fields.insert(key.clone(), value.clone());
     }
 }
 
@@ -1067,20 +1346,28 @@ fn toml_server_mut<'a>(
     item.get_mut(server)?.as_table_like_mut()
 }
 
-fn set_doc_env(doc: &mut ConfigDoc, key_path: &[String], server: &str, var: &str, new_val: &str) {
+/// 把服务里 `table.key` 的值换成 `new_val`。
+fn set_doc_value(
+    doc: &mut ConfigDoc,
+    key_path: &[String],
+    server: &str,
+    table: &str,
+    key: &str,
+    new_val: &str,
+) {
     match doc {
         ConfigDoc::Json(root) => {
             if let Some(obj) = json_server_mut(root, key_path, server)
-                && let Some(env) = obj.get_mut("env").and_then(Value::as_object_mut)
+                && let Some(map) = obj.get_mut(table).and_then(Value::as_object_mut)
             {
-                env.insert(var.to_owned(), Value::String(new_val.to_owned()));
+                map.insert(key.to_owned(), Value::String(new_val.to_owned()));
             }
         }
         ConfigDoc::Toml(doc) => {
             if let Some(tbl) = toml_server_mut(doc, key_path, server)
-                && let Some(env) = tbl.get_mut("env").and_then(|e| e.as_table_like_mut())
+                && let Some(map) = tbl.get_mut(table).and_then(|e| e.as_table_like_mut())
             {
-                env.insert(var, toml_edit::value(new_val));
+                map.insert(key, toml_edit::value(new_val));
             }
         }
     }
@@ -1151,33 +1438,5 @@ fn remove_doc_env_and_forward(
                 }
             }
         }
-    }
-}
-
-fn remove_doc_header(doc: &mut ConfigDoc, key_path: &[String], server: &str, header: &str) {
-    let ConfigDoc::Json(root) = doc else {
-        return;
-    };
-    if let Some(obj) = json_server_mut(root, key_path, server) {
-        let empty = if let Some(headers) = obj.get_mut("headers").and_then(Value::as_object_mut) {
-            headers.shift_remove(header);
-            headers.is_empty()
-        } else {
-            false
-        };
-        if empty {
-            obj.shift_remove("headers");
-        }
-    }
-}
-
-fn remove_doc_oauth_secret(doc: &mut ConfigDoc, key_path: &[String], server: &str) {
-    let ConfigDoc::Json(root) = doc else {
-        return;
-    };
-    if let Some(obj) = json_server_mut(root, key_path, server)
-        && let Some(oauth) = obj.get_mut("oauth").and_then(Value::as_object_mut)
-    {
-        oauth.shift_remove("clientSecret");
     }
 }

@@ -197,9 +197,35 @@ impl WriteScope {
         {
             return Err(refuse());
         }
-        let real = resolve(path);
+        self.classify(path, &resolve(path))
+    }
+
+    /// 软链或文件 `replaced` 要在同一份计划里换成实体目录时，它下面的路径按软链自身所在的位置
+    /// 判断，不跟进软链现在指向的目录（C-02）。
+    ///
+    /// `replaced` 自己照常过 [`check`](Self::check)，中间目录是指向范围外的软链一样拒绝；
+    /// `path` 必须严格在它下面，不能带 `.`、`..`。`replaced` 现在是实体目录时等同于 `check(path)`。
+    /// 只能用在「先换掉 `replaced`、再写里面」的顺序上。
+    pub fn check_below(&self, replaced: &Path, path: &Path) -> Result<Target> {
+        let refuse = || Error::OutOfScope(path.to_path_buf());
+        self.check(replaced)?;
+        if !std::fs::symlink_metadata(replaced).is_ok_and(|m| !m.is_dir()) {
+            return self.check(path);
+        }
+        let rest = path.strip_prefix(replaced).map_err(|_| refuse())?;
+        if rest.as_os_str().is_empty()
+            || !rest.components().all(|c| matches!(c, Component::Normal(_)))
+        {
+            return Err(refuse());
+        }
+        self.classify(path, &resolve(replaced).join(rest))
+    }
+
+    /// `path` 实际落在 `real` 时属于哪个范围。
+    fn classify(&self, path: &Path, real: &Path) -> Result<Target> {
+        let refuse = || Error::OutOfScope(path.to_path_buf());
         // B03：敏感路径拒绝规则优先于 Own / Project / Global。
-        if self.is_denied(path, &real) {
+        if self.is_denied(path, real) {
             return Err(refuse());
         }
         if real.starts_with(&self.own) {
@@ -430,6 +456,44 @@ mod tests {
             [home.join("proj"), home.clone(), PathBuf::from("/")],
         );
         Fixture { base, scope }
+    }
+
+    #[test]
+    fn check_below_judges_by_the_link_not_its_target() {
+        let f = fixture("below");
+        let home = f.base.join("home");
+        let skills = home.join("proj/.agents/skills");
+        fs::create_dir_all(&skills).unwrap();
+        fs::create_dir_all(home.join("other/repo")).unwrap();
+        let link = skills.join("tdd");
+        symlink(home.join("other/repo"), &link).unwrap();
+
+        assert!(f.scope.check(&link.join("SKILL.md")).is_err());
+        assert!(matches!(
+            f.scope.check_below(&link, &link.join("SKILL.md")).unwrap(),
+            Target::Project(_)
+        ));
+        for bad in [
+            link.clone(),
+            link.join("../x"),
+            link.join(".git/config"),
+            skills.join("other/SKILL.md"),
+        ] {
+            assert!(f.scope.check_below(&link, &bad).is_err(), "{bad:?}");
+        }
+
+        // 中间目录是指向范围外的软链：连同下面的路径一起拒绝。
+        let evil = home.join("proj/.claude");
+        symlink(home.join("other"), &evil).unwrap();
+        fs::create_dir_all(home.join("other/skills")).unwrap();
+        symlink(home.join("other/repo"), home.join("other/skills/tdd")).unwrap();
+        let through = evil.join("skills/tdd");
+        assert!(
+            f.scope
+                .check_below(&through, &through.join("SKILL.md"))
+                .is_err()
+        );
+        let _ = fs::remove_dir_all(&f.base);
     }
 
     #[test]
