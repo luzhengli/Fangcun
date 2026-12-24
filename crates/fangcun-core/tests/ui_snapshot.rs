@@ -650,7 +650,7 @@ fn normalize(w: &World, k: &Kernel, mut text: String) -> String {
             text = text.replace(&real[..len], &fixed[..len]);
         }
     }
-    normalize_times(&shown(&text))
+    normalize_days(&normalize_times(&shown(&text)))
 }
 
 /// 目录下的全部路径，软链不往里走。
@@ -688,6 +688,35 @@ fn normalize_times(text: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap()
+}
+
+/// 整个值就是 `"12-20"` 这种月日的（版本的收录日期）也换成固定值，否则过一天就过期。
+fn normalize_days(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('"') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let day = rest.as_bytes().get(..7).is_some_and(|b| {
+            b[3] == b'-' && b[6] == b'"' && [1, 2, 4, 5].iter().all(|i| b[*i].is_ascii_digit())
+        });
+        if day {
+            out.push_str(&format!("\"{}\"", &SHOWN_TIME[5..10]));
+            rest = &rest[7..];
+        } else {
+            out.push('"');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn snapshots_do_not_depend_on_the_day_they_are_made() {
+    let line = |day: &str| format!("{{\"note\": \"{day}\", \"id\": \"a-12-23\", \"n\": \"1-2\"}}");
+    assert_eq!(normalize_days(&line("12-23")), line("12-20"));
+    assert_eq!(normalize_days(&line("01-05")), line("12-20"));
 }
 
 fn check_clean(name: &str, w: &World, text: &str) {
