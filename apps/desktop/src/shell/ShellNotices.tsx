@@ -123,8 +123,8 @@ function NoticeBar({
       data-tauri-drag-region=""
       className={cn(
         "fc-drag-region box-border flex min-h-[52px] shrink-0 flex-col justify-center border-b border-line px-5 py-1.5 max-[960px]:px-3.5",
-        tauriOverlay && "max-[960px]:pl-[82px]",
-        sidebarCollapsed && tauriOverlay && "min-[960px]:pl-[82px]",
+        tauriOverlay && "max-[960px]:pl-[94px]",
+        sidebarCollapsed && tauriOverlay && "min-[960px]:pl-[94px]",
       )}
     >
       <NoticeRow tone={tone} density="compact" role="status" action={action} className="fc-no-drag">

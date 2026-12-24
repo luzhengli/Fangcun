@@ -279,12 +279,12 @@ describe("方案 B 窗口骨架与全局快捷键", () => {
     const { router } = renderApp("/projects");
     await screen.findByRole("heading", { level: 1, name: "evals_studio" });
 
-    // Item 2: Tauri Overlay 下自动写入 data-tauri-overlay="true" 与侧栏 80px 安全区
+    // Item 2: Tauri Overlay 下自动写入 data-tauri-overlay="true" 与侧栏 92px 安全区
     expect(document.documentElement.dataset.tauriOverlay).toBe("true");
     const sideHeader = document.querySelector("[data-sidebar-header]") as HTMLElement;
     expect(sideHeader).toHaveAttribute("data-tauri-drag-region");
     expect(sideHeader.className).toContain("h-[52px]");
-    expect(sideHeader.className).toContain("pl-[80px]");
+    expect(sideHeader.className).toContain("pl-[92px]");
     const brandMark = sideHeader.querySelector("[data-brand-mark]") as HTMLElement;
     expect(brandMark).toBeInTheDocument();
     expect(brandMark.textContent).toBe("方寸");
@@ -301,13 +301,13 @@ describe("方案 B 窗口骨架与全局快捷键", () => {
       expect(btn.textContent?.trim()).toBe("");
     }
 
-    // Item 8: 点击折叠按钮 / ⌘\ / ⌃⌘S 平滑收起与展开侧栏，且折叠时主区顶栏保留 82px 红绿灯安全区
+    // Item 8: 点击折叠按钮 / ⌘\ / ⌃⌘S 平滑收起与展开侧栏，且折叠时主区顶栏保留 94px 红绿灯安全区
     const aside = screen.getByRole("complementary", { name: "主导航" });
     expect(aside).toHaveAttribute("data-sidebar-collapsed", "false");
     fireEvent.click(screen.getByTestId("sidebar-collapse-btn"));
     expect(aside).toHaveAttribute("data-sidebar-collapsed", "true");
     const mainHeader = document.querySelector("[data-page-header]") as HTMLElement;
-    expect(mainHeader.className).toContain("pl-[82px]");
+    expect(mainHeader.className).toContain("pl-[94px]");
     fireEvent.click(screen.getByTestId("sidebar-expand-btn"));
     expect(aside).toHaveAttribute("data-sidebar-collapsed", "false");
 

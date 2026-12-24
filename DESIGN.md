@@ -353,10 +353,10 @@ h-[52px] shrink-0 box-border flex-nowrap items-center border-b border-line bg-gl
 
 ### 4.3 macOS 红绿灯安全区与全顶栏拖拽
 
-- `tauri.conf.json` 固定：`"titleBarStyle": "Overlay"`、`"hiddenTitle": true`、`"trafficLightPosition": { "x": 20, "y": 24.25 }`。
-- **独占禁区**：Tauri Overlay 模式下 **`x: 0..78px, y: 0..52px`** 严禁渲染任何标志、文字或交互控件。
-  - 桌面侧栏展开：侧栏顶栏 `pl-[80px] pr-2.5`，主区顶栏 `px-5`。
-  - 桌面侧栏折叠或 `< 960px`：主区顶栏 `pl-[82px] pr-5`（`transition-[padding-left] duration-base ease-out-quart`）。
+- `tauri.conf.json` 固定：`"titleBarStyle": "Overlay"`、`"hiddenTitle": true`、`"trafficLightPosition": { "x": 20, "y": 28 }`。
+- **独占禁区**：Tauri Overlay 模式下 **`x: 0..80px, y: 0..52px`** 严禁渲染任何标志、文字或交互控件。
+  - 桌面侧栏展开：侧栏顶栏 `pl-[92px] pr-2.5`，主区顶栏 `px-5`。
+  - 桌面侧栏折叠或 `< 960px`：主区顶栏 `pl-[94px] pr-5`（`transition-[padding-left] duration-base ease-out-quart`）。
 - **全顶栏拖拽**：侧栏与主区 `52px` 顶栏容器、非交互标题与弹性留白全部标注 `data-tauri-drag-region=""` + `.fc-drag-region`；所有交互控件（按钮、页签、`AgentDropdown`、`SearchInput`）包裹 `.fc-no-drag`。
 
 ### 4.4 可收起桌面侧栏

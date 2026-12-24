@@ -251,7 +251,7 @@ CI 在 `.github/workflows/ci.yml`：跑 `pnpm check`，检查类型绑定与内�
 - **弹层的焦点**（D-34）：新弹层用 `components/useDialogFocus.ts`（打开时焦点进第一个可聚焦元素、Tab 在里面转、关闭后还给打开前的元素）。变更计划、登记、命令面板都接了。
 - **只读模式**：界面用 `useReadOnly()`（`ipc/queries.ts`）判断，「同步」和计划面板的「应用」据此变灰；内核在只读时本来就出不了写入计划。
 - **外壳命令**：只做系统动作、不碰业务的放在 `src-tauri/src/commands.rs`，例如 `pick_directory`、`reveal_settings`（`open -R`）。
-- **窗口按钮**：`tauri.conf.json` 的 `trafficLightPosition.y` 按 tao 的算法，按钮中心约在 y + 1.75pt。方寸 2 侧栏顶行和工具栏都高 52px，目标中线 26pt，现在是 x 20、y 24.25（还没实测）。用 `pnpm window-shot` 量。
+- **窗口按钮**：`tauri.conf.json` 的 `trafficLightPosition.y` 管上下，目标是 52px 一行的中线 26pt，现在是 x 20、y 28。按钮大小跟打包用的 SDK 走：CI 用 macOS 26 的 SDK，在 macOS 26 上按钮直径 14pt、间距 23pt、右缘到 80pt，中心正好 26pt（2026-12-24 实测），所以顶栏左侧留 92 / 94px；本机用旧 SDK 编出来的是老样式（12pt、间距 20pt），中心在 30pt。量之前先用 `vtool -set-build-version macos 13.3 26.5` 把 SDK 标记改成和 CI 一样，再跑 `pnpm window-shot`。
 - **内核缓存与并发**：
   - `UsageCache`（`scanner/usage.rs`）：64KB 缓冲 + `memchr` 预过滤 + `std::thread::scope` 并行扫日志，按 `(mtime, len)` 缓存并带 2 秒 racy 窗口与时间窗口校验；只读模式（`Access::ReadOnly`）绝不落盘。
   - `DirHashCache`（`library/content.rs`、`scanner/fsutil.rs`）：`hash_and_inspect_dir` 单遍同时算目录哈希与脚本标记，目录状态树缓存带 2 秒 racy 窗口；`Kernel::apply` 写前核对仍走不缓存的 `State::read`，写后按前缀清 `dir_hashes` 与 `drift_cache`。

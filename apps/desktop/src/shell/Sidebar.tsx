@@ -64,7 +64,7 @@ function projectDot(state: string | null, pending: number) {
 
 /**
  * 极简 3 空间左侧栏（224px，桌面支持平滑收起，窄于 960px 自动切滑出抽屉）：
- * - 顶栏锁定 `h-[52px] box-border` 与右侧主顶栏零像素对齐，左侧留出 82px macOS 红绿灯安全区
+ * - 顶栏锁定 `h-[52px] box-border` 与右侧主顶栏零像素对齐，左侧留出 92px macOS 红绿灯安全区
  * - 固定 3 空间：收件箱（唯一口径待办数）、全局与技能库（随当前选中 Agent 联动）、时光机（不带数字）
  * - 去重「我的项目」：已接入项目 + 可折叠「最近发现」（极简图标触发接入）+「+ 接入本地项目」
  * - 底部：「重新体检」「设置 ⌘,」两个带文字的按钮 + 一行「本地优先」
@@ -183,13 +183,13 @@ export function Sidebar() {
               "min-[960px]:pointer-events-none min-[960px]:-translate-x-3 min-[960px]:opacity-0",
           )}
         >
-          {/* 52px 锁定高度顶栏：Tauri Overlay 下左留 80px 红绿灯安全区，全栏可拖拽，滚入半透明磨砂，与主区底线零像素对齐 */}
+          {/* 52px 锁定高度顶栏：Tauri Overlay 下左留 92px 红绿灯安全区，全栏可拖拽，滚入半透明磨砂，与主区底线零像素对齐 */}
           <div
             data-tauri-drag-region=""
             data-sidebar-header=""
             className={cn(
               "fc-drag-region fc-glass-bar fc-side-header-safe sticky top-0 z-10 box-border flex h-[52px] shrink-0 flex-nowrap items-center gap-2 border-b border-line bg-glass-side pr-2.5 pl-3.5",
-              tauriOverlay && "pl-[80px]",
+              tauriOverlay && "pl-[92px]",
             )}
           >
             <div data-tauri-drag-region="" className="flex min-w-0 flex-1 items-center select-none">
