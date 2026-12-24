@@ -98,6 +98,7 @@ fn main() {
             commands::plan_demote_global,
             commands::plan_adopt_and_remove_global,
             commands::plan_unregister_project,
+            commands::plan_release_all,
             commands::plan_add_custom_mcp,
             commands::secret_finding_status,
             commands::plan_secret_migrate,

@@ -612,6 +612,90 @@ describe("计划弹窗的统一流程", () => {
   });
 });
 
+describe("换回实体文件（V1-43）", () => {
+  const releaseAll = { kind: "release-all" as const };
+  const BODY = /把全局层和各项目里指向资产库 ~\/\.fangcun 的软链全部换成实体文件，内容不变/;
+  const AGAIN = "换完后再在方寸里同步，使用本机软链的项目会重新变成软链。";
+  const EMPTY = "全局层和各项目里没有指向资产库的软链，可以直接卸载应用。";
+
+  const linked = (extra: Partial<ChangePlan> = {}) =>
+    plan(
+      [
+        change("modify", "~/.claude/skills/tdd", "换回实体目录"),
+        change("add", "alpha/.agents/skills/tdd/SKILL.md", "从资产库拷出"),
+      ],
+      extra,
+    );
+
+  it("列出计划里的路径，应用同一份计划，成功提示写可以卸载", async () => {
+    const preview = linked();
+    vi.spyOn(kernel, "planReleaseAll").mockResolvedValue(preview);
+    const apply = vi.spyOn(kernel, "applyPlan");
+    const dialog = await open(releaseAll);
+    expect(await within(dialog).findByText("~/.claude/skills/tdd")).toBeInTheDocument();
+    expect(within(dialog).getByText("alpha/.agents/skills/tdd/SKILL.md")).toBeInTheDocument();
+    expect(within(dialog).getByRole("heading", { name: "把软链换回实体文件" })).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(BODY);
+    expect(dialog).toHaveTextContent("这里不卸载应用，也不删 ~/.fangcun 和钥匙串条目。");
+    expect(dialog).toHaveTextContent(AGAIN);
+    expect(primary(dialog)).toHaveTextContent("换回实体文件");
+    expect(apply).not.toHaveBeenCalled();
+
+    fireEvent.click(primary(dialog));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+    expect(apply.mock.calls[0]?.[0]).toBe(preview);
+    await waitFor(() =>
+      expect(useToast.getState().toast?.message).toBe(
+        "✓ 已全部换回实体文件，现在可以卸载应用 · 快照 #12",
+      ),
+    );
+    expect(useModals.getState().modal).toBeNull();
+  });
+
+  it("有没换回的位置：清单上面写出来，成功提示不说全部", async () => {
+    const warning = "以下软链没有换回：~/x/tdd（不在写入范围里）";
+    vi.spyOn(kernel, "planReleaseAll").mockResolvedValue(
+      linked({ notes: [{ tone: "warning", text: warning }] }),
+    );
+    const dialog = await open(releaseAll);
+    expect(await within(dialog).findByText(warning)).toBeInTheDocument();
+    fireEvent.click(primary(dialog));
+    await waitFor(() =>
+      expect(useToast.getState().toast?.message).toBe(
+        "✓ 已换回实体文件，清单提示里列出的几处没有换回 · 快照 #12",
+      ),
+    );
+  });
+
+  it("没有要换的：正文换成一句说明，主按钮不能点并写原因", async () => {
+    vi.spyOn(kernel, "planReleaseAll").mockResolvedValue(plan([]));
+    const apply = vi.spyOn(kernel, "applyPlan");
+    const dialog = await open(releaseAll);
+    expect(await within(dialog).findByText(EMPTY)).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent(BODY);
+    expect(dialog).not.toHaveTextContent(AGAIN);
+    expect(primary(dialog)).toBeDisabled();
+    expect(primary(dialog)).toHaveAccessibleDescription("没有要写入的内容");
+    fireEvent.click(primary(dialog));
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("出计划失败写原因，主按钮不能点", async () => {
+    vi.spyOn(kernel, "planReleaseAll").mockRejectedValue(
+      new IpcError({
+        code: "blocked",
+        message: "没有能换回的软链：~/x/tdd（资产库里的正本不在了）",
+      }),
+    );
+    const dialog = await open(releaseAll);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "没有能换回的软链：~/x/tdd（资产库里的正本不在了）",
+    );
+    expect(dialog).not.toHaveTextContent(EMPTY);
+    expect(primary(dialog)).toBeDisabled();
+  });
+});
+
 describe("回滚预览（C-2）", () => {
   const rollback = { kind: "rollback-preview" as const, recordId: "rec-1", title: "同步 3 处变更" };
 

@@ -902,6 +902,16 @@ impl Kernel {
             }
             ledgers.insert(project.path.clone(), ledger);
         }
+        // 移出管理列表的项目不在写入范围里，换不回，但它的软链可能还指着资产库：要列出来。
+        let ignored = crate::registry::load_ignored(&self.home)?;
+        for project in &ignored {
+            for owned in &Ledger::load(&self.home, &project.path)?.paths {
+                let path = project.path.join(&owned.path);
+                if let Some(name) = path.file_name() {
+                    candidates.push((path.clone(), name.to_string_lossy().into_owned()));
+                }
+            }
+        }
 
         // 按实际位置归并：同一处可能有几种写法（经别名目录读到的），只换一次。
         let mut places: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
@@ -927,6 +937,8 @@ impl Kernel {
                 .filter(|p| real.starts_with(canonical(&p.path)))
                 .max_by_key(|p| canonical(&p.path).components().count())
                 .map(|p| p.path.clone());
+            let left =
+                project.is_none() && ignored.iter().any(|p| real.starts_with(canonical(&p.path)));
             // 有一种写法写得了就用它；全都写不了才算没换回。
             spellings.push(real);
             let chosen = spellings.iter().find(|path| {
@@ -946,6 +958,9 @@ impl Kernel {
                         .push((path.clone(), object));
                 }
                 (Some(_), _) => skipped.push(format!("{shown}（资产库里的正本不在了）")),
+                (None, _) if left => {
+                    skipped.push(format!("{shown}（项目已移出管理列表，重新接入后再换回）"))
+                }
                 (None, _) => skipped.push(format!("{shown}（不在写入范围里）")),
             }
         }
@@ -1037,6 +1052,18 @@ impl Kernel {
             )));
         }
         Ok(vec![self.issue(builder)])
+    }
+
+    /// 桌面设置里的「换回实体文件」（6.1）：全部软链一份计划；没有要换的时返回空计划。
+    pub fn plan_release_all(&self) -> Result<ChangePlan> {
+        if let Some(plan) = self.plan_release(None)?.pop() {
+            return Ok(plan);
+        }
+        Ok(self.issue(PlanBuilder::new(
+            "换回实体文件".to_owned(),
+            RecordKind::Sync,
+            SnapshotScope::Global,
+        )))
     }
 
     // ───────────── 本地来源与绑定来源（§6.1 #11） ─────────────

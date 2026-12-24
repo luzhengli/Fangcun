@@ -173,6 +173,8 @@ interface FixtureState {
   revertActions: Record<string, () => void>;
   pendingPlans: Map<number, PendingPlanAction>;
   nextPlanId: number;
+  /** 「换回实体文件」做过了。 */
+  released: boolean;
   nextRecordSeq: number;
 }
 
@@ -262,6 +264,7 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
       revertActions: {},
       pendingPlans: new Map(),
       nextPlanId: 1,
+      released: false,
       nextRecordSeq: 1,
     };
   }
@@ -1321,6 +1324,7 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
     revertActions: {},
     pendingPlans: new Map(),
     nextPlanId: 100,
+    released: false,
     nextRecordSeq: 129,
   };
 }
@@ -2610,6 +2614,53 @@ export const fixtureStore = {
               saved.item.state = saved.state;
               saved.item.statusText = saved.statusText;
             }
+          },
+        };
+      },
+    );
+  },
+
+  planReleaseAll(): ChangePlanExt {
+    assertWritable();
+    if (state.released) {
+      return registerPlan(
+        { title: "换回实体文件", changes: [], notes: [], blocked: false },
+        () => ({ project: null, projectLabel: "全局", title: "换回实体文件", revert: () => {} }),
+      );
+    }
+    const title = "换回实体文件：全局层 1 处、evals_studio 1 处";
+    return registerPlan(
+      {
+        title,
+        changes: [
+          {
+            op: "modify",
+            path: "~/.claude/skills/tdd",
+            detail: "删掉指向资产库的软链，换回实体目录（1 个文件）",
+          },
+          { op: "add", path: "~/.claude/skills/tdd/SKILL.md", detail: "从资产库拷出" },
+          {
+            op: "modify",
+            path: "evals_studio/.agents/skills/project-harness",
+            detail: "删掉指向资产库的软链，换回实体目录（1 个文件）",
+          },
+          {
+            op: "add",
+            path: "evals_studio/.agents/skills/project-harness/SKILL.md",
+            detail: "从资产库拷出",
+          },
+        ],
+        notes: [],
+        blocked: false,
+      },
+      () => {
+        state.released = true;
+        return {
+          project: null,
+          projectLabel: "全局",
+          title,
+          revert: () => {
+            state.released = false;
           },
         };
       },

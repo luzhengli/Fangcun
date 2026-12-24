@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kernel } from "@/ipc/commands";
 import type { SettingsForm } from "@/ipc/types";
+import { useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
 import { useUi } from "@/state/ui";
 import { SettingsModal } from "./SettingsModal";
@@ -29,6 +30,7 @@ const notify = () => screen.findByRole("switch", { name: "本地改动系统通�
 
 beforeEach(() => {
   useUi.setState({ settingsOpen: false });
+  useModals.setState({ drawer: null, modal: null });
   useToast.setState({ toast: null, errors: [] });
   vi.spyOn(kernel, "settings").mockResolvedValue(SETTINGS);
   vi.spyOn(kernel, "saveSettings").mockImplementation(async (form) => form);
@@ -53,15 +55,35 @@ describe("设置浮层（6.1）", () => {
     });
   });
 
-  it("分写入、快照、通知、隐私四组，只读开关写明拒绝什么", async () => {
+  it("分写入、快照、通知、隐私、卸载准备五组，只读开关写明拒绝什么", async () => {
     setup();
     await notify();
-    for (const name of ["写入", "快照", "通知", "隐私"]) {
+    for (const name of ["写入", "快照", "通知", "隐私", "卸载准备"]) {
       expect(screen.getByRole("heading", { name })).toBeInTheDocument();
     }
     expect(screen.getByText("拒绝一切写入，只体检和查看")).toBeInTheDocument();
     expect(screen.getByText("本地优先 · 零遥测")).toBeInTheDocument();
     expect(screen.getByText("不需要账号，不上报使用数据")).toBeInTheDocument();
+  });
+
+  it("卸载准备：点「换回…」关掉设置，打开确认弹窗", async () => {
+    setup();
+    await notify();
+    expect(screen.getByText("把软链换回实体文件")).toBeInTheDocument();
+    expect(screen.getByText("卸载前做，删掉资产库后工具照常读取")).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "把软链换回实体文件…" });
+    expect(button).toHaveTextContent("换回…");
+
+    fireEvent.click(button);
+    expect(useUi.getState().settingsOpen).toBe(false);
+    expect(useModals.getState().modal).toEqual({ kind: "release-all" });
+  });
+
+  it("只读模式下「换回…」照样能点，原因由弹窗写", async () => {
+    vi.spyOn(kernel, "settings").mockResolvedValue({ ...SETTINGS, readOnly: true });
+    setup();
+    await notify();
+    expect(screen.getByRole("button", { name: "把软链换回实体文件…" })).toBeEnabled();
   });
 
   it("隐私说明列出什么时候联网、联到哪、发什么", async () => {

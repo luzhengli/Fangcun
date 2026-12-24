@@ -8,7 +8,6 @@
 
 ## 卡在哪 / 接手须知
 
-- **待人定**：`fangcun eject` 的命令名和用法（V1-13）；要不要在桌面设置里加「换回实体文件」（V1-43）。两件一起问。
 - **待处理数只有一个来源**：收件箱、侧栏、项目角标、菜单栏、项目页「待处理」都从 `Kernel::live_report` 的发现里数。新加一类待处理时加在那里，不要在界面另算。
 - **给界面看的启动命令和地址一律经 `resolver::command_text` 或 `mcp_command`**，它们把凭据换成占位。`tests/w1x_integration.rs` 有一条总闸，新增查询要加进去。
 - **改了内核里给人看的文字或查询字段**，跑 `pnpm realkernel:update`，否则 `ui_snapshot` 测试报过期。

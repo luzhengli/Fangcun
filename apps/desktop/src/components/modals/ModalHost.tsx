@@ -10,6 +10,7 @@ import {
   GlobalRemoveModal,
   LocalSourceModal,
   ModeSwitchModal,
+  ReleaseAllModal,
   RemoveItemModal,
   RollbackPreviewModal,
   UnregisterModal,
@@ -154,6 +155,8 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
           onClose={closeModal}
         />
       );
+    case "release-all":
+      return <ReleaseAllModal onClose={closeModal} />;
     case "rollback-preview":
       return (
         <RollbackPreviewModal

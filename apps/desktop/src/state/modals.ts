@@ -82,6 +82,8 @@ export type ActiveModalState =
       files: string[];
     }
   | { kind: "unregister"; projectRoot: string; projectName: string; projectPath: string }
+  /** 卸载前把指向资产库的软链换回实体文件。 */
+  | { kind: "release-all" }
   | { kind: "rollback-preview"; recordId: string; title: string; hasKeychain?: boolean }
   | { kind: "budget"; projectRoot: string; projectName: string; currentBudget: number }
   | {

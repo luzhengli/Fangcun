@@ -365,6 +365,12 @@ pub async fn plan_unregister_project(
         .await
 }
 
+/// 设置里的「换回实体文件」（6.1、V1-43）：和 `fangcun eject` 同一份计划。没有要换的时计划为空。
+#[tauri::command]
+pub async fn plan_release_all(state: State<'_, AppState>) -> CommandResult<ChangePlan> {
+    state.run(|kernel| kernel.plan_release_all()).await
+}
+
 /// 新增自定义 MCP（§6.1 #15，严守规则 9 零明文）。
 #[tauri::command]
 pub async fn plan_add_custom_mcp(

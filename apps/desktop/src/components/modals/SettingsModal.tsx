@@ -11,6 +11,7 @@ import { kernel } from "@/ipc/commands";
 import { useSaveSettings, useSettings, useSettingsIssue } from "@/ipc/queries";
 import type { SettingsForm } from "@/ipc/types";
 import { errorText } from "@/lib/format";
+import { useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
 import { type ThemePreference, useUi } from "@/state/ui";
 
@@ -18,7 +19,7 @@ import { type ThemePreference, useUi } from "@/state/ui";
  * 居中悬浮设置浮层（460px）：
  * - 在当前页面之上居中浮现，不跳转路由；
  * - 再次按 `⌘,`、`Esc`、点遮罩或 `×` 立即关闭回到原页；
- * - 外观之外分写入、快照、通知、隐私四组（6.1）。
+ * - 外观之外分写入、快照、通知、隐私、卸载准备五组（6.1）。
  */
 export function SettingsModal() {
   const open = useUi((s) => s.settingsOpen);
@@ -53,6 +54,12 @@ export function SettingsModal() {
     } catch (error) {
       showError(`在访达显示设置文件失败：${errorText(error)}`);
     }
+  };
+
+  // 确认弹窗和设置浮层不叠着开。
+  const releaseAll = () => {
+    setOpen(false);
+    useModals.getState().openModal({ kind: "release-all" });
   };
 
   const themeOptions: Array<{ id: ThemePreference; label: string; icon?: "sun" | "moon" }> = [
@@ -140,6 +147,19 @@ export function SettingsModal() {
           }
           desc="不需要账号，不上报使用数据"
           control={null}
+        />
+      </Group>
+
+      <Group label="卸载准备">
+        <SettingRow
+          last
+          title="把软链换回实体文件"
+          desc="卸载前做，删掉资产库后工具照常读取"
+          control={
+            <Button size="sm" aria-label="把软链换回实体文件…" onClick={releaseAll}>
+              换回…
+            </Button>
+          }
         />
       </Group>
 

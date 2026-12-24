@@ -88,6 +88,8 @@ export interface Commands {
     items: GlobalItemRef[];
   }) => ChangePlanExt;
   plan_unregister_project: (args: { projectRoot: string }) => ChangePlanExt;
+  /** 全局层和各项目里指向资产库的软链换回实体文件。没有要换的时计划为空。 */
+  plan_release_all: () => ChangePlanExt;
   plan_add_custom_mcp: (args: { projectRoot: string; mcp: CustomMcpInput }) => ChangePlanExt;
   secret_finding_status: (args: { findingId: string }) => SecretFindingItem[];
   plan_secret_migrate: (args: {
@@ -151,6 +153,7 @@ export const kernel = {
   planAdoptAndRemoveGlobal: (scope: GlobalRemoveScope, items: GlobalItemRef[]) =>
     call("plan_adopt_and_remove_global", { scope, items }),
   planUnregisterProject: (projectRoot: string) => call("plan_unregister_project", { projectRoot }),
+  planReleaseAll: () => call("plan_release_all"),
   planAddCustomMcp: (projectRoot: string, mcp: CustomMcpInput) =>
     call("plan_add_custom_mcp", { projectRoot, mcp }),
   secretFindingStatus: (findingId: string) => call("secret_finding_status", { findingId }),
