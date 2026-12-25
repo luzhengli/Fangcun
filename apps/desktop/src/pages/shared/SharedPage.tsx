@@ -580,17 +580,6 @@ export function SharedPage() {
           </TabsContent>
 
           <TabsContent value="library">
-            <div className="mb-2 flex justify-end">
-              <Button
-                size="sm"
-                disabled={readOnly}
-                title={readOnlyReason}
-                onClick={() => openModal({ kind: "local-source" })}
-              >
-                <PlusIcon />
-                <span>添加本地来源</span>
-              </Button>
-            </div>
             <QueryState
               query={libraryQuery}
               loadingText="正在读取技能库…"

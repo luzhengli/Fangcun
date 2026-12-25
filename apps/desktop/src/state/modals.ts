@@ -38,7 +38,7 @@ export type ActiveModalState =
   | {
       kind: "add-asset";
       defaultProjectRoot: string | null;
-      defaultTab?: "local" | "market" | "custom-mcp";
+      defaultTab?: "local" | "local-dir" | "market" | "custom-mcp";
       /** 从某一项点进来时预选它。 */
       asset?: string;
       /** 同名的 Skill 与 MCP 靠它区分；缺省按名称认。 */
@@ -70,8 +70,6 @@ export type ActiveModalState =
       projectRoot?: string | null;
     } & Reports)
   | { kind: "bind-source"; asset: string; assetKind: AssetKind; currentSource?: string | null }
-  /** 登记一个本地技能目录作为来源。 */
-  | { kind: "local-source" }
   | { kind: "mode-switch"; projectRoot: string; projectName: string; currentMode: SyncMode }
   | {
       kind: "remove-item";

@@ -320,6 +320,20 @@ describe("全局默认：动作", () => {
   });
 });
 
+describe("全局项的使用情况", () => {
+  it("项目里有同名项（标记是 conflict）但触发过：写项目名，不写 0 个项目", async () => {
+    setup([
+      globalRow("pdf", {
+        usage: [{ name: "demo", path: DEMO, mark: "conflict", triggers: 2 }],
+      }),
+    ]);
+    open();
+    const row = await globalItem("pdf");
+    expect(row).toHaveTextContent("近 30 天使用：demo");
+    expect(row).not.toHaveTextContent("0 个项目");
+  });
+});
+
 describe("技能库：动作", () => {
   it("「添加到项目」带上这一项的名字", async () => {
     setup([], [libraryRow("project-harness"), libraryRow("tdd")]);
@@ -330,13 +344,12 @@ describe("技能库：动作", () => {
     expect(modal()).toMatchObject({ kind: "add-asset", asset: "tdd", defaultTab: "local" });
   });
 
-  it("技能库页能添加本地来源", async () => {
+  it("技能库页只有页头一个添加入口", async () => {
     setup([], [libraryRow("tdd")]);
     open("library");
-    const button = await screen.findByRole("button", { name: "添加本地来源" });
-    await waitFor(() => expect(button).toBeEnabled());
-    fireEvent.click(button);
-    expect(modal()).toEqual({ kind: "local-source" });
+    await libraryItem("tdd");
+    expect(screen.queryByRole("button", { name: "添加本地来源" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "添加" })).toBeInTheDocument();
   });
 
   const unknownIn = (...paths: (string | null)[]) =>

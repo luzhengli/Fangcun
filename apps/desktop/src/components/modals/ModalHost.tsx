@@ -8,7 +8,6 @@ import {
   ConfirmDraftModal,
   DemoteModal,
   GlobalRemoveModal,
-  LocalSourceModal,
   ModeSwitchModal,
   ReleaseAllModal,
   RemoveItemModal,
@@ -125,8 +124,6 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
       return (
         <BindSourceModal asset={modal.asset} assetKind={modal.assetKind} onClose={closeModal} />
       );
-    case "local-source":
-      return <LocalSourceModal onClose={closeModal} />;
     case "mode-switch":
       return (
         <ModeSwitchModal

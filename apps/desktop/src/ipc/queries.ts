@@ -44,6 +44,7 @@ export const keys = {
   settings: ["settings"] as const,
   secrets: ["secrets"] as const,
   localSources: ["local-sources"] as const,
+  localDirScan: (dir: string) => ["local-dir-scan", dir] as const,
   secretFindingStatus: (findingId: string) => ["secret-finding-status", findingId] as const,
   inspectObserved: (path: string) => ["inspect-observed", path] as const,
   history: (projectRoot: string) => ["history", projectRoot] as const,
@@ -353,6 +354,18 @@ export function useLocalSources(enabled = true) {
     queryKey: keys.localSources,
     queryFn: kernel.localSources,
     enabled,
+  });
+}
+
+/** 列本机目录里的技能。只读；目录里的内容随时会变，不缓存。`null` 是还没选目录。 */
+export function useLocalDirScan(dir: string | null) {
+  return useQuery({
+    queryKey: keys.localDirScan(dir ?? ""),
+    queryFn: () => kernel.scanLocalDir(dir ?? ""),
+    enabled: dir !== null,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
   });
 }
 

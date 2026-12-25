@@ -2,6 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { CopyIcon } from "@/components/Icons";
+import { CHOICE_LIST_CLASS } from "@/components/modals/choiceList";
+import { LocalDirTab, useLocalDirTab } from "@/components/modals/LocalDirTab";
 import { PlanSection, usePlanWrite } from "@/components/modals/workflow/planWrite";
 import { showWritten } from "@/components/modals/workflow/success";
 import { NoticeRow, Pill, StatusDot } from "@/components/ui/Badge";
@@ -40,7 +42,7 @@ import { useToast } from "@/state/toast";
 
 export interface AddAssetModalProps {
   defaultProjectRoot: string | null;
-  defaultTab?: "local" | "market" | "custom-mcp";
+  defaultTab?: AddTab;
   onClose: () => void;
   /** 从某一项点进来时预选它。 */
   asset?: string;
@@ -48,7 +50,7 @@ export interface AddAssetModalProps {
   assetKind?: AssetKind;
 }
 
-type AddTab = "local" | "market" | "custom-mcp";
+type AddTab = "local" | "local-dir" | "market" | "custom-mcp";
 
 /** 现在选中的那一项。按钮上的名字、出计划的参数、应用的计划都从它来。 */
 interface Selection {
@@ -61,9 +63,6 @@ const KIND_LABEL: Record<AssetKind, string> = { skill: "Skill", mcp: "MCP", inst
 
 const INPUT_CLASS =
   "rounded-sm border border-line-2 bg-raised px-2.5 py-1 text-left text-[12px] text-tx-1 shadow-1 placeholder:text-tx-4";
-
-/** 选项自己滚动，下面的变更清单和主按钮同时看得到。 */
-const CHOICE_LIST_CLASS = "flex max-h-[34vh] shrink-0 flex-col gap-[7px] overflow-y-auto";
 
 function filterLocal(rows: LibraryRow[], query: string): LibraryRow[] {
   const q = query.trim().toLowerCase();
@@ -80,7 +79,7 @@ function hitBlockReason(hit: AssetHit): string | null {
 }
 
 /**
- * 720px 三合一 `+ 添加` 向导：本机已有、搜索 / 粘贴来源、自定义 MCP。
+ * 720px 四合一 `+ 添加` 向导：本机已有、本机目录、搜索 / 粘贴来源、自定义 MCP。
  * 先用内核出计划、列出全部路径，主按钮应用同一份计划。只写已接入项目。
  */
 export function AddAssetModal({
@@ -138,6 +137,9 @@ export function AddAssetModal({
       setPicked(null);
     }
   };
+
+  // ── 本机目录 ──
+  const localDir = useLocalDirTab();
 
   // ── 搜索 / 粘贴来源 ──
   const [input, setInput] = useState("");
@@ -215,6 +217,13 @@ export function AddAssetModal({
         name,
         plan: () => kernel.planAdd(root, name, kind),
       };
+    } else if (tab === "local-dir" && localDir.request) {
+      const { dir, source: sourceName, paths, names } = localDir.request;
+      selection = {
+        queryKey: ["add-plan", root, "local-dir", dir, sourceName, paths],
+        name: names.length === 1 ? (names[0] as string) : `${names.length} 个技能`,
+        plan: () => kernel.planAddFromDir(root, dir, sourceName, paths),
+      };
     } else if (tab === "market") {
       // 手输的来源写法不知道类型，交给内核认。
       const chosen = hit?.add
@@ -243,6 +252,9 @@ export function AddAssetModal({
     }
   }
 
+  // 「N 个技能」是中文结尾，和后面的字之间不空格。
+  const gap = tab === "local-dir" && (localDir.request?.paths.length ?? 0) > 1 ? "" : " ";
+
   const selectionKey = selection ? JSON.stringify(selection.queryKey) : null;
   // 在线来源出计划要拉仓库，点了「预览」才做。
   const needsPreview = tab === "market" && selection !== null && previewKey !== selectionKey;
@@ -255,12 +267,12 @@ export function AddAssetModal({
     load: () => (selection as Selection).plan(),
     emptyReason: (empty) => empty.title,
     choiceKey: selectionKey ?? "",
-    subject: `安装 ${selection?.name ?? ""} 失败`,
+    subject: `安装 ${selection?.name ?? ""}${gap}失败`,
     scope: { project: target?.id ?? "", kind: "add" },
     onClose,
     onApplied: (applied, plan, open) => {
       if (!target || !selection) return;
-      const message = `已安装 ${selection.name} 到 ${target.name}`;
+      const message = `已安装 ${selection.name}${gap}到 ${target.name}`;
       // 写的过程中弹窗被别的弹窗换掉了：不跳转，只报结果。
       if (!open) {
         showWritten(message, applied, plan);
@@ -284,9 +296,11 @@ export function AddAssetModal({
         ? null
         : tab === "custom-mcp"
           ? mcpReason
-          : tab === "local"
-            ? "先选一项"
-            : "先选一条搜索结果，或输入 owner/repo@名称";
+          : tab === "local-dir"
+            ? localDir.waiting
+            : tab === "local"
+              ? "先选一项"
+              : "先选一条搜索结果，或输入 owner/repo@名称";
 
   const planned = flow.primaryAction(primaryLabel, waiting);
   const previewBlock = flow.writeBlock ?? waiting;
@@ -379,6 +393,7 @@ export function AddAssetModal({
           >
             <UnderlineTabsList aria-label="添加方式">
               <UnderlineTabTrigger value="local">本机已有</UnderlineTabTrigger>
+              <UnderlineTabTrigger value="local-dir">本机目录</UnderlineTabTrigger>
               <UnderlineTabTrigger value="market">搜索 / 粘贴来源</UnderlineTabTrigger>
               <UnderlineTabTrigger value="custom-mcp">自定义 MCP</UnderlineTabTrigger>
             </UnderlineTabsList>
@@ -476,6 +491,8 @@ export function AddAssetModal({
           </QueryState>
         ) : null}
 
+        {tab === "local-dir" ? <LocalDirTab state={localDir} busy={flow.submitting} /> : null}
+
         {tab === "market" ? (
           <CardBox>
             <div className="flex items-center gap-2">
@@ -505,8 +522,17 @@ export function AddAssetModal({
                 {readOnlyReason}
               </div>
             ) : source.type === "path" ? (
-              <div className="text-[12px] text-tx-2">
-                本机路径不会发给 skills.sh。本机目录要先添加为本地来源。
+              <div className="flex flex-wrap items-center gap-2 text-[12px] text-tx-2">
+                <span>这是本机路径，改用「本机目录」页签列出。</span>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setTab("local-dir");
+                    localDir.open(input);
+                  }}
+                >
+                  转到本机目录
+                </Button>
               </div>
             ) : source.type === "secret" ? (
               <div role="alert" className="text-[12px] font-medium text-danger">

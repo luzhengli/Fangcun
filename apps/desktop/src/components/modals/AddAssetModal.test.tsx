@@ -238,7 +238,7 @@ describe("添加资产：搜索和输入（J-12）", () => {
       expect(primary()).toBeDisabled();
     }
     type(input, "~/skills");
-    expect(screen.getByText(/本机路径不会发给 skills.sh/)).toBeInTheDocument();
+    expect(screen.getByText("这是本机路径，改用「本机目录」页签列出。")).toBeInTheDocument();
     expect(spies.search).not.toHaveBeenCalled();
     expect(spies.planAdd).not.toHaveBeenCalled();
   });

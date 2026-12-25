@@ -99,10 +99,10 @@ model  paths  error                        纯类型，不做 IO
 
 错误过 IPC 时是 `{ code, message }`。界面按 `code` 分支，`message` 原样展示。
 
-目前桌面外壳通过 `commands.rs` + `main.rs` 暴露 **41 个 Tauri IPC 命令**（97 个 `ts-rs` 类型导出），涵盖只读查询、风险分级写入计划、钥匙串迁移（零明文仅传引用名）、本地来源管理、受限观测读取与系统辅助：
+目前桌面外壳通过 `commands.rs` + `main.rs` 暴露 Tauri IPC 命令（类型由 `ts-rs` 导出），涵盖只读查询、风险分级写入计划、钥匙串迁移（零明文仅传引用名）、本地来源管理、受限观测读取与系统辅助：
 
-- 写入命令成对：`plan_*`（`plan_sync`、`plan_init`、`plan_unregister_project`、`plan_adopt`、`plan_adopt_with_scope`、`plan_adopt_and_remove_global`、`plan_finding`、`plan_secret_migrate`、`plan_rollback`、`plan_rollback_record`、`plan_drift`、`plan_remove_global`、`plan_demote_global`、`plan_add`、`plan_add_custom_mcp`、`plan_lock`、`plan_export_skills_lock`、`plan_update`）出计划，`apply_plan` 落盘。另有 `check_upstream`、`add_local_source`、`bind_asset_source` 等写入/配置命令，全量受 `require_write` 守卫。
-- 只读查询与观测命令：`overview`、`projects`、`effective_context`、`manifest_view`、`history`、`doctor`、`rescan`、`global_overview`、`library_overview`、`log`、`status`、`why`、`suggest_mode`、`secret_finding_status`、`secrets`、`local_sources`、`inspect_observed`（严格适配器白名单 + 反 TOCTOU + AST 脱敏 + 64KB 截断）、`search_assets`（`market=true` 时需写权限）、`recheck_project`（基于 `fangcun.toml`/`fangcun.lock` 内容哈希指纹校准）。
+- 写入命令成对：`plan_*`（`plan_sync`、`plan_init`、`plan_unregister_project`、`plan_adopt`、`plan_adopt_with_scope`、`plan_adopt_and_remove_global`、`plan_finding`、`plan_secret_migrate`、`plan_rollback`、`plan_rollback_record`、`plan_drift`、`plan_remove_global`、`plan_demote_global`、`plan_add`、`plan_add_custom_mcp`、`plan_add_from_dir`、`plan_lock`、`plan_export_skills_lock`、`plan_update`）出计划，`apply_plan` 落盘。另有 `check_upstream`、`add_local_source`、`bind_asset_source` 等写入/配置命令，全量受 `require_write` 守卫。
+- 只读查询与观测命令：`overview`、`projects`、`effective_context`、`manifest_view`、`history`、`doctor`、`rescan`、`global_overview`、`library_overview`、`log`、`status`、`why`、`suggest_mode`、`secret_finding_status`、`secrets`、`local_sources`、`scan_local_dir`（只列一个目录里的技能，不登记）、`inspect_observed`（严格适配器白名单 + 反 TOCTOU + AST 脱敏 + 64KB 截断）、`search_assets`（`market=true` 时需写权限）、`recheck_project`（基于 `fangcun.toml`/`fangcun.lock` 内容哈希指纹校准）。
 - 外壳系统辅助命令：`pick_directory`（tauri-plugin-dialog 弹选目录，capabilities 不向前端放开插件权限）、`reveal_settings`（`open -R`）、`settings` / `save_settings`（切换只读模式时 `AppState::reopen` 换新代次内核）。应用菜单「设置…」（`⌘,`）发 `open-settings` 事件开关居中设置浮层；窗口 `WindowEvent::Focused(true)` 触发 `recheck_on_focus`；`tray.rs` 驱动菜单栏常驻单色模板图标与待处理脉冲深链。
 
 内核事件（漂移、清单变更 `ManifestChanged`、活动记录新增）：外壳启动时 `AppState::watch` 按 `Kernel::watch_specs` 监听受管资产、全局目录以及各项目 `fangcun.toml` / `fangcun.lock`，有变化时增量刷新并推送 `kernel-event`；`apply_plan` 之后静默刷新内存扫描缓存（`refresh_scan_silently`，不额外写 `Checkup` 记录）并重设监听目录。启动时在后台线程做预热扫描，上游检查延后 3 秒执行。
@@ -121,8 +121,8 @@ src/
       governance/ 收录、下沉、移出、来源、回滚预览、项目设置
     DetailDrawer.tsx / Icons.tsx（单色 1.5px 内联 SVG，Lucide 齿轮/FolderPlus/PanelLeft，零 Emoji）
   ipc/          到内核的唯一通道
-    bindings/   内核导出的 ts-rs 类型（97 个），不手改
-    commands.ts 41 个带类型 IPC 调用
+    bindings/   内核导出的 ts-rs 类型，不手改
+    commands.ts 带类型的 IPC 调用
     queries.ts  TanStack Query hook、作用域精准失效与 fail-closed 只读判断
     fixtures/   有状态三工具示例数据（store.ts / snapshot.ts），发布版不包含
   realkernel/   用真实内核产出的数据测各页面；`data/*.snapshot` 由内核测试生成

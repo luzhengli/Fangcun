@@ -3,20 +3,17 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { CardBox } from "@/components/ui/Card";
 import { ModalDialog } from "@/components/ui/Dialog";
-import { EmptyState } from "@/components/ui/EmptyState";
 import { QueryState } from "@/components/ui/QueryState";
 import { kernel } from "@/ipc/commands";
 import { invalidateAfterWrite, keys, useLocalSources } from "@/ipc/queries";
 import type { AssetKind, LocalSourceInfo } from "@/ipc/types";
 import { errorText } from "@/lib/format";
 import { useToast } from "@/state/toast";
+import { SOURCE_NAME } from "../sourceName";
 import { useWriteBlock } from "../workflow/planWrite";
 
 const INPUT_CLASS =
   "min-w-0 flex-1 rounded-sm border border-line-2 bg-raised px-2.5 py-1 text-left font-mono text-[12px] text-tx-1 shadow-1";
-
-/** 和内核 `is_plain` 一致：来源名只能是这些字符。 */
-const SOURCE_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 
 /** 弹窗被换掉之后，异步回来的结果不能再关弹窗。 */
 function useMounted() {
@@ -96,7 +93,7 @@ function useLocalSourceForm() {
     }
   };
 
-  return { sources, name, setName, dir, setDir, pick, submit, busy, invalid, failure, mounted };
+  return { sources, name, setName, dir, setDir, pick, submit, busy, invalid, failure };
 }
 
 function LocalSourceFields({ form }: { form: ReturnType<typeof useLocalSourceForm> }) {
@@ -126,71 +123,6 @@ function LocalSourceFields({ form }: { form: ReturnType<typeof useLocalSourceFor
         />
       </div>
     </div>
-  );
-}
-
-export function LocalSourceModal({ onClose }: { onClose: () => void }) {
-  const showToast = useToast((s) => s.show);
-  const form = useLocalSourceForm();
-
-  return (
-    <ModalDialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !form.busy) onClose();
-      }}
-      compact
-      title="添加本地来源"
-      subtitle="把本机的一个目录登记为技能来源。只记进方寸的来源表，不改这个目录，也不写项目文件。"
-      footerRight={
-        <Button disabled={form.busy} onClick={onClose}>
-          取消
-        </Button>
-      }
-      primaryAction={{
-        label: "添加来源",
-        busyLabel: "添加中…",
-        busy: form.busy,
-        disabled: Boolean(form.invalid),
-        disabledReason: form.invalid ?? undefined,
-        onAction: () =>
-          void form.submit().then((created) => {
-            if (!created) return;
-            if (form.mounted.current) onClose();
-            showToast(`✓ 已添加本地来源 local:${created.name}`);
-          }),
-      }}
-      error={form.failure ? { message: form.failure } : null}
-    >
-      <fieldset disabled={form.busy} className="m-0 flex min-w-0 flex-col border-0 p-0">
-        <CardBox>
-          <LocalSourceFields form={form} />
-        </CardBox>
-      </fieldset>
-      <CardBox>
-        <strong className="text-[12.5px] text-tx-1">已有来源</strong>
-        <QueryState
-          query={form.sources}
-          loadingText="正在读取本地来源…"
-          errorTitle="读取本地来源失败"
-          isEmpty={(list) => list.length === 0}
-          empty={<EmptyState title="还没有本地来源" className="py-2" />}
-          className="py-2"
-        >
-          {(list) => (
-            <ul className="m-0 flex list-none flex-col gap-1 p-0">
-              {list.map((s) => (
-                <li key={s.name} className="flex flex-wrap items-baseline gap-2 text-[12px]">
-                  <span className="font-medium text-tx-1">local:{s.name}</span>
-                  <code className="break-all font-mono text-tx-2">{s.path}</code>
-                  {s.exists ? null : <span className="text-warn">目录不存在</span>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </QueryState>
-      </CardBox>
-    </ModalDialog>
   );
 }
 

@@ -766,6 +766,18 @@ describe("来源", () => {
     await waitFor(() => expect(bind).toHaveBeenCalledWith("tdd", "skill", "github:o/r"));
   });
 
+  /** 「绑定来源」里的登记表单。 */
+  async function openSourceForm() {
+    const dialog = await open({ kind: "bind-source", asset: "tdd", assetKind: "skill" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加本地来源" }));
+    return {
+      dialog,
+      dir: within(dialog).getByRole("textbox", { name: "目录" }),
+      name: within(dialog).getByRole("textbox", { name: "名称" }),
+      add: within(dialog).getByRole("button", { name: "添加来源" }),
+    };
+  }
+
   it("添加本地来源：列出已有、校验、登记", async () => {
     vi.spyOn(kernel, "localSources").mockResolvedValue([
       { name: "mine", path: "~/code/mine", exists: false },
@@ -773,34 +785,36 @@ describe("来源", () => {
     const add = vi
       .spyOn(kernel, "addLocalSource")
       .mockResolvedValue({ name: "team", path: "~/code/team", exists: true });
-    const dialog = await open({ kind: "local-source" });
-    expect(await within(dialog).findByText("~/code/mine")).toBeInTheDocument();
-    expect(dialog).toHaveTextContent("目录不存在");
-    expect(dialog).toHaveTextContent("不改这个目录");
+    const form = await openSourceForm();
+    expect(
+      await within(form.dialog).findByRole("button", { name: "local:mine" }),
+    ).toBeInTheDocument();
 
-    const dir = within(dialog).getByRole("textbox", { name: "目录" });
-    const name = within(dialog).getByRole("textbox", { name: "名称" });
-    fireEvent.change(dir, { target: { value: "~/code/team" } });
-    fireEvent.change(name, { target: { value: "team" } });
-    expect(primary(dialog)).toBeDisabled();
-    expect(dialog).toHaveTextContent("填完整路径");
-    fireEvent.change(dir, { target: { value: "/w/team" } });
-    fireEvent.change(name, { target: { value: "mine" } });
-    expect(dialog).toHaveTextContent("已有同名来源");
-    fireEvent.change(name, { target: { value: "团队 库" } });
-    expect(dialog).toHaveTextContent("只能用字母、数字");
-    fireEvent.change(name, { target: { value: "team" } });
-    await waitFor(() => expect(primary(dialog)).toBeEnabled());
+    fireEvent.change(form.dir, { target: { value: "~/code/team" } });
+    fireEvent.change(form.name, { target: { value: "team" } });
+    expect(form.add).toBeDisabled();
+    expect(form.dialog).toHaveTextContent("填完整路径");
+    fireEvent.change(form.dir, { target: { value: "/w/team" } });
+    fireEvent.change(form.name, { target: { value: "mine" } });
+    expect(form.dialog).toHaveTextContent("已有同名来源");
+    fireEvent.change(form.name, { target: { value: "团队 库" } });
+    expect(form.dialog).toHaveTextContent("只能用字母、数字");
+    fireEvent.change(form.name, { target: { value: "team" } });
+    await waitFor(() => expect(form.add).toBeEnabled());
     expect(add).not.toHaveBeenCalled();
-    fireEvent.click(primary(dialog));
+    fireEvent.click(form.add);
     await waitFor(() => expect(add).toHaveBeenCalledWith("team", "/w/team"));
+    await waitFor(() =>
+      expect(within(form.dialog).getByRole("textbox", { name: "来源地址" })).toHaveValue(
+        "local:team",
+      ),
+    );
   });
 
   it("添加本地来源：选目录框的标题写用途", async () => {
-    vi.spyOn(kernel, "localSources").mockResolvedValue([]);
     const pick = vi.spyOn(kernel, "pickDirectory").mockResolvedValue("/w/team");
-    const dialog = await open({ kind: "local-source" });
-    fireEvent.click(await within(dialog).findByRole("button", { name: "选择目录…" }));
+    const form = await openSourceForm();
+    fireEvent.click(within(form.dialog).getByRole("button", { name: "选择目录…" }));
     await waitFor(() => expect(pick).toHaveBeenCalledWith("选择本地来源目录"));
   });
 
@@ -808,23 +822,21 @@ describe("来源", () => {
     vi.spyOn(kernel, "addLocalSource").mockRejectedValue(
       new IpcError({ code: "source", message: "不能将系统目录添加为本地来源" }),
     );
-    const dialog = await open({ kind: "local-source" });
-    expect(await within(dialog).findByText("还没有本地来源")).toBeInTheDocument();
-    fireEvent.change(within(dialog).getByRole("textbox", { name: "目录" }), {
-      target: { value: "/etc/x" },
-    });
-    fireEvent.change(within(dialog).getByRole("textbox", { name: "名称" }), {
-      target: { value: "x" },
-    });
-    await waitFor(() => expect(primary(dialog)).toBeEnabled());
-    fireEvent.click(primary(dialog));
-    expect(await within(dialog).findByText(/不能将系统目录/)).toBeInTheDocument();
+    const form = await openSourceForm();
+    fireEvent.change(form.dir, { target: { value: "/etc/x" } });
+    fireEvent.change(form.name, { target: { value: "x" } });
+    await waitFor(() => expect(form.add).toBeEnabled());
+    fireEvent.click(form.add);
+    expect(await within(form.dialog).findByText(/不能将系统目录/)).toBeInTheDocument();
+    expect(useModals.getState().modal).toMatchObject({ kind: "bind-source" });
   });
 
   it("添加本地来源：列表读取失败时写原因，不能登记", async () => {
     vi.spyOn(kernel, "localSources").mockRejectedValue(new Error("sources.toml 解析失败"));
-    const dialog = await open({ kind: "local-source" });
-    expect(await within(dialog).findByText(/sources.toml 解析失败/)).toBeInTheDocument();
-    expect(primary(dialog)).toBeDisabled();
+    const form = await openSourceForm();
+    expect(await within(form.dialog).findByText(/sources.toml 解析失败/)).toBeInTheDocument();
+    fireEvent.change(form.dir, { target: { value: "/w/team" } });
+    fireEvent.change(form.name, { target: { value: "team" } });
+    expect(form.add).toBeDisabled();
   });
 });

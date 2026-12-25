@@ -83,7 +83,9 @@ function usedBy(users: { name: string; path: string }[]) {
 
 /** 写的过程中弹窗被换成另一个。 */
 function replaceModal() {
-  act(() => useModals.getState().openModal({ kind: "local-source" }));
+  act(() =>
+    useModals.getState().openModal({ kind: "bind-source", asset: "other", assetKind: "skill" }),
+  );
 }
 
 const onePlan = () => Promise.resolve<ChangePlan>(plan(1, "计划"));
@@ -262,17 +264,24 @@ describe("来源弹窗（d1-7）", () => {
     });
   }
 
+  async function openSourceForm() {
+    const opened = await open({ kind: "bind-source", asset: "tdd", assetKind: "skill" });
+    fireEvent.click(within(opened.dialog).getByRole("button", { name: "添加本地来源" }));
+    fillSource(opened.dialog);
+    const add = within(opened.dialog).getByRole("button", { name: "添加来源" });
+    await waitFor(() => expect(add).toBeEnabled());
+    return { ...opened, add };
+  }
+
   it("添加本地来源：同一帧点两次只发一次", async () => {
     const pending = deferred<LocalSourceInfo>();
-    const add = vi.spyOn(kernel, "addLocalSource").mockReturnValue(pending.promise);
-    const { dialog } = await open({ kind: "local-source" });
-    fillSource(dialog);
-    await waitFor(() => expect(primary(dialog)).toBeEnabled());
+    const addSource = vi.spyOn(kernel, "addLocalSource").mockReturnValue(pending.promise);
+    const { dialog, add } = await openSourceForm();
     act(() => {
-      primary(dialog).click();
-      primary(dialog).click();
+      add.click();
+      add.click();
     });
-    expect(add).toHaveBeenCalledTimes(1);
+    expect(addSource).toHaveBeenCalledTimes(1);
     expect(within(dialog).getByRole("textbox", { name: "目录" })).toBeDisabled();
     await act(async () => pending.resolve(created));
   });
@@ -311,19 +320,15 @@ describe("来源弹窗（d1-7）", () => {
     expect(within(dialog).getByRole("textbox", { name: "来源地址" })).toHaveValue("local:team");
   });
 
-  it("添加本地来源写到一半弹窗被换掉：写完不关后来的弹窗", async () => {
+  it("添加本地来源写到一半弹窗被换掉：失败进提示条，不关后来的弹窗", async () => {
     const pending = deferred<LocalSourceInfo>();
     vi.spyOn(kernel, "addLocalSource").mockReturnValue(pending.promise);
-    const { dialog } = await open({ kind: "local-source" });
-    fillSource(dialog);
-    await waitFor(() => expect(primary(dialog)).toBeEnabled());
-    fireEvent.click(primary(dialog));
-    act(() =>
-      useModals.getState().openModal({ kind: "bind-source", asset: "tdd", assetKind: "skill" }),
-    );
-    await act(async () => pending.resolve(created));
-    expect(useModals.getState().modal).toMatchObject({ kind: "bind-source" });
-    expect(useToast.getState().toast?.message).toMatch(/已添加本地来源 local:team/);
+    const { add } = await openSourceForm();
+    fireEvent.click(add);
+    replaceModal();
+    await act(async () => pending.reject(new Error("sources.toml 写不进去")));
+    expect(useModals.getState().modal).toMatchObject({ kind: "bind-source", asset: "other" });
+    expect(JSON.stringify(useToast.getState().errors)).toContain("sources.toml 写不进去");
   });
 
   it("绑定来源写到一半弹窗被换掉：写完不关后来的弹窗", async () => {
@@ -337,7 +342,7 @@ describe("来源弹窗（d1-7）", () => {
     fireEvent.click(primary(dialog));
     replaceModal();
     await act(async () => pending.resolve(null));
-    expect(useModals.getState().modal).toMatchObject({ kind: "local-source" });
+    expect(useModals.getState().modal).toMatchObject({ kind: "bind-source", asset: "other" });
   });
 });
 
