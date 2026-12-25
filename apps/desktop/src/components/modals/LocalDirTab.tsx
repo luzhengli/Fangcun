@@ -29,6 +29,11 @@ function firstPerName(skills: readonly LocalDirSkill[]): LocalDirSkill[] {
   });
 }
 
+/** 像一个写完整的路径：粘贴这样的内容时直接列出，不等回车。 */
+function isFullPath(value: string): boolean {
+  return /^['"]?(\/|~\/)/.test(value.trim());
+}
+
 /** 页签的状态。放在弹窗里，切走页签再回来不丢。 */
 export function useLocalDirTab() {
   const [path, setPath] = useState("");
@@ -49,7 +54,8 @@ export function useLocalDirTab() {
 
   /** 列出一个目录。同一个目录再列一次只重读，换目录时清空选择和来源名。 */
   const open = (value: string) => {
-    const next = value.trim();
+    // 从访达、终端复制来的路径可能带引号。
+    const next = value.trim().replace(/^(['"])(.*)\1$/, "$2");
     if (!next) return;
     setPath(next);
     setPickError(null);
@@ -95,10 +101,12 @@ export function useLocalDirTab() {
   /** 出计划之前缺什么。 */
   const waiting =
     dir === null
-      ? "先选择目录"
+      ? path.trim()
+        ? "还没列出技能，先点「列出」"
+        : "先选择目录"
       : path.trim() !== dir
         ? // 框里是新路径，下面还是旧目录的技能：不让装错。
-          "路径改过了，按回车重新列出"
+          "路径已更改，先点「列出」"
         : scan.isError
           ? "无法读取此目录"
           : !data || scan.isFetching
@@ -131,6 +139,8 @@ export function useLocalDirTab() {
     path,
     setPath,
     dir,
+    /** 框里的路径还没列出来。 */
+    canList: path.trim() !== "" && path.trim() !== dir,
     open,
     pick,
     pickError,
@@ -156,10 +166,15 @@ export function LocalDirTab({ state, busy }: { state: LocalDirState; busy: boole
       <div className="flex items-center gap-2">
         <input
           type="text"
-          aria-label="粘贴目录路径，按回车列出"
-          placeholder="粘贴目录路径，按回车列出"
+          aria-label="粘贴或输入目录路径"
+          placeholder="粘贴或输入目录路径"
           value={state.path}
-          onChange={(e) => state.setPath(e.target.value)}
+          onChange={(e) => {
+            const { value } = e.target;
+            const pasted = (e.nativeEvent as InputEvent).inputType === "insertFromPaste";
+            if (pasted && isFullPath(value)) state.open(value);
+            else state.setPath(value);
+          }}
           onKeyDown={(e) => {
             // 输入法选字的回车不算。
             if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
@@ -168,6 +183,9 @@ export function LocalDirTab({ state, busy }: { state: LocalDirState; busy: boole
           }}
           className={INPUT_CLASS}
         />
+        <Button size="sm" disabled={!state.canList} onClick={() => state.open(state.path)}>
+          列出
+        </Button>
         <Button size="sm" onClick={() => void state.pick()}>
           选择目录…
         </Button>

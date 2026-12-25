@@ -81,7 +81,7 @@ const ready = (label: string) =>
     expect(primary()).toHaveTextContent(label);
     expect(primary()).toBeEnabled();
   });
-const pathInput = () => screen.getByRole("textbox", { name: "粘贴目录路径，按回车列出" });
+const pathInput = () => screen.getByRole("textbox", { name: "粘贴或输入目录路径" });
 const nameInput = () => screen.getByRole("textbox", { name: "来源名称" }) as HTMLInputElement;
 const type = (el: HTMLElement, value: string) => fireEvent.change(el, { target: { value } });
 const boxes = () => screen.getAllByRole("checkbox") as HTMLInputElement[];
@@ -91,7 +91,7 @@ const box = (path: string) =>
   ).getByRole("checkbox") as HTMLInputElement;
 
 async function list(dir: string) {
-  type(await screen.findByRole("textbox", { name: "粘贴目录路径，按回车列出" }), dir);
+  type(await screen.findByRole("textbox", { name: "粘贴或输入目录路径" }), dir);
   fireEvent.keyDown(pathInput(), { key: "Enter" });
   await screen.findByText(/共 \d+ 个技能/);
 }
@@ -104,8 +104,40 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const paste = (value: string) =>
+  fireEvent.input(pathInput(), { target: { value }, inputType: "insertFromPaste" });
+
 describe("本机目录：列出与写入", () => {
-  it("改了路径还没按回车时不能安装旧目录里的技能", async () => {
+  it.each([
+    ["/w/team", "/w/team"],
+    ["  ~/team skills\n", "~/team skills"],
+    ["'/w/my skills'", "/w/my skills"],
+  ])("粘贴完整路径直接列出，不用按回车：%s", async (text, dir) => {
+    const spies = setup();
+    open();
+    await screen.findByText("未选择目录");
+    paste(text);
+    await screen.findByText(/共 \d+ 个技能/);
+    expect(spies.scan).toHaveBeenCalledExactlyOnceWith(dir);
+    expect(screen.getByRole("button", { name: "列出" })).toBeDisabled();
+  });
+
+  it("手打的路径点「列出」才列；粘贴的半截路径不自动列", async () => {
+    const spies = setup();
+    open();
+    await screen.findByText("未选择目录");
+    const button = screen.getByRole("button", { name: "列出" });
+    expect(button).toBeDisabled();
+    paste("team");
+    type(pathInput(), "/w/team");
+    expect(spies.scan).not.toHaveBeenCalled();
+    expect(screen.getByText("还没列出技能，先点「列出」")).toBeInTheDocument();
+    fireEvent.click(button);
+    await screen.findByText(/共 \d+ 个技能/);
+    expect(spies.scan).toHaveBeenCalledExactlyOnceWith("/w/team");
+  });
+
+  it("改了路径还没列出时不能安装旧目录里的技能", async () => {
     const spies = setup();
     open();
     await list("/w/team");
@@ -113,7 +145,7 @@ describe("本机目录：列出与写入", () => {
     await ready("安装 sql-review");
     type(pathInput(), "/w/other");
     expect(primary()).toBeDisabled();
-    expect(screen.getByText("路径改过了，按回车重新列出")).toBeInTheDocument();
+    expect(screen.getByText("路径已更改，先点「列出」")).toBeInTheDocument();
     fireEvent.click(primary());
     expect(spies.apply).not.toHaveBeenCalled();
     // 改回来就恢复，勾选还在。
@@ -171,7 +203,7 @@ describe("本机目录：列出与写入", () => {
   it("粘贴路径按回车列出，失焦不触发", async () => {
     const spies = setup();
     open();
-    type(await screen.findByRole("textbox", { name: "粘贴目录路径，按回车列出" }), " ~/team ");
+    type(await screen.findByRole("textbox", { name: "粘贴或输入目录路径" }), " ~/team ");
     fireEvent.blur(pathInput());
     expect(spies.scan).not.toHaveBeenCalled();
     fireEvent.keyDown(pathInput(), { key: "Enter" });
@@ -281,7 +313,7 @@ describe("本机目录：列出与写入", () => {
       new IpcError({ code: "source", message: "不能将系统目录添加为本地来源" }),
     );
     open();
-    type(await screen.findByRole("textbox", { name: "粘贴目录路径，按回车列出" }), "/etc");
+    type(await screen.findByRole("textbox", { name: "粘贴或输入目录路径" }), "/etc");
     fireEvent.keyDown(pathInput(), { key: "Enter" });
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("无法读取此目录：不能将系统目录添加为本地来源");
@@ -299,7 +331,7 @@ describe("本机目录：列出与写入", () => {
       }),
     );
     open();
-    type(await screen.findByRole("textbox", { name: "粘贴目录路径，按回车列出" }), "/w/empty");
+    type(await screen.findByRole("textbox", { name: "粘贴或输入目录路径" }), "/w/empty");
     fireEvent.keyDown(pathInput(), { key: "Enter" });
     expect((await screen.findAllByText("正在列出技能…")).length).toBeGreaterThan(0);
     expect(primary()).toBeDisabled();
