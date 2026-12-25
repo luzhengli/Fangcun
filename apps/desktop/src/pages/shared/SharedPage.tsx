@@ -408,7 +408,8 @@ export function SharedPage() {
                       const cannotCheck = !removable || readOnly;
                       const checked = !cannotCheck && pickedIds.has(r.id);
                       const tone = cannotRemoveReason || isBuiltin ? "muted" : toneForGlobalRow(r);
-                      const usedNames = r.usage.filter((u) => u.mark === "used").map((u) => u.name);
+                      // 按触发次数算：项目里有同名项时标记不是 `used`，但触发过就不能写成 0。
+                      const usedNames = r.usage.filter((u) => u.triggers > 0).map((u) => u.name);
                       const shared = sharedReaders(r, globalTool, detectedTools);
 
                       const adoptButton = (

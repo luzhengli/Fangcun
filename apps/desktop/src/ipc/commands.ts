@@ -22,6 +22,7 @@ import type {
   HistoryEntry,
   KernelEventExt,
   LibraryOverviewExt,
+  LocalDirScan,
   LocalSourceInfo,
   ManifestEditExt,
   ManifestView,
@@ -98,6 +99,13 @@ export interface Commands {
   }) => ChangePlanExt;
   secrets: () => SecretInfo[];
   local_sources: () => LocalSourceInfo[];
+  scan_local_dir: (args: { dir: string }) => LocalDirScan;
+  plan_add_from_dir: (args: {
+    projectRoot: string;
+    dir: string;
+    source: string;
+    paths: string[];
+  }) => ChangePlanExt;
   add_local_source: (args: { name: string; dir: string }) => LocalSourceInfo;
   bind_asset_source: (args: { asset: string; kind: AssetKind; source: string }) => null;
   inspect_observed: (args: { path: string; projectRoot?: string | null }) => ObservedInspection;
@@ -161,6 +169,9 @@ export const kernel = {
     call("plan_secret_migrate", { findingId, overrides }),
   secrets: () => call("secrets"),
   localSources: () => call("local_sources"),
+  scanLocalDir: (dir: string) => call("scan_local_dir", { dir }),
+  planAddFromDir: (projectRoot: string, dir: string, source: string, paths: string[]) =>
+    call("plan_add_from_dir", { projectRoot, dir, source, paths }),
   addLocalSource: (name: string, dir: string) => call("add_local_source", { name, dir }),
   bindAssetSource: (asset: string, kind: AssetKind, source: string) =>
     call("bind_asset_source", { asset, kind, source }),

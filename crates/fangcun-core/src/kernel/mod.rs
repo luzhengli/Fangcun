@@ -44,7 +44,10 @@ mod item_state;
 mod library_ops;
 mod pending;
 pub use crate::materializer::secret_migrate::{SecretFindingItem, SecretRefOverride};
-pub use library_ops::{AssetHit, CustomMcpInput, GlobalRemoveScope, HitOrigin, LocalSourceInfo};
+pub use library_ops::{
+    AssetHit, CustomMcpInput, GlobalRemoveScope, HitOrigin, LocalDirScan, LocalDirSkill,
+    LocalSourceInfo,
+};
 mod upstream;
 pub use upstream::{Updatable, UpdateBlock, UpstreamReport};
 mod library_view;

@@ -165,7 +165,7 @@ fn things_only_the_desktop_can_do_say_where() {
         .has("绑定来源");
     env.run(&["--yes", "add", "local:nosuch@gamma"])
         .fail()
-        .has("点「添加本地来源」");
+        .has("选「本机目录」");
 }
 
 #[test]

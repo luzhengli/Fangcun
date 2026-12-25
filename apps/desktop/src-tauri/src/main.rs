@@ -104,6 +104,8 @@ fn main() {
             commands::plan_secret_migrate,
             commands::secrets,
             commands::local_sources,
+            commands::scan_local_dir,
+            commands::plan_add_from_dir,
             commands::add_local_source,
             commands::bind_asset_source,
             commands::inspect_observed,

@@ -64,6 +64,9 @@ const handlers: Partial<Commands> = {
     fixtureStore.planSecretMigrate(findingId, overrides),
   secrets: () => fixtureStore.secrets(),
   local_sources: () => fixtureStore.localSources(),
+  scan_local_dir: ({ dir }) => fixtureStore.scanLocalDir(dir),
+  plan_add_from_dir: ({ projectRoot, dir, source, paths }) =>
+    fixtureStore.planAddFromDir(projectRoot, dir, source, paths),
   add_local_source: ({ name, dir }) => fixtureStore.addLocalSource(name, dir),
   bind_asset_source: ({ asset, kind, source }) => fixtureStore.bindAssetSource(asset, kind, source),
   inspect_observed: ({ path }) => fixtureStore.inspectObserved(path),

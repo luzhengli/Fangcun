@@ -12,7 +12,7 @@ use crate::global::{GlobalItemRef, GlobalOverview, GlobalStatus};
 use crate::journal::RecordKind;
 use crate::library::Library;
 use crate::library::mcp::McpSpec;
-use crate::library::source::Source;
+use crate::library::source::{Source, Sources};
 use crate::manifest::{McpDecl, SkillDecl};
 use crate::materializer::ledger::{Adopted, Ledger};
 use crate::materializer::secret_migrate::{SecretFindingItem, SecretRefOverride};
@@ -69,6 +69,33 @@ pub struct LocalSourceInfo {
     /// 展示路径（`~/` 缩写）。
     pub path: String,
     pub exists: bool,
+}
+
+/// 本机目录里的一个技能（6.1「添加 → 本机目录」）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LocalDirSkill {
+    pub name: String,
+    pub description: Option<String>,
+    /// 相对所选目录的路径，加入时按它认；技能就在所选目录里时为空字符串。
+    pub path: String,
+    /// 不能加入的原因；能加入时为空。
+    pub blocked: Option<String>,
+}
+
+/// 选中的本机目录和里面的技能。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LocalDirScan {
+    /// 展示路径（`~/` 缩写），也可以原样传回来。
+    pub dir: String,
+    /// 清单里写的来源名（`local:<名字>`）：登记过的用原名，没登记过的按目录名给一个。
+    pub source: String,
+    /// 这个目录已经登记过，来源名不能改。
+    pub registered: bool,
+    pub skills: Vec<LocalDirSkill>,
 }
 
 /// 新增自定义 MCP 的参数（§6.1 #15，严守规则 9：绝不接受明文密钥）。
@@ -1086,7 +1113,7 @@ impl Kernel {
     pub fn add_local_source(&self, name: &str, dir: &Path) -> Result<LocalSourceInfo> {
         self.require_write("add_local_source")?;
         let name = name.trim();
-        let canon = crate::library::source::Sources::validate_local_dir(dir, &self.user_home)?;
+        let canon = Sources::validate_local_dir(dir, &self.user_home)?;
         let sources = self.sources();
         sources.remember_local(name, &canon)?;
         Ok(LocalSourceInfo {
@@ -1094,6 +1121,176 @@ impl Kernel {
             path: display_path(&canon, &self.user_home),
             exists: true,
         })
+    }
+
+    /// 列出一个本机目录里的技能（6.1「添加 → 本机目录」）。只读，不登记来源。
+    pub fn scan_local_dir(&self, dir: &Path) -> Result<LocalDirScan> {
+        let canon = self.checked_local_dir(dir)?;
+        let (source, registered) = self.sources().name_for_dir(&canon)?;
+        let skills = Sources::skills_in_dir(&canon)
+            .into_iter()
+            .map(|s| LocalDirSkill {
+                blocked: skill_name_problem(&s.name),
+                name: s.name,
+                description: s.description,
+                path: s.path,
+            })
+            .collect();
+        Ok(LocalDirScan {
+            dir: display_path(&canon, &self.user_home),
+            source,
+            registered,
+            skills,
+        })
+    }
+
+    /// 把一个本机目录里选中的技能加进项目清单，更新锁并同步，一份计划。`paths` 是
+    /// [`LocalDirSkill::path`]。目录没登记过时，登记它也在这份计划里，应用之前什么都不写。
+    pub fn plan_add_from_dir(
+        &self,
+        project_root: &Path,
+        dir: &Path,
+        source: &str,
+        paths: &[String],
+    ) -> Result<ChangePlan> {
+        self.require_write("add_from_dir")?;
+        let canon = self.checked_local_dir(dir)?;
+        let source = source.trim();
+        let sources = self.sources_preview();
+        let (listed, registered) = sources.name_for_dir(&canon)?;
+        if registered && listed != source {
+            return Err(Error::Source(format!(
+                "这个目录已经登记为来源 {listed}，不能换名字"
+            )));
+        }
+        let previous = sources
+            .list_local()?
+            .into_iter()
+            .find_map(|(name, old)| (name == source).then_some(old));
+        if !registered && let Some(old) = previous.as_ref().filter(|old| old.is_dir()) {
+            return Err(Error::Source(format!(
+                "来源名 {source} 已经用于 {}，换一个名字",
+                display_path(old, &self.user_home)
+            )));
+        }
+
+        let found = Sources::skills_in_dir(&canon);
+        let mut picked: BTreeMap<String, String> = BTreeMap::new();
+        for path in paths {
+            let Some(skill) = found.iter().find(|s| s.path == *path) else {
+                return Err(Error::NotFound(format!(
+                    "{} 里的技能 {path}",
+                    display_path(&canon, &self.user_home)
+                )));
+            };
+            if let Some(problem) = skill_name_problem(&skill.name) {
+                return Err(Error::Source(problem));
+            }
+            if let Some(other) = picked.insert(skill.name.clone(), skill.path.clone())
+                && other != skill.path
+            {
+                return Err(Error::Source(format!(
+                    "选中了两个叫 {} 的技能，一个项目里只能有一个",
+                    skill.name
+                )));
+            }
+        }
+        if picked.is_empty() {
+            return Err(Error::NotFound("要加的技能".to_owned()));
+        }
+
+        let (mut project, lock) = self.manifest_and_lock(project_root)?;
+        let library = Library::open(&self.home)?;
+        let project_name = crate::scanner::project_name(project_root);
+        let names = picked.keys().cloned().collect::<Vec<_>>().join("、");
+        let title = format!("把 {names} 加进 {project_name}");
+        let mut builder = PlanBuilder::new(
+            title.clone(),
+            RecordKind::Sync,
+            SnapshotScope::Project(project_root.to_path_buf()),
+        );
+        let source_ref = SourceRef(format!("local:{source}"));
+        let mut additions = Vec::new();
+        for (name, path) in &picked {
+            if let Some(existing) = project.manifest.skills.get(name) {
+                builder.note(PlanNote::info(format!(
+                    "{name} 已在 {project_name} 的清单里（来源 {}），保持不变",
+                    existing.source
+                )));
+                continue;
+            }
+            // 目录里有同名的几份时，清单要写明是哪一份（F2）。
+            let same_name = found.iter().filter(|s| s.name == *name).count();
+            additions.push(Addition::Skill(
+                name.clone(),
+                SkillDecl {
+                    path: (same_name > 1).then(|| path.clone()),
+                    ..skill_decl(&source_ref)
+                },
+            ));
+        }
+        if additions.is_empty() && registered {
+            builder.set_title(format!("{names} 已在 {project_name} 的清单里"));
+            return Ok(self.issue(builder));
+        }
+        // 命令行只认登记过的来源，一次加一项。
+        if registered
+            && let ([Addition::Skill(name, decl)], 1) = (additions.as_slice(), picked.len())
+            && decl.path.is_none()
+        {
+            builder = builder.command(format!("fangcun add {}@{name}", source_ref.0));
+        }
+        if let [Addition::Skill(name, _)] = additions.as_slice() {
+            builder.subject(name.clone(), None);
+        }
+        if !registered {
+            // 先取来源表现在的样子：应用前对不上就作废，不盖掉别处刚登记的来源。
+            let _ = builder.planned_bytes(&self.home.sources_file());
+            sources.remember_local(source, &canon)?;
+            sources.keep_bound(source);
+        }
+        self.add_many_into_project(
+            &mut builder,
+            &mut project,
+            &lock,
+            &additions,
+            &library,
+            &sources,
+            false,
+        )?;
+        if let Some((_, text)) = sources.take_bound()? {
+            let shown = display_path(&canon, &self.user_home);
+            builder.write_file(
+                &self.home.sources_file(),
+                text.into_bytes(),
+                if previous.is_some() {
+                    format!("本机来源 {source} 改为 {shown}")
+                } else {
+                    format!("记下本机来源 {source}（{shown}）")
+                },
+            )?;
+        }
+        builder.defer_ingests(sources.take_deferred());
+        builder.set_title(if additions.is_empty() {
+            format!("登记本机来源 {source}")
+        } else {
+            title
+        });
+        Ok(self.issue(builder))
+    }
+
+    /// 用户给的目录：展开 `~/`，要写完整路径，再过来源目录的安全检查。返回真实路径。
+    fn checked_local_dir(&self, dir: &Path) -> Result<PathBuf> {
+        let dir = match dir.strip_prefix("~") {
+            Ok(rest) => self.user_home.join(rest),
+            Err(_) => dir.to_path_buf(),
+        };
+        if !dir.is_absolute() {
+            return Err(Error::Source(
+                "填完整路径（以 / 或 ~/ 开头），或点「选择目录…」".to_owned(),
+            ));
+        }
+        Sources::validate_local_dir(&dir, &self.user_home)
     }
 
     /// 为本机技能库中来源未知的资产绑定来源（`github:<owner>/<repo>` 或 `local:<name>`，§6.1 #11）。
@@ -1352,7 +1549,7 @@ impl Kernel {
         lock: &crate::manifest::Lock,
         additions: &[Addition],
         library: &Library,
-        sources: &crate::library::source::Sources,
+        sources: &Sources,
         skip_if_declared: bool,
     ) -> Result<()> {
         let project_root = project.root.clone();
@@ -1641,6 +1838,18 @@ fn skill_decl(source: &SourceRef) -> SkillDecl {
     }
 }
 
+/// 技能名要当目录名用，不能是空的，也不能带路径。
+fn skill_name_problem(name: &str) -> Option<String> {
+    if name.trim().is_empty() {
+        Some("SKILL.md 里没有写 name，不能加入".to_owned())
+    } else if name.starts_with('.') || name.contains(['/', '\\']) || name.contains(char::is_control)
+    {
+        Some("SKILL.md 里的 name 不能当目录名用，不能加入".to_owned())
+    } else {
+        None
+    }
+}
+
 /// 全局层的这条 MCP 换成 `secret:` 引用后的那一版在不在资产库里。
 pub(super) fn mcp_in_library(library: &Library, entry: &McpEntry) -> bool {
     let Some(command) = &entry.command else {
@@ -1655,7 +1864,7 @@ pub(super) fn mcp_in_library(library: &Library, entry: &McpEntry) -> bool {
 
 /// 扫描里叫这个名字的 skill 副本与 MCP 条目。`global_only` 时只取全局层。
 /// `fangcun add` 认的几种写法，写在错误里。
-const ADD_FORMS: &str = "可以写 skill 名称（如 tdd）、<owner>/<repo>@<名称> 或 local:<来源名>@<名称>；本机目录先在桌面应用「全局与技能库 → 技能库」里点「添加本地来源」";
+const ADD_FORMS: &str = "可以写 skill 名称（如 tdd）、<owner>/<repo>@<名称> 或 local:<来源名>@<名称>；本机目录在桌面应用里点「添加」，选「本机目录」";
 
 /// 报错里回显用户输入：像密钥的不回显。
 fn echo(input: &str) -> &str {

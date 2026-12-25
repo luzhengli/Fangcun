@@ -58,7 +58,7 @@ pub fn write_json<T: Serialize>(out: &mut dyn Write, value: &T) -> Result<()> {
 /// 出错时要不要补一句「去哪处理」：只能在桌面应用里做的事。
 pub fn hint(message: &str) -> Option<&'static str> {
     if message.contains("本机没有来源") || message.contains("本机路径") {
-        Some("命令行不能添加本地来源。在桌面应用「全局与技能库 → 技能库」里点「添加本地来源」。")
+        Some("命令行不能登记本机目录。在桌面应用里点「添加」，选「本机目录」。")
     } else if message.contains("来源未知") || message.contains("绑定来源") {
         Some("命令行不能绑定来源。在桌面应用「全局与技能库 → 技能库」里点这一项的「绑定来源」。")
     } else {

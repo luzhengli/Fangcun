@@ -13,9 +13,9 @@ use fangcun_core::error::ErrorPayload;
 use fangcun_core::global::{GlobalItemRef, GlobalOverview};
 use fangcun_core::journal::{HistoryEntry, Record, RecordFilter};
 use fangcun_core::kernel::{
-    AssetHit, CustomMcpInput, GlobalRemoveScope, LibraryOverview, LocalSourceInfo, ManifestView,
-    ObservedContent, Overview, ProjectSummary, SecretFindingItem, SecretInfo, SecretRefOverride,
-    UpstreamReport,
+    AssetHit, CustomMcpInput, GlobalRemoveScope, LibraryOverview, LocalDirScan, LocalSourceInfo,
+    ManifestView, ObservedContent, Overview, ProjectSummary, SecretFindingItem, SecretInfo,
+    SecretRefOverride, UpstreamReport,
 };
 use fangcun_core::materializer::drift::DriftChoice;
 use fangcun_core::materializer::{Applied, ChangePlan};
@@ -416,6 +416,29 @@ pub async fn secrets(state: State<'_, AppState>) -> CommandResult<Vec<SecretInfo
 #[tauri::command]
 pub async fn local_sources(state: State<'_, AppState>) -> CommandResult<Vec<LocalSourceInfo>> {
     state.run(|kernel| kernel.local_sources()).await
+}
+
+/// 列出一个本机目录里的技能（6.1「添加 → 本机目录」）。只读。
+#[tauri::command]
+pub async fn scan_local_dir(
+    state: State<'_, AppState>,
+    dir: PathBuf,
+) -> CommandResult<LocalDirScan> {
+    state.run(move |kernel| kernel.scan_local_dir(&dir)).await
+}
+
+/// 把本机目录里选中的技能加进项目，没登记过的目录一并登记，一份计划。
+#[tauri::command]
+pub async fn plan_add_from_dir(
+    state: State<'_, AppState>,
+    project_root: PathBuf,
+    dir: PathBuf,
+    source: String,
+    paths: Vec<String>,
+) -> CommandResult<ChangePlan> {
+    state
+        .run(move |kernel| kernel.plan_add_from_dir(&project_root, &dir, &source, &paths))
+        .await
 }
 
 /// 登记本地技能目录作为来源（§6.1 #11，拒绝根目录与敏感系统目录）。

@@ -116,6 +116,15 @@ pub struct Sources {
     used: Arc<Mutex<BTreeSet<String>>>,
 }
 
+/// [`Sources::skills_in_dir`] 找到的一个 skill。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FoundSkill {
+    pub name: String,
+    pub description: Option<String>,
+    /// 相对来源根目录；就在根目录时为空。
+    pub path: String,
+}
+
 /// 本地来源工作目录里一个 skill 现在的样子。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorkingTree {
@@ -511,6 +520,68 @@ impl Sources {
     /// 列出已登记的全部本地来源（`~/.fangcun/sources.toml`）。
     pub fn list_local(&self) -> Result<Vec<(String, PathBuf)>> {
         Ok(self.read()?.local.into_iter().collect())
+    }
+
+    /// 目录里能找到的 skill，按名称、路径排。只读，口径和按名字解析本地来源时一样。
+    pub(crate) fn skills_in_dir(root: &Path) -> Vec<FoundSkill> {
+        let mut files = Vec::new();
+        crate::library::content::walk_skill_files(root, &mut files);
+        let mut found: Vec<FoundSkill> = files
+            .iter()
+            .filter_map(|rel| {
+                let dir = skill_dir_of(rel)?;
+                let text = fs::read_to_string(root.join(rel)).ok()?;
+                Some(FoundSkill {
+                    name: declared_name(&text, dir).into_owned(),
+                    description: frontmatter_value(&text, "description"),
+                    path: dir.to_owned(),
+                })
+            })
+            .collect();
+        found.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
+        found
+    }
+
+    /// 给一个目录定来源名：登记过的用原名；没登记过的用目录名，被别的目录占用时加序号。
+    /// 占用的那个目录已经不在了，就沿用这个名字（多半是挪了位置）。返回名字和是否登记过。
+    pub(crate) fn name_for_dir(&self, canon: &Path) -> Result<(String, bool)> {
+        let listed = self.read()?.local;
+        if let Some((name, _)) = listed
+            .iter()
+            .find(|(_, dir)| crate::scanner::fsutil::canonical(dir) == canon)
+        {
+            return Ok((name.clone(), true));
+        }
+        let base: String = canon
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let base = base.trim_matches(['-', '.']);
+        let base = if base.is_empty() { "skills" } else { base };
+        let free = |name: &str| listed.get(name).is_none_or(|dir| !dir.is_dir());
+        let mut name = base.to_owned();
+        let mut n = 2;
+        while !free(&name) {
+            name = format!("{base}-{n}");
+            n += 1;
+        }
+        Ok((name, false))
+    }
+
+    /// 用户明确选了这个目录：就算这次没从它解析出东西，也写进来源表。
+    pub(crate) fn keep_bound(&self, name: &str) {
+        if let Ok(mut used) = self.used.lock() {
+            used.insert(name.to_owned());
+        }
     }
 
     /// 校验本地来源目录是否安全（§6.1 #11）：拒绝 `/`、`$HOME` 及系统/凭据敏感目录。
