@@ -9,7 +9,7 @@
 //!
 //! 内核是同步的，不依赖异步运行时。桌面外壳在阻塞线程里调它。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -2235,12 +2235,26 @@ impl Kernel {
         edits: &[crate::manifest::ManifestEdit],
     ) -> Result<ChangePlan> {
         self.require_write("sync")?;
+        // 只做升级的计划和 `fangcun update` 记成同一种记录，时光机里能认出升了什么。
+        let only_upgrades = !edits.is_empty()
+            && edits
+                .iter()
+                .all(|e| matches!(e, crate::manifest::ManifestEdit::Upgrade { .. }));
         let mut builder = PlanBuilder::new(
             String::new(),
-            RecordKind::Sync,
+            if only_upgrades {
+                RecordKind::Upgrade
+            } else {
+                RecordKind::Sync
+            },
             SnapshotScope::Project(project_root.to_path_buf()),
         )
-        .command("fangcun sync");
+        .command(match edits {
+            [crate::manifest::ManifestEdit::Upgrade { asset, .. }] => {
+                format!("fangcun update {asset}")
+            }
+            _ => "fangcun sync".to_owned(),
+        });
         Self::depends_on_declarations(&mut builder, project_root);
         builder.depends_on(&project_root.join(crate::paths::LOCK_FILE));
         let (mut project, mut lock) = self.manifest_and_lock(project_root)?;
@@ -2257,6 +2271,10 @@ impl Kernel {
             .collect();
         // 要升的项全部被跳过时返回错误，不出空计划。
         let (mut upgraded, mut skipped) = (0usize, Vec::new());
+        let mut upgraded_assets = BTreeSet::new();
+        let mut upgraded_projects = 0usize;
+        // 清单真的改了：标题写改了什么。
+        let mut edited_manifest = false;
         if !edits.is_empty() {
             let file = project_root.join(crate::paths::MANIFEST_FILE);
             let text = std::fs::read_to_string(&file).map_err(|source| Error::Io {
@@ -2282,9 +2300,12 @@ impl Kernel {
                 &assets,
             )?;
             upgraded += outcome.rows.len();
+            upgraded_projects += usize::from(!outcome.rows.is_empty());
+            upgraded_assets.extend(outcome.assets);
             skipped.extend(outcome.skipped);
             let rows = outcome.rows;
             if edited != text {
+                edited_manifest = true;
                 project.manifest = crate::manifest::parse_manifest(origin, &edited)?;
                 let detail = edits
                     .iter()
@@ -2339,9 +2360,11 @@ impl Kernel {
         for (_, root, assets) in &elsewhere {
             let outcome = self.upgrade_project(&mut builder, root, assets, &library, &sources)?;
             upgraded += outcome.rows.len();
+            upgraded_projects += usize::from(!outcome.rows.is_empty());
+            upgraded_assets.extend(outcome.assets);
             skipped.extend(outcome.skipped);
         }
-        if upgraded == 0 && !upgrades.is_empty() && upgrades.len() == edits.len() {
+        if upgraded == 0 && only_upgrades {
             return Err(Error::Blocked(format!(
                 "没有升级任何项。{}",
                 skipped.join("；")
@@ -2349,6 +2372,21 @@ impl Kernel {
         }
         if let [(asset, _)] = upgrades.as_slice() {
             builder.subject((*asset).clone(), None);
+        }
+        // 同步写的标题只有「同步 N 处变更」，在时光机里认不出是哪一次。
+        if only_upgrades {
+            let names = upgraded_assets.into_iter().collect::<Vec<_>>().join("、");
+            builder.set_title(match upgraded_projects {
+                1 => format!("升级 {names}"),
+                n => format!("升级 {names}（{n} 个项目）"),
+            });
+        } else if edited_manifest && let [edit] = edits {
+            let text = edit.describe();
+            // 去掉写给变更清单看的 `[project]` 这类段名。
+            let text = text
+                .split_once("] ")
+                .map_or(text.as_str(), |(_, rest)| rest);
+            builder.set_title(text);
         }
         for note in sources.take_notes() {
             builder.note(crate::model::PlanNote::info(note));
