@@ -5,10 +5,17 @@ import { ChoiceCard } from "@/components/ui/Card";
 import { ModalDialog } from "@/components/ui/Dialog";
 import { combineQueries, QueryState } from "@/components/ui/QueryState";
 import { kernel } from "@/ipc/commands";
-import { useGlobalOverview, useProjects } from "@/ipc/queries";
-import { agentDisplayName } from "@/lib/format";
+import { useProjects } from "@/ipc/queries";
+import type { GlobalRowExt } from "@/ipc/types";
 import type { WriteResult } from "@/state/modals";
 import { useUi } from "@/state/ui";
+import {
+  settled,
+  USAGE_UNREAD_REASON,
+  UsageUnreadNotice,
+  usageBasis,
+  useCrossToolUsage,
+} from "./crossToolUsage";
 import { PlanSection, usePlanWrite } from "./planWrite";
 import { showWritten } from "./success";
 
@@ -33,33 +40,38 @@ export function ConflictModal({
   onApplied,
 }: ConflictModalProps) {
   const tool = useUi((s) => s.tool);
-  const globalQuery = useGlobalOverview(tool);
   const projectsQuery = useProjects();
   const [pick, setPick] = useState<"move" | "drop-project">("move");
 
-  const overview = globalQuery.isPlaceholderData ? undefined : globalQuery.data;
+  const isNamed = (r: GlobalRowExt) => r.name === asset || r.members.includes(asset);
+  // 移出全局影响所有工具，在用项目名单要合并每个检测到的工具的记录。
+  const usage = useCrossToolUsage(tool, (r) => r.kind === "skill" && isNamed(r));
+  const globalQuery = usage.current;
+
   const projects = projectsQuery.data;
-  const named = overview?.rows.filter((r) => r.name === asset || r.members.includes(asset)) ?? [];
+  const named = globalQuery.data?.rows.filter(isNamed) ?? [];
   const row = named.find((r) => r.kind === "skill");
   const isMcp = !row && named.some((r) => r.kind === "mcp");
-  // 在用项目名单决定移出时写进谁的清单：读的过程中、读失败时都不出计划。
-  const known =
-    Boolean(overview && projects) &&
-    !globalQuery.isError &&
-    !projectsQuery.isError &&
-    !globalQuery.isFetching &&
-    !projectsQuery.isFetching;
+  const known = settled(globalQuery) && settled(projectsQuery);
+  const usageKnown = known && usage.complete;
 
-  // 在用全局这一份的项目：接入了的写进它们的清单，没接入的写不进去。
-  const others = (row?.usage ?? [])
-    .filter((u) => u.mark === "used")
+  // 在用全局这一份的项目：接入了的写进它们的清单，其余写不进去。
+  const others = usage.used
     .map((u) => ({ usage: u, project: projects?.find((p) => p.path === u.path) }))
     .filter((u) => u.project?.id !== projectRoot);
-  const moveTo = others.flatMap((u) => (u.project?.registered ? [u.project.id] : []));
+  const moveTo = others.flatMap((u) =>
+    u.project?.registered && !u.project.missing ? [u.project.id] : [],
+  );
+  const gone = others
+    .filter((u) => u.project?.registered && u.project.missing)
+    .map((u) => `${u.usage.name}（${u.usage.path}）`);
   const unmanaged = others.filter((u) => !u.project?.registered).map((u) => u.usage.name);
 
   const flow = usePlanWrite({
-    inputs: known && !isMcp ? [projectRoot, asset, pick, pick === "move" ? moveTo : []] : null,
+    inputs:
+      (pick === "move" ? usageKnown : known) && !isMcp
+        ? [projectRoot, asset, pick, pick === "move" ? moveTo : []]
+        : null,
     load: () => {
       if (pick === "drop-project") {
         return kernel.planSync(projectRoot, [{ op: "remove", kind: "skill", name: asset }]);
@@ -102,7 +114,14 @@ export function ConflictModal({
           取消
         </Button>
       }
-      primaryAction={flow.primaryAction("确认解决", isMcp ? "这里不处理 MCP 服务" : null)}
+      primaryAction={flow.primaryAction(
+        "确认解决",
+        isMcp
+          ? "这里不处理 MCP 服务"
+          : pick === "move" && usage.blocked
+            ? USAGE_UNREAD_REASON
+            : null,
+      )}
       error={flow.error}
     >
       <QueryState
@@ -117,6 +136,7 @@ export function ConflictModal({
             </NoticeRow>
           ) : (
             <>
+              <UsageUnreadNotice usage={usage} />
               <fieldset
                 disabled={flow.submitting}
                 className="m-0 flex flex-col gap-[7px] border-0 p-0"
@@ -133,16 +153,19 @@ export function ConflictModal({
                     </div>
                     <div className="mt-0.5 text-[12px] text-tx-2">
                       本项目用自己的那一份。先收录进资产库再移出，其他项目不再从全局层读到它。
-                      {moveTo.length > 0
+                      {usageKnown && moveTo.length > 0
                         ? `近 30 天用到${usedWhat}的 ${moveTo.length} 个已接入项目，会把 ${itemName} 写进各自的清单。`
                         : ""}
-                      {unmanaged.length > 0
+                      {usageKnown && unmanaged.length > 0
                         ? `用到但没接入的项目不会写入，移出后读不到：${unmanaged.join("、")}。`
                         : ""}
                     </div>
-                    <div className="mt-0.5 text-[11.5px] text-tx-3">
-                      用到它的项目按 {agentDisplayName(tool)} 的记录判断。
-                    </div>
+                    {usageKnown && gone.length > 0 ? (
+                      <div className="mt-0.5 text-[12px] text-warn">
+                        目录已不存在，不写入：{gone.join("、")}
+                      </div>
+                    ) : null}
+                    <div className="mt-0.5 text-[11.5px] text-tx-3">{usageBasis(usage)}</div>
                   </div>
                 </ChoiceCard>
                 <ChoiceCard

@@ -588,3 +588,98 @@ describe("检查更新", () => {
     await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
   });
 });
+
+describe("读取失败和处理过的行", () => {
+  const refetch = (client: QueryClient) =>
+    act(() => client.invalidateQueries({ queryKey: ["checkup"] }));
+  const heading = () => screen.getByRole("heading", { level: 1 });
+  const applied = (result: WriteResult) => {
+    const open = modal();
+    act(() => {
+      if (open && "onApplied" in open) open.onApplied?.(result);
+      useModals.getState().closeModal();
+    });
+  };
+
+  it("读过是空的、刷新失败：页头写「—」，不写 0", async () => {
+    const { client } = renderInbox();
+    await screen.findByText("没有待处理项");
+    vi.spyOn(kernel, "checkup").mockRejectedValue(new Error("扫描失败"));
+    await refetch(client);
+    expect(await screen.findByRole("alert")).toHaveTextContent("读取体检结果失败：扫描失败");
+    expect(heading()).toHaveTextContent("收件箱—");
+    expect(screen.queryByText("没有待处理项")).toBeNull();
+  });
+
+  it("有旧数据时刷新失败：件数留着并标出这次没读到", async () => {
+    findings = [data.drift];
+    const { client } = renderInbox();
+    await ready();
+    vi.spyOn(kernel, "checkup").mockRejectedValue(new Error("扫描失败"));
+    await refetch(client);
+    expect(await within(heading()).findByRole("img", { name: "这次没读到" })).toBeInTheDocument();
+    expect(heading()).toHaveTextContent("收件箱1");
+    expect(row(data.drift.id)).toBeInTheDocument();
+  });
+
+  it("多个项目的一条只处理了一部分：旧结果作废，之后消失也不拿它来配", async () => {
+    findings = [data.update];
+    const { client } = renderInbox();
+    await ready();
+    await press(data.update.id, "审阅更新");
+    fireEvent.click(within(row(data.update.id)).getByRole("button", { name: "alpha" }));
+    await waitFor(() => expect(modal()?.kind).toBe("upgrade"));
+    findings = [{ ...data.update, projects: [BETA] }];
+    applied({ message: "已升级 alpha 的 review" });
+    await refetch(client);
+    await waitFor(() => expect(row(data.update.id)).not.toHaveTextContent("alpha、beta · 项目"));
+    await waitFor(() => expect(row(data.update.id)).toHaveTextContent("项目：beta"));
+    findings = [];
+    await refetch(client);
+    expect(await screen.findByText("没有待处理项")).toBeInTheDocument();
+    expect(screen.queryByText("已升级 alpha 的 review")).toBeNull();
+  });
+
+  it("主动重新体检后，处理过的行清掉；写入后的刷新照样停在原处", async () => {
+    findings = [data.drift, data.globalTax];
+    const { client } = renderInbox();
+    await ready();
+    await press(data.drift.id, "处理本地改动");
+    await waitFor(() => expect(modal()?.kind).toBe("drift"));
+    findings = [data.globalTax];
+    applied({ message: "已把 tdd 还原为锁定版" });
+    await refetch(client);
+    await waitFor(() => expect(row(data.drift.id)).toHaveTextContent("已处理"));
+    act(() => useUi.getState().noteRescan());
+    expect(document.querySelector(`[data-finding="${data.drift.id}"]`)).toBeNull();
+    expect(row(data.globalTax.id)).toBeInTheDocument();
+  });
+
+  it("冲突没带工具时，换到真的冲突的那个工具再开弹窗", async () => {
+    findings = [{ ...data.conflictSkill, tool: undefined }];
+    useUi.setState({ tool: "antigravity" });
+    const copy = (scope: string, state: string | null) => ({
+      name: "tdd",
+      kind: "skill",
+      scope,
+      state,
+    });
+    vi.spyOn(kernel, "effectiveContext").mockImplementation(
+      async (_root, tool) =>
+        ({
+          items:
+            tool === "antigravity"
+              ? [copy("project", null), copy("global", "overridden")]
+              : [copy("project", "overridden"), copy("global", null)],
+        }) as unknown as EffectiveContextExt,
+    );
+    vi.spyOn(kernel, "globalOverview").mockResolvedValue({
+      rows: [{ kind: "skill", name: "tdd", members: ["tdd"] }],
+    } as never);
+    renderInbox();
+    await ready();
+    await press(data.conflictSkill.id, "解决冲突");
+    await waitFor(() => expect(modal()).toMatchObject({ kind: "conflict", asset: "tdd" }));
+    expect(useUi.getState().tool).toBe("claude-code");
+  });
+});

@@ -19,6 +19,8 @@ permissions:
 jobs:
   tap:
     name: 写 formula 和 cask
+    # 预发布不进 tap。
+    if: github.event_name != 'release' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
@@ -37,6 +39,8 @@ jobs:
 
       - name: 版本与哈希
         id: sums
+        # 写明 bash 才有 pipefail：源码包下载失败时要停下，不能把空输入的哈希写进 tap。
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

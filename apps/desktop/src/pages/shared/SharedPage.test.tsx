@@ -41,6 +41,7 @@ function open(tab: "global" | "library" = "global") {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return client;
 }
 
 const globalItem = async (name: string) => {
@@ -252,10 +253,15 @@ describe("全局默认：动作", () => {
   });
 
   it("来源未知、没有使用记录的行只建议收录，不写 0 个项目", async () => {
-    setup([
+    const rows = [
       globalRow("orphan", { status: "unknown-source", source: null, usedBy: 0 }),
-      globalRow("off", { status: "disabled", usedBy: 0 }),
-    ]);
+      globalRow("off", { status: "disabled", usedBy: null }),
+    ];
+    const spies = setup(rows);
+    spies.global.mockImplementation(async (tool) => ({
+      ...globalOverview(tool, rows),
+      hasUsage: false,
+    }));
     open();
     for (const name of ["orphan", "off"]) {
       const row = await globalItem(name);
@@ -263,6 +269,20 @@ describe("全局默认：动作", () => {
       expect(within(row).queryByRole("button", { name: /移出/ })).not.toBeInTheDocument();
       expect(row).not.toHaveTextContent("0 个项目");
     }
+  });
+
+  it("能不能写使用项目数看 hasUsage，不看行状态", async () => {
+    setup([
+      globalRow("shadowed", { status: "overridden" }),
+      globalRow("orphan", { status: "unknown-source", source: null }),
+      globalRow("off", { status: "disabled", usedBy: null }),
+    ]);
+    open();
+    for (const name of ["shadowed", "orphan"]) {
+      expect(await globalItem(name)).toHaveTextContent("近 30 天使用：0 个项目");
+    }
+    // 停用的项不统计使用项目数。
+    expect(await globalItem("off")).not.toHaveTextContent("0 个项目");
   });
 
   it("从未使用的行照常写 0 个项目并给移出", async () => {
@@ -300,6 +320,20 @@ describe("全局默认：动作", () => {
   });
 });
 
+describe("全局项的使用情况", () => {
+  it("项目里有同名项（标记是 conflict）但触发过：写项目名，不写 0 个项目", async () => {
+    setup([
+      globalRow("pdf", {
+        usage: [{ name: "demo", path: DEMO, mark: "conflict", triggers: 2 }],
+      }),
+    ]);
+    open();
+    const row = await globalItem("pdf");
+    expect(row).toHaveTextContent("近 30 天使用：demo");
+    expect(row).not.toHaveTextContent("0 个项目");
+  });
+});
+
 describe("技能库：动作", () => {
   it("「添加到项目」带上这一项的名字", async () => {
     setup([], [libraryRow("project-harness"), libraryRow("tdd")]);
@@ -310,13 +344,12 @@ describe("技能库：动作", () => {
     expect(modal()).toMatchObject({ kind: "add-asset", asset: "tdd", defaultTab: "local" });
   });
 
-  it("技能库页能添加本地来源", async () => {
+  it("技能库页只有页头一个添加入口", async () => {
     setup([], [libraryRow("tdd")]);
     open("library");
-    const button = await screen.findByRole("button", { name: "添加本地来源" });
-    await waitFor(() => expect(button).toBeEnabled());
-    fireEvent.click(button);
-    expect(modal()).toEqual({ kind: "local-source" });
+    await libraryItem("tdd");
+    expect(screen.queryByRole("button", { name: "添加本地来源" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "添加" })).toBeInTheDocument();
   });
 
   const unknownIn = (...paths: (string | null)[]) =>
@@ -416,5 +449,53 @@ describe("技能库：动作", () => {
     fireEvent.click(add);
     expect(modal()).toMatchObject({ kind: "add-asset", asset: "dup", assetKind: "mcp" });
     expect(screen.queryByRole("button", { name: /纳入管理/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("只读与读取失败", () => {
+  it("设置文件启动时没读出来、改好还没重启：写入按钮锁着并写原因", async () => {
+    setup([globalRow("pdf")]);
+    vi.spyOn(kernel, "settingsIssue").mockResolvedValue("解析 settings.toml 失败");
+    open();
+    await globalItem("pdf");
+    const add = screen.getByRole("button", { name: "添加" });
+    await waitFor(() =>
+      expect(add.getAttribute("title")).toMatch(/退出方寸（⌘Q）再打开.*在设置里/),
+    );
+    expect(add).toBeDisabled();
+  });
+
+  const tab = (name: RegExp) => screen.getByRole("tab", { name });
+
+  it("读过是空的、刷新失败：页签写「—」，不写 0", async () => {
+    const spies = setup();
+    const client = open();
+    await waitFor(() => expect(tab(/技能库/)).toHaveTextContent("0"));
+    spies.library.mockRejectedValue(new Error("index.sqlite 打不开"));
+    await act(() => client.refetchQueries({ queryKey: ["library-overview"] }));
+    await waitFor(() => expect(tab(/技能库/)).toHaveTextContent("—"));
+    expect(tab(/技能库/)).not.toHaveTextContent("0");
+  });
+
+  it("有旧数据时刷新失败：留着数字并标出这次没读到", async () => {
+    const spies = setup([], [libraryRow("pdf")]);
+    const client = open();
+    await waitFor(() => expect(tab(/技能库/)).toHaveTextContent("1"));
+    spies.library.mockRejectedValue(new Error("index.sqlite 打不开"));
+    await act(() => client.refetchQueries({ queryKey: ["library-overview"] }));
+    expect(
+      await within(tab(/技能库/)).findByRole("img", { name: "这次没读到" }),
+    ).toBeInTheDocument();
+    expect(tab(/技能库/)).toHaveTextContent("1");
+  });
+});
+
+describe("技能库：种类", () => {
+  it("指令文件标「指令」，不标成 Skill", async () => {
+    setup([], [libraryRow("AGENTS.md", { kind: "instruction" })]);
+    open("library");
+    const item = await libraryItem("AGENTS.md");
+    expect(within(item).getByText("指令")).toBeInTheDocument();
+    expect(within(item).queryByText("Skill")).toBeNull();
   });
 });

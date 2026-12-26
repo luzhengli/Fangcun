@@ -157,7 +157,8 @@ impl Kernel {
                 .links
                 .into_iter()
                 .filter(|l| l.kept)
-                .map(|l| (l.path, l.hash))
+                // 按实际位置认：同一个目录经软链读到时写法不一样。
+                .map(|l| (canonical(&l.path), l.hash))
                 .collect();
         }
         for project in crate::registry::load(&self.home).unwrap_or_default() {
@@ -180,14 +181,10 @@ impl Kernel {
     /// 缓存的报告加上处理进度和现查的几类。所有「待处理数」都从它的结果里数。
     pub(super) fn live_report(&self, scan: &Scan, cached: &CheckupReport) -> CheckupReport {
         let mut report = self.with_progress(cached.clone());
-        // 扫描之后目录没了的项目不再算数；涉及的项目剔空了，整条才去掉。
-        report.findings.retain_mut(|f| {
-            if f.projects.is_empty() {
-                return true;
-            }
-            f.projects.retain(|p| Path::new(&p.0).is_dir());
-            !f.projects.is_empty()
-        });
+        // 扫描之后目录没了的项目不再算数；只和它有关的发现整条去掉。
+        report
+            .findings
+            .retain_mut(|f| crate::scanner::forget_missing_projects(f, &self.user_home));
         for finding in &mut report.findings {
             // 一键收录不了的重复，入口是资产库。
             if finding.category == FindingCategory::Duplicate && !finding.ready {

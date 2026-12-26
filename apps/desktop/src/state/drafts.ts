@@ -3,7 +3,6 @@ import type { AssetKind } from "@/ipc/bindings/AssetKind";
 import type { ManifestEdit } from "@/ipc/bindings/ManifestEdit";
 
 export interface DraftToggle {
-  itemId: string;
   itemName: string;
   kind: AssetKind;
   names: string[];
@@ -26,6 +25,8 @@ export interface ProjectDraft {
   expanded: boolean;
   stale: boolean;
   version: number;
+  /** 上一次直接写入失败的说明。改了草稿或写成功就清掉。 */
+  failure?: string;
 }
 
 interface DraftsState {
@@ -34,12 +35,29 @@ interface DraftsState {
   setBudget: (projectRoot: string, nextBudget: number | null, currentBudget: number | null) => void;
   setExpanded: (projectRoot: string, expanded: boolean) => void;
   markStale: (projectRoot: string, stale: boolean) => void;
+  markFailed: (projectRoot: string, failure: string | undefined) => void;
   clearAppliedEdits: (projectRoot: string, snapshot: AppliedDraftSnapshot) => void;
   clearProject: (projectRoot: string) => void;
 }
 
 function emptyDraft(): ProjectDraft {
   return { disables: {}, expanded: false, stale: false, version: 0 };
+}
+
+/**
+ * 待写入开关的键：写进清单的是种类加名字。行的 `id` 里带着工具目录，
+ * 换个工具就变了，不能拿它当键。
+ */
+export function draftKey(kind: AssetKind, names: readonly string[]): string {
+  return `${kind}:${[...names].sort().join("\n")}`;
+}
+
+/** 这一行对应的待写入开关；没有开关的行没有。 */
+export function draftToggleFor(
+  draft: ProjectDraft | undefined,
+  item: { kind: AssetKind; disable?: { names: string[] } | null },
+): DraftToggle | undefined {
+  return item.disable ? draft?.disables[draftKey(item.kind, item.disable.names)] : undefined;
 }
 
 export function getDraftChangeCount(draft: ProjectDraft | undefined): number {
@@ -82,10 +100,11 @@ export const useDrafts = create<DraftsState>((set) => ({
     set((state) => {
       const current = state.byProject[projectRoot] ?? emptyDraft();
       const nextDisables = { ...current.disables };
+      const key = draftKey(toggle.kind, toggle.names);
       if (toggle.nextEnabled === toggle.originalEnabled) {
-        delete nextDisables[toggle.itemId];
+        delete nextDisables[key];
       } else {
-        nextDisables[toggle.itemId] = toggle;
+        nextDisables[key] = toggle;
       }
       const autoExpand =
         !toggle.nextEnabled &&
@@ -95,6 +114,7 @@ export const useDrafts = create<DraftsState>((set) => ({
         disables: nextDisables,
         expanded: current.expanded || autoExpand,
         version: current.version + 1,
+        failure: undefined,
       };
       if (getDraftChangeCount(updated) === 0) {
         const { [projectRoot]: _, ...rest } = state.byProject;
@@ -105,7 +125,11 @@ export const useDrafts = create<DraftsState>((set) => ({
   setBudget: (projectRoot, nextBudget, currentBudget) =>
     set((state) => {
       const current = state.byProject[projectRoot] ?? emptyDraft();
-      const updated: ProjectDraft = { ...current, version: current.version + 1 };
+      const updated: ProjectDraft = {
+        ...current,
+        version: current.version + 1,
+        failure: undefined,
+      };
       if (nextBudget === currentBudget) {
         delete updated.budget;
       } else {
@@ -133,6 +157,14 @@ export const useDrafts = create<DraftsState>((set) => ({
         byProject: { ...state.byProject, [projectRoot]: { ...current, stale } },
       };
     }),
+  markFailed: (projectRoot, failure) =>
+    set((state) => {
+      const current = state.byProject[projectRoot];
+      if (!current) return state;
+      return {
+        byProject: { ...state.byProject, [projectRoot]: { ...current, failure } },
+      };
+    }),
   clearAppliedEdits: (projectRoot, snapshot) =>
     set((state) => {
       const current = state.byProject[projectRoot];
@@ -148,6 +180,7 @@ export const useDrafts = create<DraftsState>((set) => ({
         disables: nextDisables,
         stale: false,
         version: current.version + 1,
+        failure: undefined,
       };
       if (snapshot.budget !== undefined && updated.budget === snapshot.budget) {
         delete updated.budget;

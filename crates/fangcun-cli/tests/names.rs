@@ -3,8 +3,26 @@
 mod common;
 
 use std::fs;
+use std::path::PathBuf;
 
 use common::{Env, skill, write};
+
+/// 在 `home/<rel>` 接入一个项目，软链挂 `my-skills` 里的这些 skill。
+fn linked_project(env: &Env, rel: &str, names: &[&str]) -> PathBuf {
+    let dir = env.home.join(rel);
+    fs::create_dir_all(dir.join(".claude/skills")).unwrap();
+    for name in names {
+        std::os::unix::fs::symlink(
+            env.home.join("my-skills").join(name),
+            dir.join(".claude/skills").join(name),
+        )
+        .unwrap();
+    }
+    env.git(&dir, &["init", "-qb", "main"]);
+    env.run_in(&dir, &["--yes", "init", "--from-existing"]).ok();
+    env.run_in(&dir, &["--yes", "sync"]).ok();
+    dir
+}
 
 #[test]
 fn disable_unknown_name_fails_with_near_names() {
@@ -147,7 +165,7 @@ fn things_only_the_desktop_can_do_say_where() {
         .has("绑定来源");
     env.run(&["--yes", "add", "local:nosuch@gamma"])
         .fail()
-        .has("点「添加本地来源」");
+        .has("选「本机目录」");
 }
 
 #[test]
@@ -176,8 +194,146 @@ fn doctor_points_secrets_to_the_desktop_and_lists_missing_projects() {
         .ok()
         .has("目录不存在")
         .has("~/gone")
-        .has("移出管理列表");
+        .has("在桌面应用里打开这个项目，点「移出管理列表」");
     env.run(&["--yes", "remove", "gamma", "--global", "--move-to", "gone"])
         .fail()
         .has("目录不存在");
+}
+
+/// `--projects` 只列这些项目的更新；重名的项目按目录分开。
+#[test]
+fn update_with_projects_lists_only_those() {
+    let env = Env::new("update-filter");
+    env.adopted_project("link");
+    let repo = env.home.join("my-skills");
+    skill(&repo.join("side"), "side", "v1 body");
+    env.commit(&repo, "side");
+    let alpha = linked_project(&env, "alpha", &["harness", "side"]);
+    // 和 `home/proj` 同名。
+    let twin = linked_project(&env, "nested/proj", &["side"]);
+    skill(&repo.join("harness"), "harness", "v2 body");
+    skill(&repo.join("side"), "side", "v2 body");
+    env.commit(&repo, "v2");
+
+    env.run(&["update", "--dry-run"])
+        .ok()
+        .has("harness")
+        .has("side")
+        .has("alpha");
+    let listed = |dir: &PathBuf| -> Vec<(String, Vec<String>)> {
+        let json = env
+            .run(&[
+                "--json",
+                "update",
+                "--dry-run",
+                "--projects",
+                dir.to_str().unwrap(),
+            ])
+            .ok()
+            .json();
+        serde_json::from_value::<Vec<serde_json::Value>>(json["items"].clone())
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["asset"].as_str().unwrap().to_owned(),
+                    serde_json::from_value(item["projects"].clone()).unwrap(),
+                )
+            })
+            .collect()
+    };
+    let item = |asset: &str, project: &str| (asset.to_owned(), vec![project.to_owned()]);
+    assert_eq!(listed(&env.proj), [item("harness", "proj")]);
+    assert_eq!(listed(&twin), [item("side", "proj")]);
+    assert_eq!(
+        listed(&alpha),
+        [item("harness", "alpha"), item("side", "alpha")]
+    );
+    let twin = twin.to_str().unwrap();
+    env.run(&["update", "--dry-run", "--projects", twin])
+        .ok()
+        .has("side")
+        .lacks("harness")
+        .lacks("alpha");
+    // 升级前的摘要也只列本次目标项目的。
+    env.run(&["update", "--projects", twin])
+        .ok()
+        .has("side")
+        .has("没有应用")
+        .lacks("harness")
+        .lacks("alpha");
+    env.run(&["update", "--projects", alpha.to_str().unwrap()])
+        .ok()
+        .has("alpha")
+        .has("没有应用");
+    env.run(&["update", "harness", "--dry-run", "--projects", twin])
+        .fail()
+        .has("的锁里的 harness");
+}
+
+/// 资产只在 `--projects` 指的那个刚克隆的项目的锁里。
+#[test]
+fn update_finds_names_in_the_target_lock() {
+    let env = Env::new("update-clone");
+    env.adopted_project("link");
+    let clone = env.cloned_project();
+    // 另一个方寸目录：什么项目都没登记过，只认得来源。
+    let fresh = env.base.join("fresh-home");
+    write(
+        &fresh.join("sources.toml"),
+        &fs::read_to_string(env.home.join(".fangcun/sources.toml")).unwrap(),
+    );
+    let repo = env.home.join("my-skills");
+    skill(&repo.join("harness"), "harness", "v2 body");
+    env.commit(&repo, "v2");
+    let dir = clone.to_str().unwrap();
+    env.run_with_home(
+        &env.home,
+        &fresh,
+        &["update", "harnes", "--dry-run", "--projects", dir],
+    )
+    .fail()
+    .has("相近的名字：harness");
+    env.run_with_home(
+        &env.home,
+        &fresh,
+        &["update", "harness", "--dry-run", "--projects", dir],
+    )
+    .ok()
+    .has("harness  ");
+}
+
+/// `update --dry-run` 登记刚克隆的项目时不出同步计划：不读密钥、不解析个人来源。
+#[test]
+fn update_dry_run_registers_without_resolving_personal_sources() {
+    let env = Env::new("update-register");
+    env.adopted_project("link");
+    let clone = env.cloned_project();
+    let cache = env.personal_github_skill(&clone);
+    env.run_in(&clone, &["update", "--dry-run"]).ok();
+    assert!(!cache.exists(), "登记不该联网取个人来源");
+    let registry = fs::read_to_string(env.home.join(".fangcun/projects.toml")).unwrap();
+    assert!(registry.contains(clone.to_str().unwrap()), "{registry}");
+}
+
+/// `--tool` 只动一个工具的全局层，下沉是从全部工具移除：两个一起写直接拒绝。
+#[test]
+fn remove_tool_and_move_to_conflict() {
+    let env = Env::new("tool-move");
+    env.adopted_project("link");
+    let out = env
+        .run(&[
+            "--yes",
+            "remove",
+            "gamma",
+            "--global",
+            "--tool",
+            "claude-code",
+            "--move-to",
+            "proj",
+        ])
+        .has("--tool")
+        .has("--move-to");
+    assert_eq!(out.code, 2, "{out:#?}");
+    assert!(env.home.join(".claude/skills/gamma").exists());
 }

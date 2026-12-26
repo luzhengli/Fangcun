@@ -6,8 +6,14 @@ import { Button } from "@/components/ui/Button";
 import { AgentDropdown } from "@/components/ui/DropdownMenu";
 import { QueryState } from "@/components/ui/QueryState";
 import { SearchInput } from "@/components/ui/SearchInput";
-import { useEffectiveContext, useProjects, useReadOnly, useTools } from "@/ipc/queries";
-import type { ToolId } from "@/ipc/types";
+import {
+  useEffectiveContext,
+  useProjects,
+  useReadOnly,
+  useReadOnlyReason,
+  useTools,
+} from "@/ipc/queries";
+import type { ProjectSummary, ToolId } from "@/ipc/types";
 import { buildAgentOptions } from "@/lib/format";
 import { WelcomePage } from "@/pages/welcome/WelcomePage";
 import { TIMEMACHINE_PATH } from "@/shell/nav";
@@ -40,17 +46,7 @@ function PageBody({ children }: { children: ReactNode }) {
  */
 export function ProjectPage() {
   const { projectId } = useParams();
-  const navigate = useNavigate();
   const projectsQuery = useProjects();
-  const toolsQuery = useTools();
-  const readOnly = useReadOnly();
-  const tool = useUi((s) => s.tool);
-  const setTool = useUi((s) => s.setTool);
-  const openModal = useModals((s) => s.openModal);
-
-  const [tab, setTab] = useState<"context" | "manifest">("context");
-  const [filter, setFilter] = useState<FilterKind>("all");
-  const [query, setQuery] = useState("");
 
   const projects = projectsQuery.data ?? [];
   const decodedParam = projectId ? decodeURIComponent(projectId) : undefined;
@@ -58,12 +54,6 @@ export function ProjectPage() {
     (decodedParam
       ? projects.find((p) => p.id === decodedParam || p.name === decodedParam)
       : null) ?? projects.find((p) => p.registered);
-  const missing = activeProject?.missing ?? false;
-
-  const contextQuery = useEffectiveContext(missing ? undefined : activeProject?.id, tool);
-  const draft = useProjectDraft(activeProject?.id);
-  const agentOptions = useMemo(() => buildAgentOptions(toolsQuery.data), [toolsQuery.data]);
-  const ctx = missing ? undefined : contextQuery.data;
 
   if (!activeProject) {
     // 只有读到了、确实没有接入的项目，才是欢迎页。
@@ -92,7 +82,38 @@ export function ProjectPage() {
     );
   }
 
-  const addBlocked = readOnly ? READ_ONLY_REASON : missing ? "项目目录不存在，不能添加" : undefined;
+  // 页签、筛选、搜索和清单里没保存的编辑都只属于这一个项目，换项目整页重来。
+  return (
+    <ProjectView key={activeProject.id} activeProject={activeProject} projects={projectsQuery} />
+  );
+}
+
+function ProjectView({
+  activeProject,
+  projects: projectsQuery,
+}: {
+  activeProject: ProjectSummary;
+  projects: ReturnType<typeof useProjects>;
+}) {
+  const navigate = useNavigate();
+  const toolsQuery = useTools();
+  const readOnly = useReadOnly();
+  const readOnlyReason = useReadOnlyReason(READ_ONLY_REASON);
+  const tool = useUi((s) => s.tool);
+  const setTool = useUi((s) => s.setTool);
+  const openModal = useModals((s) => s.openModal);
+
+  const [tab, setTab] = useState<"context" | "manifest">("context");
+  const [filter, setFilter] = useState<FilterKind>("all");
+  const [query, setQuery] = useState("");
+
+  const missing = activeProject.missing;
+  const contextQuery = useEffectiveContext(missing ? undefined : activeProject.id, tool);
+  const draft = useProjectDraft(activeProject.id);
+  const agentOptions = useMemo(() => buildAgentOptions(toolsQuery.data), [toolsQuery.data]);
+  const ctx = missing ? undefined : contextQuery.data;
+
+  const addBlocked = readOnly ? readOnlyReason : missing ? "项目目录不存在，不能添加" : undefined;
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -193,7 +214,7 @@ export function ProjectPage() {
                         size="sm"
                         variant="danger"
                         disabled={readOnly}
-                        title={readOnly ? READ_ONLY_REASON : undefined}
+                        title={readOnly ? readOnlyReason : undefined}
                         onClick={() =>
                           openModal({
                             kind: "unregister",

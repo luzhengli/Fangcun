@@ -9,6 +9,7 @@
 //!   密钥在快照里换成占位，回滚时从钥匙串取回（规则 9）。
 //! - 计划里列出受影响的项目：近 30 天用到它的，和项目层有同名项、移除后那一份单独生效的。
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -144,6 +145,8 @@ pub fn plan(input: &RemoveInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     let mut removed_real = BTreeSet::new();
     let mut out_of_scope = BTreeSet::new();
     let mut docs: BTreeMap<PathBuf, (ConfigDoc, Option<String>, Vec<String>)> = BTreeMap::new();
+    // 引用名第一次出现在哪个配置文件里：两处的值不同时告诉人去改哪两处。
+    let mut secret_files: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut resident: BTreeMap<&str, (BTreeSet<&Path>, u32)> = BTreeMap::new();
     let mut names = BTreeSet::new();
     for (name, hit) in &hits {
@@ -241,7 +244,7 @@ pub fn plan(input: &RemoveInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
                 let Some((doc, _orig, removed)) = docs.get_mut(&entry.file) else {
                     continue;
                 };
-                // 护栏 C：移除前先把配置里 `headers` / `oauth.clientSecret` 的明文提取出来做快照脱敏。
+                // 护栏 C：移除前先把配置里请求头和 `oauth` 的明文提取出来做快照脱敏。
                 let extra_secrets = extract_extra_doc_secrets(doc, &location.key, name);
                 if doc.remove(&location.key, name) {
                     removed.push(entry.key.clone());
@@ -265,10 +268,32 @@ pub fn plan(input: &RemoveInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
                             builder.block();
                         }
                         None => {
-                            if builder.planned_secret(&secret).is_none() {
-                                builder.store_secret(&secret, value.clone());
+                            // 钥匙串里还没有：同一份计划里前面排进去的值也要一样，
+                            // 否则第二个值没处存，配置一删就没了。
+                            match builder.planned_secret(&secret).map(|v| *v == value) {
+                                Some(false) => {
+                                    let here = display_path(&entry.file, input.user_home);
+                                    let first = secret_files.get(&secret).map_or_else(
+                                        || here.clone(),
+                                        |f| display_path(f, input.user_home),
+                                    );
+                                    let places = if first == here {
+                                        format!("{here} 里 {name} 的两处")
+                                    } else {
+                                        format!("{first} 和 {here} 两处")
+                                    };
+                                    builder.note(PlanNote::danger(format!(
+                                        "{places} {secret} 的值不同，钥匙串里只能存一个。先把两处的值改成一致，再移出全局"
+                                    )));
+                                    builder.block();
+                                }
+                                Some(true) => builder.redact(&secret, value),
+                                None => {
+                                    builder.store_secret(&secret, value.clone());
+                                    builder.redact(&secret, value);
+                                    secret_files.insert(secret, entry.file.clone());
+                                }
                             }
-                            builder.redact(&secret, value);
                         }
                     }
                 }
@@ -362,17 +387,21 @@ pub fn plan(input: &RemoveInput<'_>, builder: &mut PlanBuilder) -> Result<()> {
     Ok(())
 }
 
-/// 护栏 C：从配置文档的 MCP 节点提取 `headers` 与 `oauth.clientSecret` 中的明文密钥用于快照脱敏。
+/// 护栏 C：从配置文档的 MCP 节点提取请求头与 `oauth` 中的明文密钥用于快照脱敏。
 fn extract_extra_doc_secrets(
     doc: &ConfigDoc,
     key_path: &[String],
     server: &str,
 ) -> Vec<(String, crate::secrets::SecretValue)> {
     let mut out = Vec::new();
-    let ConfigDoc::Json(root) = doc else {
-        return out;
+    let root = match doc {
+        ConfigDoc::Json(root) => Cow::Borrowed(root),
+        ConfigDoc::Toml(doc) => match crate::secrets::toml_as_json(&doc.to_string()) {
+            Some(root) => Cow::Owned(root),
+            None => return out,
+        },
     };
-    let mut node = root;
+    let mut node = root.as_ref();
     for seg in key_path {
         let Some(next) = node.get(seg) else {
             return out;
@@ -382,7 +411,10 @@ fn extract_extra_doc_secrets(
     let Some(entry) = node.get(server) else {
         return out;
     };
-    if let Some(headers) = entry.get("headers").and_then(serde_json::Value::as_object) {
+    for table in ["headers", "http_headers"] {
+        let Some(headers) = entry.get(table).and_then(serde_json::Value::as_object) else {
+            continue;
+        };
         for (h_key, h_val) in headers {
             if let Some(val) = h_val.as_str()
                 && crate::secrets::looks_like_secret_in_container("headers", h_key, val)
@@ -392,18 +424,11 @@ fn extract_extra_doc_secrets(
             }
         }
     }
-    if let Some(secret) = entry
-        .get("oauth")
-        .and_then(|o| o.get("clientSecret"))
-        .and_then(serde_json::Value::as_str)
-        && crate::secrets::looks_like_secret_in_container(
-            "oauth.clientSecret",
-            "clientSecret",
-            secret,
-        )
-    {
-        let name = crate::secrets::reference_name(server, "oauth-client-secret");
-        out.push((name, crate::secrets::SecretValue::new(secret)));
+    if let Some(oauth) = entry.get("oauth") {
+        for (path, val) in crate::secrets::oauth_secrets(oauth) {
+            let name = crate::secrets::reference_name(server, &crate::secrets::oauth_slug(&path));
+            out.push((name, crate::secrets::SecretValue::new(val)));
+        }
     }
     out
 }

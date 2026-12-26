@@ -57,12 +57,16 @@ const handlers: Partial<Commands> = {
   plan_adopt_and_remove_global: ({ scope, items }) =>
     fixtureStore.planAdoptAndRemoveGlobal(scope, items),
   plan_unregister_project: ({ projectRoot }) => fixtureStore.planUnregisterProject(projectRoot),
+  plan_release_all: () => fixtureStore.planReleaseAll(),
   plan_add_custom_mcp: ({ projectRoot, mcp }) => fixtureStore.planAddCustomMcp(projectRoot, mcp),
   secret_finding_status: ({ findingId }) => fixtureStore.secretFindingStatus(findingId),
   plan_secret_migrate: ({ findingId, overrides }) =>
     fixtureStore.planSecretMigrate(findingId, overrides),
   secrets: () => fixtureStore.secrets(),
   local_sources: () => fixtureStore.localSources(),
+  scan_local_dir: ({ dir }) => fixtureStore.scanLocalDir(dir),
+  plan_add_from_dir: ({ projectRoot, dir, source, paths }) =>
+    fixtureStore.planAddFromDir(projectRoot, dir, source, paths),
   add_local_source: ({ name, dir }) => fixtureStore.addLocalSource(name, dir),
   bind_asset_source: ({ asset, kind, source }) => fixtureStore.bindAssetSource(asset, kind, source),
   inspect_observed: ({ path }) => fixtureStore.inspectObserved(path),

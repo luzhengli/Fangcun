@@ -473,18 +473,18 @@
     -webkit-app-region: no-drag;
   }
 
-  /* Tauri macOS Overlay 红绿灯安全区（x: 0..78px, y: 0..52px） */
+  /* Tauri macOS Overlay 红绿灯安全区（x: 0..80px, y: 0..52px） */
   :root[data-tauri-overlay="true"] .fc-side-header-safe {
-    padding-left: 80px;
+    padding-left: 92px;
   }
 
   :root[data-tauri-overlay="true"] .fc-main-header-safe {
-    padding-left: 82px;
+    padding-left: 94px;
   }
 
   @media (max-width: 960px) {
     :root[data-tauri-overlay="true"] .fc-main-header-mobile-safe {
-      padding-left: 82px;
+      padding-left: 94px;
     }
   }
 }

@@ -53,7 +53,79 @@ function Two({ second, lower, upper }: { second: boolean; lower: () => void; upp
   );
 }
 
+/** 弹窗里的按钮换到另一个弹窗：前一个关掉和后一个打开在同一帧。 */
+function Chain({ keepMounted }: { keepMounted: boolean }) {
+  const [step, setStep] = useState(0);
+  const first = (
+    <ModalDialog open={step === 1} onOpenChange={() => setStep(0)} title="第一层">
+      <button type="button" onClick={() => setStep(2)}>
+        下一个
+      </button>
+    </ModalDialog>
+  );
+  return (
+    <>
+      <button type="button" onClick={() => setStep(1)}>
+        打开
+      </button>
+      {keepMounted || step === 1 ? first : null}
+      {step === 2 ? (
+        <ModalDialog open onOpenChange={() => setStep(0)} title="第二层">
+          <p>正文</p>
+        </ModalDialog>
+      ) : null}
+    </>
+  );
+}
+
+/** 键盘按下按钮：先回车，浏览器随后给一次点击。 */
+function pressEnter(name: string) {
+  const button = screen.getByRole("button", { name });
+  button.focus();
+  fireEvent.keyDown(button, { key: "Enter" });
+  fireEvent.click(button);
+}
+
+const pressEscape = () =>
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
 describe("ModalDialog（7.8、7.9）", () => {
+  it.each([
+    ["前一个弹窗还挂着（命令面板）", true],
+    ["前一个弹窗卸载了（弹窗换弹窗）", false],
+  ])("键盘走一遍，%s：Esc 后回到最初的按钮", async (_name, keepMounted) => {
+    render(<Chain keepMounted={keepMounted} />);
+    const opener = screen.getByRole("button", { name: "打开" });
+    pressEnter("打开");
+    await screen.findByRole("dialog", { name: "第一层" });
+    pressEnter("下一个");
+    const second = await screen.findByRole("dialog", { name: "第二层" });
+    await waitFor(() => expect(second).toContainElement(document.activeElement as HTMLElement));
+    pressEscape();
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it("换弹窗留下的触发元素不带给之后单独打开的弹窗", async () => {
+    render(
+      <>
+        <Chain keepMounted={false} />
+        <Harness />
+      </>,
+    );
+    const [first, second] = screen.getAllByRole("button", { name: "打开" });
+    first?.focus();
+    fireEvent.click(first as HTMLElement);
+    await screen.findByRole("dialog", { name: "第一层" });
+    pressEscape();
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    second?.focus();
+    fireEvent.click(second as HTMLElement);
+    await screen.findByRole("dialog", { name: "确认写入" });
+    pressEscape();
+    await waitFor(() => expect(document.activeElement).toBe(second));
+  });
+
   it("初始焦点落在弹窗容器，关闭后回到打开它的元素", async () => {
     const { opener } = open({});
     const dialog = await screen.findByRole("dialog");

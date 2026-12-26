@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::UNIX_EPOCH;
@@ -293,11 +293,22 @@ struct FileStamp {
     mtime_secs: i64,
     mtime_nanos: u32,
     len: u64,
+    /// 权限和状态变更时间：`chmod` 不动修改时间和长度，缓存靠它们失效。
+    access: (u32, i64, i64),
 }
 
-fn stat_file(path: &PathBuf) -> Option<FileStamp> {
-    let meta = fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?;
+/// 没有这个文件是 `None`；看不了（没权限、上级不是目录）是错误，两者不能混。
+fn stat_file(path: &PathBuf) -> Result<Option<FileStamp>> {
+    let failed = |source| Error::Io {
+        path: path.clone(),
+        source,
+    };
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(failed(source)),
+    };
+    let modified = meta.modified().map_err(failed)?;
     let (mtime_secs, mtime_nanos) = match modified.duration_since(UNIX_EPOCH) {
         Ok(d) => (
             i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
@@ -311,11 +322,55 @@ fn stat_file(path: &PathBuf) -> Option<FileStamp> {
             )
         }
     };
-    Some(FileStamp {
+    #[cfg(unix)]
+    let access = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.mode(), meta.ctime(), meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let access = (u32::from(meta.permissions().readonly()), 0, 0);
+    Ok(Some(FileStamp {
         mtime_secs,
         mtime_nanos,
         len: meta.len(),
-    })
+        access,
+    }))
+}
+
+/// 还不存在的记录文件建不建得出来：看最近的已有上级目录能不能写、能不能进。问系统的
+/// `test`，不建探测文件（那会改目录的时间戳）。
+fn can_create_below(dir: &Path) -> Result<()> {
+    let denied = |path: &Path, source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    // 悬空软链也算「已有」：建目录时会卡在它上面。
+    let base = dir
+        .ancestors()
+        .find(|at| {
+            !matches!(fs::symlink_metadata(at), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        })
+        .unwrap_or(dir);
+    if !fs::metadata(base).map_err(|e| denied(base, e))?.is_dir() {
+        return Err(denied(base, std::io::ErrorKind::NotADirectory.into()));
+    }
+    #[cfg(unix)]
+    let writable = std::process::Command::new("/bin/test")
+        .arg("-w")
+        .arg(base)
+        .arg("-a")
+        .arg("-x")
+        .arg(base)
+        .status()
+        .map_err(|e| denied(base, e))?
+        .success();
+    #[cfg(not(unix))]
+    let writable = true;
+    if writable {
+        Ok(())
+    } else {
+        Err(denied(base, std::io::ErrorKind::PermissionDenied.into()))
+    }
 }
 
 /// 缓存好的只读活动快照：已按时间倒序排列、已结算回滚状态，并附类型位图与资产倒排索引。
@@ -424,7 +479,7 @@ impl Journal {
 
     /// 获取带倒排索引的只读快照；磁盘文件未变且内存记录未增时零 IO、零 JSON 解析。
     pub(crate) fn read_snapshot(&self) -> Result<Arc<JournalSnapshot>> {
-        let file_stamp = stat_file(&self.file);
+        let file_stamp = stat_file(&self.file)?;
         let mem_ver = self.memory_version.load(Ordering::Acquire);
         {
             let guard = self
@@ -443,7 +498,7 @@ impl Journal {
             .cache
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let file_stamp = stat_file(&self.file);
+        let file_stamp = stat_file(&self.file)?;
         let mem_ver = self.memory_version.load(Ordering::Acquire);
         if let Some(cached) = guard.as_ref()
             && cached.file_stamp == file_stamp
@@ -528,15 +583,38 @@ impl Journal {
             .unwrap_or_else(|_| self.memory.lock().map(|m| m.len()).unwrap_or(0))
     }
 
-    /// 有没有任何一条某类记录，包括以前运行留下的。
+    /// 记录现在记得进去吗：读得了，也追加得了（还没有时看建不建得出来）。写用户文件之前查，
+    /// 不行就停下。只做检查：不建文件，不改时间。
+    pub(crate) fn ensure_writable(&self) -> Result<()> {
+        self.ensure_readable()?;
+        match fs::OpenOptions::new().append(true).open(&self.file) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => can_create_below(&self.dir),
+            Err(source) => Err(Error::Io {
+                path: self.file.clone(),
+                source,
+            }),
+        }
+    }
+
+    /// 记录文件读得了（还没有也算）。
+    fn ensure_readable(&self) -> Result<()> {
+        let mut first = [0u8; 1];
+        match fs::File::open(&self.file).and_then(|mut f| f.read(&mut first)) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(Error::Io {
+                path: self.file.clone(),
+                source,
+            }),
+        }
+    }
+
+    /// 有没有任何一条某类记录，包括以前运行留下的。记录读不了时按「有」算：读不到不等于没有。
     pub fn has_kind(&self, kind: RecordKind) -> bool {
         self.read_snapshot()
             .map(|s| s.has_kind(kind))
-            .unwrap_or_else(|_| {
-                self.memory
-                    .lock()
-                    .is_ok_and(|m| m.iter().any(|r| r.kind == kind))
-            })
+            .unwrap_or(true)
     }
 
     /// 追加一行到 `journal/records.jsonl`，目录不在就建，并增量更新内存缓存。
@@ -570,7 +648,8 @@ impl Journal {
         drop(file);
 
         // 若内存缓存此前和磁盘一致且没有别的进程并发插写，增量追加避免下次全量解析 JSONL。
-        let new_stamp = stat_file(&self.file);
+        // 看不了就当缓存过期，下次读时报错。
+        let new_stamp = stat_file(&self.file).ok().flatten();
         let mut guard = self
             .cache
             .write()
@@ -599,8 +678,15 @@ impl Journal {
     /// 读记录文件：返回读得出的记录和跳过的坏行数。一行坏掉（写到一半中断、被改坏）
     /// 不影响其余记录。
     fn persisted(&self) -> Result<(Vec<Record>, usize)> {
-        let Ok(bytes) = fs::read(&self.file) else {
-            return Ok((Vec::new(), 0));
+        let bytes = match fs::read(&self.file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
+            Err(source) => {
+                return Err(Error::Io {
+                    path: self.file.clone(),
+                    source,
+                });
+            }
         };
         let mut out = Vec::new();
         let mut skipped = 0;
@@ -766,6 +852,24 @@ mod tests {
         // 只写了 journal 一个子目录。
         let entries: Vec<_> = fs::read_dir(&root).expect("列目录").collect();
         assert_eq!(entries.len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn checking_that_records_can_be_written_leaves_no_trace() {
+        let root = std::env::temp_dir().join(format!("fangcun-journal-rw-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = FangcunHome::at(&root);
+        let journal = Journal::open(&home);
+        journal.ensure_writable().expect("还没有记录也写得进");
+        assert!(!root.exists());
+        journal
+            .record(record("a", "t", RecordKind::Checkup))
+            .expect("写进临时目录");
+        let stamp = || stat_file(&journal.file).expect("看记录文件");
+        let before = stamp();
+        journal.ensure_writable().expect("写得进");
+        assert_eq!(stamp(), before);
         let _ = fs::remove_dir_all(&root);
     }
 

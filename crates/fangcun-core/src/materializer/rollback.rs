@@ -221,7 +221,12 @@ pub fn plan(
                 conflicts.push((path.display().to_string(), later));
             }
             // 上级目录这次要从软链还原成目录时，现在读到的是软链那头的东西，照样要写。
-            if current == entry.state && !changed_later && !builder.under_replaced(path) {
+            // 只改大小写的改名：现在读到的是上面刚排进删除的另一个名字，删掉后要照样写回来。
+            if current == entry.state
+                && !changed_later
+                && !builder.under_replaced(path)
+                && !builder.vacated(path)
+            {
                 continue;
             }
             // QA-03 防线：在出回滚预览阶段就校验写入范围，绝不允许亮起可点击的回滚计划却在 apply 时炸 out-of-scope。

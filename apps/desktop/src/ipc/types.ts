@@ -29,6 +29,8 @@ import type { HistoryEntry } from "./bindings/HistoryEntry";
 import type { KernelEvent } from "./bindings/KernelEvent";
 import type { LibraryOverview } from "./bindings/LibraryOverview";
 import type { LibraryRow } from "./bindings/LibraryRow";
+import type { LocalDirScan } from "./bindings/LocalDirScan";
+import type { LocalDirSkill } from "./bindings/LocalDirSkill";
 import type { LocalSourceInfo } from "./bindings/LocalSourceInfo";
 import type { ManifestEdit } from "./bindings/ManifestEdit";
 import type { ManifestView } from "./bindings/ManifestView";
@@ -86,6 +88,8 @@ export type {
   KernelEvent,
   LibraryOverview,
   LibraryRow,
+  LocalDirScan,
+  LocalDirSkill,
   LocalSourceInfo,
   ManifestEdit,
   ManifestView,

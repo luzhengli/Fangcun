@@ -36,7 +36,7 @@ struct PlanOutcome<'a> {
     error: Option<ErrorPayload>,
 }
 
-/// `fangcun eject --json`：每个范围一份计划。
+/// `fangcun eject --json`。`plans` 里最多一份计划，保留数组是为了不改输出的形状。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReleaseOutcome<'a> {
@@ -233,7 +233,7 @@ fn in_project(here: &Path, root: &Path, id: u32) -> String {
     }
 }
 
-/// `fangcun eject`：几个范围几份计划，先全部展示，再一次确认、逐份应用。
+/// `fangcun eject`：几个范围合成一份计划，展示后确认一次。
 pub fn release(ctx: &Ctx, asset: Option<&str>, out: &mut dyn Write) -> Result<()> {
     let mut plans = ctx.kernel.plan_release(asset)?;
     if plans.is_empty() {
@@ -255,9 +255,8 @@ pub fn release(ctx: &Ctx, asset: Option<&str>, out: &mut dyn Write) -> Result<()
     let preview = |plans: &[ChangePlan]| {
         if !ctx.json {
             println!(
-                "把指向资产库的软链换回实体文件，共 {} 份计划。换回后内容不变，卸载方寸后这些位置照常可用。\
-                 每份计划各留一个快照，应用后打印撤销命令，可以回滚。",
-                plans.len()
+                "把指向资产库的软链换回实体文件：全部换回，或出错时全部还原。换回后内容不变，卸载方寸后这些位置照常可用。\
+                 写前留快照，应用后打印撤销命令，可以回滚。"
             );
             plans.iter().for_each(show);
         }
@@ -269,7 +268,7 @@ pub fn release(ctx: &Ctx, asset: Option<&str>, out: &mut dyn Write) -> Result<()
     let failure = if plans.iter().any(|p| p.blocked) {
         Some(blocked())
     } else {
-        let go = ctx.yes || (!ctx.json && ask(&format!("应用这 {} 份计划？", plans.len())));
+        let go = ctx.yes || (!ctx.json && ask("应用？"));
         if !go {
             if ctx.json {
                 return write_release(out, &done, &plans, None);

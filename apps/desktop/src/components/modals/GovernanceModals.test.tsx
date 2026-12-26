@@ -4,7 +4,8 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IpcError } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
-import type { Change, ChangePlan, ProjectSummary, SettingsForm } from "@/ipc/types";
+import type { Change, ChangePlan, ProjectSummary, SettingsForm, ToolId } from "@/ipc/types";
+import { globalOverview, globalRow } from "@/pages/shared/testData";
 import { useDrafts } from "@/state/drafts";
 import { type ActiveModalState, useModals } from "@/state/modals";
 import { useToast } from "@/state/toast";
@@ -50,6 +51,17 @@ function plan(changes: Change[], extra: Partial<ChangePlan> = {}): ChangePlan {
 
 const change = (op: Change["op"], path: string, detail = ""): Change => ({ op, path, detail });
 
+/** 某个工具的全局层：`tdd` 被这些项目用过。 */
+function usedIn(tool: ToolId, users: string[]) {
+  const usage = users.map((name) => ({
+    name,
+    path: `~/w/${name}`,
+    mark: "used" as const,
+    triggers: 1,
+  }));
+  return globalOverview(tool, [globalRow("tdd", { status: "suggest-bundle", usage })]);
+}
+
 function open(modal: Exclude<ActiveModalState, null>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -72,6 +84,7 @@ beforeEach(() => {
   useDrafts.setState({ byProject: {} });
   vi.spyOn(kernel, "settings").mockResolvedValue(SETTINGS);
   vi.spyOn(kernel, "tools").mockResolvedValue([]);
+  vi.spyOn(kernel, "globalOverview").mockImplementation(async (tool) => usedIn(tool, []));
   vi.spyOn(kernel, "projects").mockResolvedValue([]);
   vi.spyOn(kernel, "unregisteredTargets").mockResolvedValue([]);
   vi.spyOn(kernel, "localSources").mockResolvedValue([]);
@@ -83,14 +96,12 @@ afterEach(() => {
 });
 
 describe("下沉到在用项目（D-43、J-03）", () => {
-  const demote = {
-    kind: "demote" as const,
-    assets: ["tdd"],
-    title: "tdd",
-    usedByProjects: ["alpha", "beta"],
-  };
+  const demote = { kind: "demote" as const, assets: ["tdd"], title: "tdd" };
 
   function three() {
+    vi.spyOn(kernel, "globalOverview").mockImplementation(async (tool) =>
+      usedIn(tool, ["alpha", "beta"]),
+    );
     vi.spyOn(kernel, "projects").mockResolvedValue([
       project("alpha"),
       project("beta", { registered: false }),
@@ -184,6 +195,106 @@ describe("下沉到在用项目（D-43、J-03）", () => {
     const dialog = await open(demote);
     await within(dialog).findByText("~/.agents/skills/tdd");
     expect(within(dialog).getAllByText(/共享目录/)).toHaveLength(1);
+  });
+
+  describe("移出全局影响所有工具：合并每个检测到的工具的使用记录", () => {
+    function two(codex: () => Promise<ReturnType<typeof usedIn>>, claude: string[] = ["alpha"]) {
+      vi.spyOn(kernel, "tools").mockResolvedValue([
+        { id: "claude-code", name: "Claude Code", support: "full", detected: true },
+        { id: "codex", name: "Codex", support: "full", detected: true },
+        { id: "antigravity", name: "Antigravity", support: "full", detected: false },
+      ]);
+      vi.spyOn(kernel, "projects").mockResolvedValue([
+        project("alpha"),
+        project("beta"),
+        project("gamma"),
+      ]);
+      const overview = vi
+        .spyOn(kernel, "globalOverview")
+        .mockImplementation(async (tool) => (tool === "codex" ? codex() : usedIn(tool, claude)));
+      const planDemote = vi
+        .spyOn(kernel, "planDemoteGlobal")
+        .mockImplementation(async (_a, roots) =>
+          plan(roots.map((r) => change("modify", `${r}/fangcun.toml`, "加入 tdd"))),
+        );
+      return { overview, planDemote };
+    }
+    const checkbox = (dialog: HTMLElement, name: string) =>
+      within(dialog).getByRole("checkbox", { name: new RegExp(name) });
+
+    it("默认勾选合并后的名单，没检测到的工具不读", async () => {
+      const { overview, planDemote } = two(async () => usedIn("codex", ["alpha", "beta"]));
+      const dialog = await open(demote);
+      await within(dialog).findByText("/w/beta/fangcun.toml");
+      expect(planDemote.mock.calls).toEqual([[["tdd"], ["/w/alpha", "/w/beta"]]]);
+      expect(dialog).toHaveTextContent("按 Claude Code、Codex 的记录合起来判断");
+      expect(checkbox(dialog, "gamma")).not.toBeChecked();
+      expect(overview).not.toHaveBeenCalledWith("antigravity");
+    });
+
+    it("有工具的记录读不到：写明并禁止下沉，重试读到后放开", async () => {
+      let fail = true;
+      const { planDemote } = two(async () => {
+        if (fail) throw new IpcError({ code: "io", message: "扫描失败" });
+        return usedIn("codex", ["beta"]);
+      });
+      const dialog = await open(demote);
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert).toHaveTextContent("读不到 Codex 的使用记录（扫描失败）");
+      expect(primary(dialog)).toBeDisabled();
+      expect(within(dialog).getByText("有工具的使用记录读不到，不能移出全局")).toBeInTheDocument();
+      expect(planDemote).not.toHaveBeenCalled();
+
+      fail = false;
+      fireEvent.click(within(alert).getByRole("button", { name: "重试" }));
+      await within(dialog).findByText("/w/beta/fangcun.toml");
+      expect(planDemote.mock.calls).toEqual([[["tdd"], ["/w/alpha", "/w/beta"]]]);
+      await waitFor(() => expect(primary(dialog)).toBeEnabled());
+    });
+
+    it("某个工具没有使用记录时写明名单不含它", async () => {
+      two(async () => ({ ...usedIn("codex", []), hasUsage: false }));
+      const dialog = await open(demote);
+      expect(await within(dialog).findByText(/Codex 没有近 30 天的使用记录/)).toBeInTheDocument();
+    });
+
+    it("人改过的勾选不被后到的记录冲掉，没改过的跟着名单走", async () => {
+      let arrive: () => void = () => {};
+      const { planDemote } = two(
+        () =>
+          new Promise((resolve) => {
+            arrive = () => resolve(usedIn("codex", ["alpha", "beta"]));
+          }),
+      );
+      const dialog = await open(demote);
+      await waitFor(() => expect(checkbox(dialog, "alpha")).toBeChecked());
+      fireEvent.click(checkbox(dialog, "alpha"));
+      fireEvent.click(checkbox(dialog, "gamma"));
+      expect(within(dialog).getByText("使用记录还没读到")).toBeInTheDocument();
+      expect(planDemote).not.toHaveBeenCalled();
+
+      await act(async () => arrive());
+      await within(dialog).findByText("/w/beta/fangcun.toml");
+      expect(checkbox(dialog, "alpha")).not.toBeChecked();
+      expect(checkbox(dialog, "beta")).toBeChecked();
+      expect(checkbox(dialog, "gamma")).toBeChecked();
+      expect(planDemote.mock.calls).toEqual([[["tdd"], ["/w/beta", "/w/gamma"]]]);
+    });
+
+    it("下沉 MCP 服务时按 MCP 行的记录勾选", async () => {
+      vi.spyOn(kernel, "projects").mockResolvedValue([project("alpha"), project("beta")]);
+      vi.spyOn(kernel, "globalOverview").mockImplementation(async (tool) =>
+        globalOverview(tool, [
+          globalRow("github", {
+            kind: "mcp",
+            usage: [{ name: "beta", path: "~/w/beta", mark: "used", triggers: 1 }],
+          }),
+        ]),
+      );
+      const planDemote = vi.spyOn(kernel, "planDemoteGlobal").mockResolvedValue(plan([]));
+      await open({ kind: "demote", assets: ["github"], title: "github" });
+      await waitFor(() => expect(planDemote).toHaveBeenCalledWith(["github"], ["/w/beta"]));
+    });
   });
 });
 
@@ -501,6 +612,90 @@ describe("计划弹窗的统一流程", () => {
   });
 });
 
+describe("换回实体文件（V1-43）", () => {
+  const releaseAll = { kind: "release-all" as const };
+  const BODY = /把全局层和各项目里指向资产库 ~\/\.fangcun 的软链全部换成实体文件，内容不变/;
+  const AGAIN = "换完后再在方寸里同步，使用本机软链的项目会重新变成软链。";
+  const EMPTY = "全局层和各项目里没有指向资产库的软链，可以直接卸载应用。";
+
+  const linked = (extra: Partial<ChangePlan> = {}) =>
+    plan(
+      [
+        change("modify", "~/.claude/skills/tdd", "换回实体目录"),
+        change("add", "alpha/.agents/skills/tdd/SKILL.md", "从资产库拷出"),
+      ],
+      extra,
+    );
+
+  it("列出计划里的路径，应用同一份计划，成功提示写可以卸载", async () => {
+    const preview = linked();
+    vi.spyOn(kernel, "planReleaseAll").mockResolvedValue(preview);
+    const apply = vi.spyOn(kernel, "applyPlan");
+    const dialog = await open(releaseAll);
+    expect(await within(dialog).findByText("~/.claude/skills/tdd")).toBeInTheDocument();
+    expect(within(dialog).getByText("alpha/.agents/skills/tdd/SKILL.md")).toBeInTheDocument();
+    expect(within(dialog).getByRole("heading", { name: "把软链换回实体文件" })).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(BODY);
+    expect(dialog).toHaveTextContent("这里不卸载应用，也不删 ~/.fangcun 和钥匙串条目。");
+    expect(dialog).toHaveTextContent(AGAIN);
+    expect(primary(dialog)).toHaveTextContent("换回实体文件");
+    expect(apply).not.toHaveBeenCalled();
+
+    fireEvent.click(primary(dialog));
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+    expect(apply.mock.calls[0]?.[0]).toBe(preview);
+    await waitFor(() =>
+      expect(useToast.getState().toast?.message).toBe(
+        "✓ 已全部换回实体文件，现在可以卸载应用 · 快照 #12",
+      ),
+    );
+    expect(useModals.getState().modal).toBeNull();
+  });
+
+  it("有没换回的位置：清单上面写出来，成功提示不说全部", async () => {
+    const warning = "以下软链没有换回：~/x/tdd（不在写入范围里）";
+    vi.spyOn(kernel, "planReleaseAll").mockResolvedValue(
+      linked({ notes: [{ tone: "warning", text: warning }] }),
+    );
+    const dialog = await open(releaseAll);
+    expect(await within(dialog).findByText(warning)).toBeInTheDocument();
+    fireEvent.click(primary(dialog));
+    await waitFor(() =>
+      expect(useToast.getState().toast?.message).toBe(
+        "✓ 已换回实体文件，清单提示里列出的几处没有换回 · 快照 #12",
+      ),
+    );
+  });
+
+  it("没有要换的：正文换成一句说明，主按钮不能点并写原因", async () => {
+    vi.spyOn(kernel, "planReleaseAll").mockResolvedValue(plan([]));
+    const apply = vi.spyOn(kernel, "applyPlan");
+    const dialog = await open(releaseAll);
+    expect(await within(dialog).findByText(EMPTY)).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent(BODY);
+    expect(dialog).not.toHaveTextContent(AGAIN);
+    expect(primary(dialog)).toBeDisabled();
+    expect(primary(dialog)).toHaveAccessibleDescription("没有要写入的内容");
+    fireEvent.click(primary(dialog));
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("出计划失败写原因，主按钮不能点", async () => {
+    vi.spyOn(kernel, "planReleaseAll").mockRejectedValue(
+      new IpcError({
+        code: "blocked",
+        message: "没有能换回的软链：~/x/tdd（资产库里的正本不在了）",
+      }),
+    );
+    const dialog = await open(releaseAll);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "没有能换回的软链：~/x/tdd（资产库里的正本不在了）",
+    );
+    expect(dialog).not.toHaveTextContent(EMPTY);
+    expect(primary(dialog)).toBeDisabled();
+  });
+});
+
 describe("回滚预览（C-2）", () => {
   const rollback = { kind: "rollback-preview" as const, recordId: "rec-1", title: "同步 3 处变更" };
 
@@ -571,6 +766,18 @@ describe("来源", () => {
     await waitFor(() => expect(bind).toHaveBeenCalledWith("tdd", "skill", "github:o/r"));
   });
 
+  /** 「绑定来源」里的登记表单。 */
+  async function openSourceForm() {
+    const dialog = await open({ kind: "bind-source", asset: "tdd", assetKind: "skill" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加本地来源" }));
+    return {
+      dialog,
+      dir: within(dialog).getByRole("textbox", { name: "目录" }),
+      name: within(dialog).getByRole("textbox", { name: "名称" }),
+      add: within(dialog).getByRole("button", { name: "添加来源" }),
+    };
+  }
+
   it("添加本地来源：列出已有、校验、登记", async () => {
     vi.spyOn(kernel, "localSources").mockResolvedValue([
       { name: "mine", path: "~/code/mine", exists: false },
@@ -578,34 +785,36 @@ describe("来源", () => {
     const add = vi
       .spyOn(kernel, "addLocalSource")
       .mockResolvedValue({ name: "team", path: "~/code/team", exists: true });
-    const dialog = await open({ kind: "local-source" });
-    expect(await within(dialog).findByText("~/code/mine")).toBeInTheDocument();
-    expect(dialog).toHaveTextContent("目录不存在");
-    expect(dialog).toHaveTextContent("不改这个目录");
+    const form = await openSourceForm();
+    expect(
+      await within(form.dialog).findByRole("button", { name: "local:mine" }),
+    ).toBeInTheDocument();
 
-    const dir = within(dialog).getByRole("textbox", { name: "目录" });
-    const name = within(dialog).getByRole("textbox", { name: "名称" });
-    fireEvent.change(dir, { target: { value: "~/code/team" } });
-    fireEvent.change(name, { target: { value: "team" } });
-    expect(primary(dialog)).toBeDisabled();
-    expect(dialog).toHaveTextContent("填完整路径");
-    fireEvent.change(dir, { target: { value: "/w/team" } });
-    fireEvent.change(name, { target: { value: "mine" } });
-    expect(dialog).toHaveTextContent("已有同名来源");
-    fireEvent.change(name, { target: { value: "团队 库" } });
-    expect(dialog).toHaveTextContent("只能用字母、数字");
-    fireEvent.change(name, { target: { value: "team" } });
-    await waitFor(() => expect(primary(dialog)).toBeEnabled());
+    fireEvent.change(form.dir, { target: { value: "~/code/team" } });
+    fireEvent.change(form.name, { target: { value: "team" } });
+    expect(form.add).toBeDisabled();
+    expect(form.dialog).toHaveTextContent("填完整路径");
+    fireEvent.change(form.dir, { target: { value: "/w/team" } });
+    fireEvent.change(form.name, { target: { value: "mine" } });
+    expect(form.dialog).toHaveTextContent("已有同名来源");
+    fireEvent.change(form.name, { target: { value: "团队 库" } });
+    expect(form.dialog).toHaveTextContent("只能用字母、数字");
+    fireEvent.change(form.name, { target: { value: "team" } });
+    await waitFor(() => expect(form.add).toBeEnabled());
     expect(add).not.toHaveBeenCalled();
-    fireEvent.click(primary(dialog));
+    fireEvent.click(form.add);
     await waitFor(() => expect(add).toHaveBeenCalledWith("team", "/w/team"));
+    await waitFor(() =>
+      expect(within(form.dialog).getByRole("textbox", { name: "来源地址" })).toHaveValue(
+        "local:team",
+      ),
+    );
   });
 
   it("添加本地来源：选目录框的标题写用途", async () => {
-    vi.spyOn(kernel, "localSources").mockResolvedValue([]);
     const pick = vi.spyOn(kernel, "pickDirectory").mockResolvedValue("/w/team");
-    const dialog = await open({ kind: "local-source" });
-    fireEvent.click(await within(dialog).findByRole("button", { name: "选择目录…" }));
+    const form = await openSourceForm();
+    fireEvent.click(within(form.dialog).getByRole("button", { name: "选择目录…" }));
     await waitFor(() => expect(pick).toHaveBeenCalledWith("选择本地来源目录"));
   });
 
@@ -613,23 +822,21 @@ describe("来源", () => {
     vi.spyOn(kernel, "addLocalSource").mockRejectedValue(
       new IpcError({ code: "source", message: "不能将系统目录添加为本地来源" }),
     );
-    const dialog = await open({ kind: "local-source" });
-    expect(await within(dialog).findByText("还没有本地来源")).toBeInTheDocument();
-    fireEvent.change(within(dialog).getByRole("textbox", { name: "目录" }), {
-      target: { value: "/etc/x" },
-    });
-    fireEvent.change(within(dialog).getByRole("textbox", { name: "名称" }), {
-      target: { value: "x" },
-    });
-    await waitFor(() => expect(primary(dialog)).toBeEnabled());
-    fireEvent.click(primary(dialog));
-    expect(await within(dialog).findByText(/不能将系统目录/)).toBeInTheDocument();
+    const form = await openSourceForm();
+    fireEvent.change(form.dir, { target: { value: "/etc/x" } });
+    fireEvent.change(form.name, { target: { value: "x" } });
+    await waitFor(() => expect(form.add).toBeEnabled());
+    fireEvent.click(form.add);
+    expect(await within(form.dialog).findByText(/不能将系统目录/)).toBeInTheDocument();
+    expect(useModals.getState().modal).toMatchObject({ kind: "bind-source" });
   });
 
   it("添加本地来源：列表读取失败时写原因，不能登记", async () => {
     vi.spyOn(kernel, "localSources").mockRejectedValue(new Error("sources.toml 解析失败"));
-    const dialog = await open({ kind: "local-source" });
-    expect(await within(dialog).findByText(/sources.toml 解析失败/)).toBeInTheDocument();
-    expect(primary(dialog)).toBeDisabled();
+    const form = await openSourceForm();
+    expect(await within(form.dialog).findByText(/sources.toml 解析失败/)).toBeInTheDocument();
+    fireEvent.change(form.dir, { target: { value: "/w/team" } });
+    fireEvent.change(form.name, { target: { value: "team" } });
+    expect(form.add).toBeDisabled();
   });
 });

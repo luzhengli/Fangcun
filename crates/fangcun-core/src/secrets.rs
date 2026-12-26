@@ -190,7 +190,8 @@ pub fn looks_like_header_secret(name: &str, value: &str) -> bool {
 }
 
 /// 按容器类型统一的明文密钥判定（B09）：
-/// - `"oauth"` / `"oauth.clientSecret"`：任意非空非引用值一律视为密钥；
+/// - `"oauth"` / `"oauth.clientSecret"`：键名像密钥（[`is_secret_key_name`]）或值像密钥才算；
+///   `clientId`、各种网址这类公开配置不算；
 /// - `"headers"`：调用 [`looks_like_header_secret`]；
 /// - `"env"` 或其他：调用 [`looks_like_secret`]。
 pub fn looks_like_secret_in_container(container: &str, name: &str, value: &str) -> bool {
@@ -199,12 +200,82 @@ pub fn looks_like_secret_in_container(container: &str, name: &str, value: &str) 
     }
     let c = container.to_ascii_lowercase();
     if c == "oauth" || c == "oauth.clientsecret" {
-        return true;
+        return looks_like_oauth_secret(name, value);
     }
     if c == "headers" {
         return looks_like_header_secret(name, value);
     }
     looks_like_secret(name, value)
+}
+
+/// `oauth` 里的字段。`tokenEndpoint` 这类键名带着 `token`、值是不带凭据的网址，不算。
+fn looks_like_oauth_secret(name: &str, value: &str) -> bool {
+    let key = name.to_ascii_lowercase();
+    let names_a_url = ["url", "uri", "endpoint"]
+        .iter()
+        .any(|suffix| key.ends_with(suffix));
+    let value = value.trim();
+    if names_a_url && (value.starts_with("https://") || value.starts_with("http://")) {
+        return contains_url_basic_auth(value) || url_query_has_secret(value);
+    }
+    looks_like_secret(name, value)
+}
+
+/// 一个服务的 `oauth` 表里像明文密钥的字符串（含嵌套表和数组里的）：（`oauth.` 开头的字段路径，值）。
+/// 体检、迁移、移出全局和快照落盘前的核对同一口径。
+pub(crate) fn oauth_secrets(oauth: &serde_json::Value) -> Vec<(String, &str)> {
+    fn walk<'v>(value: &'v serde_json::Value, path: &str, out: &mut Vec<(String, &'v str)>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, child) in map {
+                    let next = format!("{path}.{key}");
+                    match child.as_str() {
+                        Some(text) if looks_like_secret_in_container("oauth", key, text) => {
+                            out.push((next, text));
+                        }
+                        Some(_) => {}
+                        None => walk(child, &next, out),
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    walk(item, &format!("{path}[{i}]"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(oauth, "oauth", &mut out);
+    out
+}
+
+/// `oauth` 里一个字段在钥匙串引用名里的写法。
+pub(crate) fn oauth_slug(path: &str) -> String {
+    if path == "oauth.clientSecret" {
+        "oauth-client-secret".to_owned()
+    } else {
+        path.replace('.', "-")
+    }
+}
+
+/// TOML 配置按 JSON 的样子读，两种格式的字段用同一套代码认。读不懂时为空。
+pub(crate) fn toml_as_json(text: &str) -> Option<serde_json::Value> {
+    toml::from_str::<toml::Value>(text)
+        .ok()
+        .and_then(|v| serde_json::to_value(v).ok())
+}
+
+/// 网址的查询串里有没有带着凭据的参数。
+fn url_query_has_secret(url: &str) -> bool {
+    let Some((_, query)) = url.split_once('?') else {
+        return false;
+    };
+    query
+        .split(['&', '#'])
+        .filter_map(|pair| pair.split_once('='))
+        .any(|(key, value)| !value.is_empty() && looks_like_secret(key, value))
 }
 
 /// 检查单条命令行参数是否内嵌明文密钥（B08：`--token=...`、`-H=Authorization: Bearer ...`、URL 凭据等）。
@@ -329,7 +400,7 @@ fn redact_json_value(
             for (k, v) in map.iter_mut() {
                 let next_container = match k.as_str() {
                     "env" => Some("env"),
-                    "headers" => Some("headers"),
+                    "headers" | "http_headers" => Some("headers"),
                     "oauth" => Some("oauth"),
                     _ => container,
                 };
@@ -572,7 +643,7 @@ fn collect_uncovered_json_secrets(
                 };
                 let next_container = match k.as_str() {
                     "env" => Some("env"),
-                    "headers" => Some("headers"),
+                    "headers" | "http_headers" => Some("headers"),
                     "oauth" => Some("oauth"),
                     _ => container,
                 };
@@ -993,8 +1064,10 @@ pub fn split_env<'a>(
         if looks_like_secret(var, value) {
             let name = reference_name(server, var);
             out.insert(var.clone(), format!("{SECRET_PREFIX}{name}"));
-            if !plain.iter().any(|(n, _)| *n == name) {
-                plain.push((name, SecretValue::new(value.clone())));
+            // 两个变量归到同一个引用名、值又不同时两个都交出去，由调用方按冲突处理。
+            let value = SecretValue::new(value.clone());
+            if !plain.iter().any(|(n, v)| *n == name && *v == value) {
+                plain.push((name, value));
             }
         } else {
             out.insert(var.clone(), value.clone());
@@ -1170,6 +1243,33 @@ impl SecretStore for MemoryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_fields_count_only_when_the_key_or_value_looks_secret() {
+        let secret = |k: &str, v: &str| looks_like_secret_in_container("oauth", k, v);
+        for (key, value) in [
+            ("clientSecret", "abc"),
+            ("accessToken", "abc"),
+            ("refreshToken", "abc"),
+            ("note", "ghp_0123456789abcdef"),
+            ("tokenUrl", "https://user:pw@auth.example.invalid/token"),
+            (
+                "tokenEndpoint",
+                "https://auth.example.invalid/token?client_secret=abc",
+            ),
+        ] {
+            assert!(secret(key, value), "{key}");
+        }
+        for (key, value) in [
+            ("clientId", "my-app"),
+            ("authServerMetadataUrl", "https://auth.example.invalid/x"),
+            ("tokenEndpoint", "https://auth.example.invalid/token"),
+            ("redirectUri", "http://localhost:8080/callback"),
+            ("clientSecret", "${CLIENT_SECRET}"),
+        ] {
+            assert!(!secret(key, value), "{key}");
+        }
+    }
 
     #[test]
     fn debug_never_prints_the_value() {

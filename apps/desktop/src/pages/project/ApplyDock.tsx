@@ -8,7 +8,13 @@ import { cn } from "@/components/ui/cn";
 import { InfoPopover, PopMuted, PopRow } from "@/components/ui/InfoPopover";
 import { IpcError } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
-import { invalidateAfterWrite, useReadOnly, useSyncPlan } from "@/ipc/queries";
+import {
+  invalidateAfterWrite,
+  keys,
+  useReadOnly,
+  useReadOnlyReason,
+  useSyncPlan,
+} from "@/ipc/queries";
 import type { ChangeExt, EffectiveContextExt, ToolId } from "@/ipc/types";
 import { agentDisplayName, describeWriteFailure, fmtK } from "@/lib/format";
 import {
@@ -89,9 +95,11 @@ function useDockHeight() {
  */
 export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
   const readOnly = useReadOnly();
+  const readOnlyReason = useReadOnlyReason("只读模式，不计算会改哪些文件");
   const sidebarCollapsed = useUi((s) => s.sidebarCollapsed);
   const draft = useProjectDraft(projectRoot);
   const markStale = useDrafts((s) => s.markStale);
+  const markFailed = useDrafts((s) => s.markFailed);
   const clearAppliedEdits = useDrafts((s) => s.clearAppliedEdits);
   const clearProject = useDrafts((s) => s.clearProject);
   const openModal = useModals((s) => s.openModal);
@@ -101,7 +109,13 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
   const [applying, setApplying] = useState(false);
   const [collapsedFor, setCollapsedFor] = useState<string | null>(null);
   const dockRef = useDockHeight();
-  const live = useRef<{ projectRoot: string; apply: () => Promise<void> } | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const count = getDraftChangeCount(draft);
   const edits = useMemo(() => draftToManifestEdits(draft), [draft]);
@@ -181,6 +195,7 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
   const handleApply = useCallback(async () => {
     if (!draft || count === 0 || draft.stale || readOnly || applying || !planReady || !plan) return;
     const appliedSnapshot = snapshotDraftEdits(draft);
+    markFailed(projectRoot, undefined);
     setApplying(true);
     try {
       const freshPlan = plan;
@@ -210,22 +225,30 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
       try {
         applied = await kernel.applyPlan(freshPlan);
       } catch (err) {
+        // 计划只能应用一次：这个项目缓存着的计划一律作废，放弃改动后再改也不会拿到它。
+        const replanned = client.invalidateQueries({ queryKey: keys.syncPlan(projectRoot) });
         if (
           err instanceof IpcError &&
           (err.code === "stale-plan" || err.code === "plan-not-found")
         ) {
           markStale(projectRoot, true);
+          if (!mounted.current) {
+            const why = err.code === "stale-plan" ? "文件在预览之后变了" : "这份预览已经过期";
+            showError(
+              `写入 ${context.projectName} 的改动失败：${why}，没有写入。回到 ${context.projectName} 的项目页，按最新配置重算后写入`,
+            );
+          }
           return;
         }
-        // 计划用过即作废：先换一份新的，「重试」走新计划。
-        await syncPlanQuery.refetch();
+        // 换一份新的并展开清单，核对后由人再点「写入」。
         const message = describeWriteFailure(`写入 ${context.projectName} 的改动失败`, err);
-        showError(message, {
-          onRetry: () => {
-            if (live.current?.projectRoot === projectRoot) void live.current.apply();
-            else showError(`${message}。回到 ${context.projectName} 的项目页，在待写入条里写入`);
-          },
-        });
+        markFailed(projectRoot, message);
+        setCollapsedFor(null);
+        // 条已经不在屏幕上时另出一条常驻提示。
+        if (!mounted.current) {
+          showError(`${message}。回到 ${context.projectName} 的项目页，核对变更计划后写入`);
+        }
+        await replanned;
         return;
       }
       clearAppliedEdits(projectRoot, appliedSnapshot);
@@ -242,6 +265,7 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
     count,
     draft,
     edits,
+    markFailed,
     markStale,
     needsConfirmModal,
     openModal,
@@ -250,19 +274,8 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
     projectRoot,
     readOnly,
     showError,
-    syncPlanQuery.refetch,
     warnings,
   ]);
-
-  useEffect(() => {
-    live.current = { projectRoot, apply: handleApply };
-  });
-  useEffect(
-    () => () => {
-      live.current = null;
-    },
-    [],
-  );
 
   // ⌘↩ 仅提交当前激活项目的待写入草稿（弹层打开时交给弹层处理）
   useEffect(() => {
@@ -284,7 +297,7 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
 
   const computing = syncPlanQuery.isFetching || syncPlanQuery.isPlaceholderData;
   const previewOff = readOnly
-    ? "只读模式，不计算会改哪些文件"
+    ? readOnlyReason
     : !context.hasManifest
       ? "这个项目还没有 fangcun.toml，算不出会改哪些文件"
       : null;
@@ -327,6 +340,30 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
           <strong>配置文件已在外部被修改</strong>
           ：已暂停写入以防覆盖手动修改，点击「按最新配置重算」会保留当前待写入改动。
         </NoticeRow>
+      ) : null}
+
+      {draft.failure ? (
+        <div data-testid="dock-failure" className="shrink-0">
+          <NoticeRow
+            tone="danger"
+            density="compact"
+            role="alert"
+            action={
+              syncPlanQuery.isError && !computing ? (
+                <Button size="sm" onClick={() => void recompute()}>
+                  重新计算
+                </Button>
+              ) : undefined
+            }
+          >
+            {draft.failure}。
+            {computing
+              ? "正在按现在的文件重新计算变更计划。"
+              : syncPlanQuery.isError
+                ? "新的变更计划没算出来。"
+                : `变更计划已按现在的文件重新计算，核对后点「${needsConfirmModal ? "核对并写入" : "写入"}」。`}
+          </NoticeRow>
+        </div>
       ) : null}
 
       {warnings.length > 0 ? (
@@ -390,7 +427,8 @@ export function ApplyDock({ projectRoot, context, tool }: ApplyDockProps) {
             changes={plan?.changes}
             loading={computing || (!plan && !syncPlanQuery.isError)}
             error={syncPlanQuery.isError ? syncPlanQuery.error : undefined}
-            onRetry={() => void recompute()}
+            // 写入失败后的重算入口在上面那条说明里，叫「重新计算」，免得和重试写入混淆。
+            onRetry={draft.failure ? undefined : () => void recompute()}
             showList={listOpen}
           />
         )}

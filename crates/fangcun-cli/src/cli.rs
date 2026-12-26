@@ -82,8 +82,8 @@ pub enum Command {
         #[arg(long, required = true)]
         global: bool,
 
-        /// 只动这个工具的全局层，例如 claude-code。不写时是全部完整支持的工具
-        #[arg(long)]
+        /// 只动这个工具的全局层，例如 claude-code。不写时是全部完整支持的工具。不能和 --move-to 一起写
+        #[arg(long, conflicts_with = "move_to")]
         tool: Option<String>,
 
         /// 下沉到指定项目（项目名或路径，可多次传入或逗号分隔）：写入项目清单并同步，再从全局移除

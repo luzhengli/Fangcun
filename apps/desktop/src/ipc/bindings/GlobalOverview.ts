@@ -12,7 +12,11 @@ export type GlobalOverview = { tool: ToolId,
 /**
  * 全局层给每个项目带来的常驻。
  */
-budget: Budget, projectTotal: number, kinds: KindCounts, 
+budget: Budget, projectTotal: number, 
+/**
+ * 这个工具有没有近 30 天的使用记录。没有时，用过哪些项目查不到，不等于没人用。
+ */
+hasUsage: boolean, kinds: KindCounts, 
 /**
  * 「很少用到 · N」：状态为建议转套装的项数。
  */

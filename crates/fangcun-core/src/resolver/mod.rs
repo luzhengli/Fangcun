@@ -1240,13 +1240,18 @@ fn single_global(
 pub fn mcp_command(entry: &McpEntry) -> Option<String> {
     match (&entry.command, &entry.url) {
         (Some(command), _) => Some(command_text(command, &entry.args)),
-        (None, Some(url)) => Some(redact_url(url)),
+        (None, Some(url)) => Some(redact_command_token(url)),
         _ => None,
     }
 }
 
 /// 启动命令加参数的展示文本，凭据换成占位。给界面、命令行看的命令一律经这里。
 pub(crate) fn command_text(command: &str, args: &[String]) -> String {
+    command_parts(command, args).join(" ")
+}
+
+/// 同 [`command_text`]，不拼起来：第一段是命令，其余和 `args` 一一对应。
+pub(crate) fn command_parts(command: &str, args: &[String]) -> Vec<String> {
     let mut parts: Vec<String> = Vec::with_capacity(args.len() + 1);
     parts.push(redact_command_token(command));
     let mut redact_next = false;
@@ -1261,7 +1266,7 @@ pub(crate) fn command_text(command: &str, args: &[String]) -> String {
             parts.push(redact_command_token(arg));
         }
     }
-    parts.join(" ")
+    parts
 }
 
 fn is_secret_flag(arg: &str) -> bool {
@@ -1272,78 +1277,140 @@ fn is_secret_flag(arg: &str) -> bool {
     crate::secrets::is_secret_key_name(stripped)
 }
 
+/// 命令、参数、地址里的一段脱敏后的样子。
 fn redact_command_token(token: &str) -> String {
-    if token.starts_with("http://") || token.starts_with("https://") {
-        return redact_url(token);
-    }
-    if let Some((lhs, rhs)) = token.split_once('=') {
-        let key = lhs.trim_start_matches('-');
-        if !rhs.trim().is_empty()
-            && (is_secret_flag(&format!("--{key}"))
-                || crate::secrets::looks_like_secret(key, rhs)
-                || crate::secrets::looks_like_arg_secret(token))
-        {
-            return format!("{lhs}={}", crate::secrets::REDACTED_PLACEHOLDER);
-        }
-    }
-    if let Some((hk, hv)) = token.split_once(':')
-        && crate::secrets::looks_like_header_secret(hk.trim(), hv.trim())
-    {
-        return format!("{hk}: {}", crate::secrets::REDACTED_PLACEHOLDER);
-    }
-    if crate::secrets::looks_like_arg_secret(token) {
-        return crate::secrets::REDACTED_PLACEHOLDER.to_owned();
-    }
-    token.to_owned()
+    redact_known_prefixes(&redact_assignment(token))
 }
 
-fn redact_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let (authority_and_path, query_and_frag) = match rest.split_once('?') {
-        Some((before, after)) => (before, Some(after)),
-        None => (rest, None),
-    };
-    let (authority, path) = match authority_and_path.split_once('/') {
-        Some((a, p)) => (a, Some(p)),
-        None => (authority_and_path, None),
-    };
-    let clean_authority = match authority.rsplit_once('@') {
-        Some((_, host)) => format!("{}@{host}", crate::secrets::REDACTED_PLACEHOLDER),
-        None => authority.to_owned(),
-    };
-    let mut out = format!("{scheme}://{clean_authority}");
-    if let Some(p) = path {
-        out.push('/');
-        out.push_str(p);
+/// 按写法认出凭据：`名: 值` 的请求头、`键=值`、地址。
+fn redact_assignment(token: &str) -> String {
+    let placeholder = crate::secrets::REDACTED_PLACEHOLDER;
+    let scheme = token.find("://");
+    // 整段以鉴权方案或密钥前缀开头、后面才是地址的，不当地址看。
+    if scheme.is_some_and(|at| crate::secrets::looks_like_secret("", &token[..at])) {
+        return placeholder.to_owned();
     }
-    if let Some(qf) = query_and_frag {
-        let (query, frag) = match qf.split_once('#') {
-            Some((q, f)) => (q, Some(f)),
-            None => (qf, None),
-        };
-        let clean_pairs: Vec<String> = query
-            .split('&')
-            .map(|pair| match pair.split_once('=') {
-                Some((k, v))
-                    if !v.is_empty()
-                        && (is_secret_flag(&format!("--{k}"))
-                            || crate::secrets::looks_like_secret(k, v)) =>
-                {
-                    format!("{k}={}", crate::secrets::REDACTED_PLACEHOLDER)
-                }
-                _ => pair.to_owned(),
-            })
-            .collect();
-        out.push('?');
-        out.push_str(&clean_pairs.join("&"));
-        if let Some(f) = frag {
-            out.push('#');
-            out.push_str(f);
+    // 左边带冒号或空白的不是键名（多半是请求头，值里的 `=` 不能拿来切）。
+    let pair = token.split_once('=').filter(|(lhs, rhs)| {
+        !rhs.trim().is_empty() && !lhs.contains(|c: char| c == ':' || c.is_whitespace())
+    });
+    if let Some((lhs, _)) = pair
+        && is_secret_flag(&format!("--{}", lhs.trim_start_matches('-')))
+    {
+        return format!("{lhs}={placeholder}");
+    }
+    // 「名: 值」的请求头，冒号后面整段换掉。`://` 的冒号不算。
+    if let Some(colon) = token.find(':')
+        && !token[colon..].starts_with("://")
+    {
+        let (head, value) = (&token[..colon], &token[colon + 1..]);
+        let name = head.rsplit('=').next().unwrap_or(head);
+        if crate::secrets::looks_like_header_secret(name.trim(), value.trim()) {
+            return format!("{head}: {placeholder}");
         }
     }
+    if scheme.is_some() {
+        return redact_url(token);
+    }
+    if let Some((lhs, rhs)) = pair
+        && (crate::secrets::looks_like_secret(lhs.trim_start_matches('-'), rhs)
+            || crate::secrets::looks_like_arg_secret(token))
+    {
+        return format!("{lhs}={placeholder}");
+    }
+    if crate::secrets::looks_like_arg_secret(token) {
+        return placeholder.to_owned();
+    }
+    redact_pairs(token)
+}
+
+/// 脱掉地址里的用户信息和带凭据的参数。识别口径见体检（`McpEntry::inline_secret_fields`）：
+/// 那边认得出的，这里必须脱得掉。
+fn redact_url(url: &str) -> String {
+    // 一段里可能写了几个地址，每一个的用户信息都脱。
+    let mut parts = url.split("://");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out.push_str("://");
+        match userinfo_end(part) {
+            Some(at) => {
+                out.push_str(crate::secrets::REDACTED_PLACEHOLDER);
+                out.push_str(&part[at..]);
+            }
+            None => out.push_str(part),
+        }
+    }
+    redact_pairs(&out)
+}
+
+/// `://` 后面这一段里，分隔用户信息和主机的 `@` 在哪里。
+fn userinfo_end(part: &str) -> Option<usize> {
+    let authority = &part[..part.find(['/', '?']).unwrap_or(part.len())];
+    if let Some(at) = authority.rfind('@') {
+        return Some(at);
+    }
+    // 口令里有没转义的 `/`、`?` 时，切出来的「主机」冒号后面不是端口号，往后找 `@`。
+    let (_, port) = authority.rsplit_once(':')?;
+    if authority.starts_with('[') || port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    part.rfind('@')
+}
+
+/// 文本里每一处 `键=值`，值是凭据的换成占位。键往前数到分隔符为止；值到 `&`、`#` 为止，
+/// 在地址的路径里到 `/`、`;`、`?`、`#` 为止。逐处查，嵌套的地址、逗号隔开的几段都走得到。
+fn redact_pairs(text: &str) -> String {
+    let mut out = String::new();
+    let (mut copied, mut from) = (0, 0);
+    while let Some(found) = text[from..].find('=') {
+        let eq = from + found;
+        from = eq + 1;
+        let head = &text[..eq];
+        let start = head
+            .rfind(['/', '?', '#', '&', ';', ',', '|', '=', ' '])
+            .map_or(0, |i| i + 1);
+        let key = &text[start..eq];
+        let in_path = head.contains("://") && !head.contains(['?', '#']);
+        let ends: &[char] = if in_path {
+            &['/', ';', '?', '#']
+        } else {
+            &['&', '#']
+        };
+        let end = text[from..].find(ends).map_or(text.len(), |i| from + i);
+        let value = &text[from..end];
+        if key.is_empty() || value.is_empty() {
+            continue;
+        }
+        if is_secret_flag(&format!("--{key}"))
+            || crate::secrets::looks_like_secret(key, value)
+            || crate::secrets::looks_like_arg_secret(&text[start..end])
+        {
+            out.push_str(&text[copied..from]);
+            out.push_str(crate::secrets::REDACTED_PLACEHOLDER);
+            (copied, from) = (end, end);
+        }
+    }
+    out.push_str(&text[copied..]);
     out
+}
+
+/// 带已知前缀的密钥，在哪儿都遮：路径段、片段、逗号后面。不是地址时不按 `/` 切，
+/// 免得把本机路径里的目录名当成密钥。
+fn redact_known_prefixes(text: &str) -> String {
+    let address = text.contains("://");
+    let separates =
+        |c: char| c.is_whitespace() || "?#&;,=:@|\"'(){}<>".contains(c) || (address && c == '/');
+    text.split_inclusive(separates)
+        .map(|piece| {
+            let body = piece.strip_suffix(separates).unwrap_or(piece);
+            if crate::secrets::looks_like_secret("", body) {
+                let tail = &piece[body.len()..];
+                format!("{}{tail}", crate::secrets::REDACTED_PLACEHOLDER)
+            } else {
+                piece.to_owned()
+            }
+        })
+        .collect()
 }
 
 fn mcp(
@@ -1664,7 +1731,7 @@ mod tests {
             args: args.iter().map(|s| (*s).to_owned()).collect(),
             env: Vec::new(),
             headers: Vec::new(),
-            oauth_client_secret: None,
+            oauth_secrets: None,
             url: url.map(str::to_owned),
             enabled: true,
             disabled_by: None,
@@ -1728,6 +1795,66 @@ mod tests {
             url_secret,
             "https://[REDACTED]@api.example.com/mcp?api_key=[REDACTED]&v=1"
         );
+    }
+
+    /// 体检认得出的地址凭据，展示时一定脱得掉：两边用同一组样例互相核对。
+    #[test]
+    fn every_url_secret_the_checkup_finds_is_redacted() {
+        const VALUE: &str = "fake-value-7731";
+        let found = [
+            format!("postgres://db.internal/app?sslmode=require&password={VALUE}"),
+            format!("wss://mcp.example.com/sse?v=1&api_key={VALUE}"),
+            format!("--url=https://mcp.example.com/sse?v=1&api_key={VALUE}"),
+            format!("--database=postgres://user:{VALUE}@db/app"),
+            format!("DATABASE_URL=postgres://user:{VALUE}@db/app"),
+            format!("redis://:{VALUE}@host:6379/0"),
+            format!("mongodb+srv://user:{VALUE}@cluster/db?retryWrites=true"),
+            format!("url=amqp://{VALUE}@host"),
+            format!("--webhook-secret=https://hooks.example.com/{VALUE}"),
+            format!("https://host#access_token={VALUE}"),
+            format!("https://host/app/#/callback?v=1&token={VALUE}"),
+            format!("https://host/path;token={VALUE}"),
+            format!("https://host/token={VALUE}/x"),
+            format!("https://host/p?redirect=Authorization:Bearer {VALUE}"),
+            format!("redis://u:{VALUE}@one,redis://u:{VALUE}@two"),
+            format!("https://host/p?next=https://u:{VALUE}@other/"),
+            format!("Bearer https://{VALUE}"),
+        ];
+        for arg in &found {
+            let entry = sample_mcp(Some("npx"), &["server", arg], None);
+            assert!(
+                !entry.inline_secret_fields().is_empty(),
+                "样例没被认出来：{arg}"
+            );
+            let shown = mcp_command(&entry).unwrap();
+            assert!(!shown.contains(VALUE), "没脱掉：{shown}");
+            // 同样的地址写在 `url` 字段里。
+            if arg.find("://") < arg.find('=').or(Some(usize::MAX)) && !arg.starts_with("Bearer") {
+                let entry = sample_mcp(None, &[], Some(arg));
+                let shown = mcp_command(&entry).unwrap();
+                assert!(!shown.contains(VALUE), "url 没脱掉：{shown}");
+            }
+        }
+        // 体检认不出、展示时照样脱掉的。
+        for arg in [
+            format!("--endpoint=ws://host/sse#access_token={VALUE}"),
+            format!("Referer: https://u:{VALUE}@host/"),
+            format!("X-Api-Key: https://host/{VALUE}"),
+            format!("ssh://{VALUE}@host/repo.git"),
+        ] {
+            let shown = mcp_command(&sample_mcp(Some("npx"), &[&arg], None)).unwrap();
+            assert!(!shown.contains(VALUE), "没脱掉：{shown}");
+        }
+        // 没有凭据的地址原样显示。
+        for arg in [
+            "postgres://db.internal/app?sslmode=require",
+            "--url=https://mcp.example.com/sse?v=1",
+            "https://api.example.com:8443/mcp/#section",
+            "file:///Users/me/notes?mode=ro",
+        ] {
+            let shown = mcp_command(&sample_mcp(Some("npx"), &[arg], None)).unwrap();
+            assert_eq!(shown, format!("npx {arg}"));
+        }
     }
 
     #[test]

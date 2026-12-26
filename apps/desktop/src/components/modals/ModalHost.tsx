@@ -8,8 +8,8 @@ import {
   ConfirmDraftModal,
   DemoteModal,
   GlobalRemoveModal,
-  LocalSourceModal,
   ModeSwitchModal,
+  ReleaseAllModal,
   RemoveItemModal,
   RollbackPreviewModal,
   UnregisterModal,
@@ -106,14 +106,7 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
         />
       );
     case "demote":
-      return (
-        <DemoteModal
-          assets={modal.assets}
-          title={modal.title}
-          usedByProjects={modal.usedByProjects}
-          onClose={closeModal}
-        />
-      );
+      return <DemoteModal assets={modal.assets} title={modal.title} onClose={closeModal} />;
     case "global-remove":
       return <GlobalRemoveModal tool={modal.tool} items={modal.items} onClose={closeModal} />;
     case "backup-keep":
@@ -131,8 +124,6 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
       return (
         <BindSourceModal asset={modal.asset} assetKind={modal.assetKind} onClose={closeModal} />
       );
-    case "local-source":
-      return <LocalSourceModal onClose={closeModal} />;
     case "mode-switch":
       return (
         <ModeSwitchModal
@@ -161,6 +152,8 @@ function renderModal(modal: Exclude<ActiveModalState, null>, closeModal: () => v
           onClose={closeModal}
         />
       );
+    case "release-all":
+      return <ReleaseAllModal onClose={closeModal} />;
     case "rollback-preview":
       return (
         <RollbackPreviewModal

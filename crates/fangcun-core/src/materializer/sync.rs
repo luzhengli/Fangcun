@@ -21,11 +21,11 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::ledger::{KeyKind, Ledger, OwnedKey, OwnedPath, PathKind};
-use super::{PlanBuilder, State};
+use super::{PlanBuilder, State, drift};
 use crate::adapter::{AdapterRegistry, FileFormat, SupportLevel};
-use crate::library::Library;
 use crate::library::content::{DirHashCache, hash_bytes, hash_dir, hashed_files};
 use crate::library::source::Sources;
+use crate::library::{IngestFile, Library};
 use crate::manifest::{Lock, LockedSkill, McpDecl, Project};
 use crate::model::{ContentHash, PlanNote, Scope, SourceRef, SyncMode, VersionPolicy};
 use crate::paths::FangcunHome;
@@ -534,41 +534,42 @@ impl Run<'_, '_> {
                 self.takeover_detail(path, &rel, Some(&skill.hash), &base)
             }
         };
-        let wanted: BTreeSet<PathBuf> = files.iter().map(|f| path.join(&f.rel)).collect();
-        if current == State::Dir {
-            // 删掉正本里没有的文件，其余的就地改写。
+        let files: Vec<IngestFile> = files
+            .into_iter()
+            .map(|f| IngestFile {
+                mode: file_mode(&f.source),
+                rel: f.rel,
+                bytes: f.bytes,
+            })
+            .collect();
+        self.fill_dir(path, &files, &current, detail)
+    }
+
+    /// 把实体目录换成 `files`：正本里没有的删掉，其余的就地改写。整个目录只列一行。
+    fn fill_dir(
+        &mut self,
+        path: &Path,
+        files: &[IngestFile],
+        current: &State,
+        detail: String,
+    ) -> Result<()> {
+        let was_dir = *current == State::Dir;
+        if was_dir {
+            let wanted: BTreeSet<PathBuf> = files.iter().map(|f| path.join(&f.rel)).collect();
             self.builder.set_quiet(true);
-            let result = self.remove_tree_except(path, &wanted);
+            let result = drift::remove_extra(self.builder, path, &wanted, &[], &mut 0);
             self.builder.set_quiet(false);
             result?;
         }
         self.builder.dir(path, detail)?;
         self.builder.set_quiet(true);
-        let result = (|| {
-            for file in &files {
-                let target = path.join(&file.rel);
-                let mode = file_mode(&file.source);
-                if State::read(&target).ok() == Some(State::File(sha_state(&file.bytes)))
-                    && current == State::Dir
-                {
-                    continue;
-                }
-                self.builder
-                    .write_file_mode(&target, file.bytes.clone(), mode, String::new())?;
-            }
-            Ok(())
-        })();
+        let result = drift::write_tree(self.builder, path, files, was_dir, None);
         self.builder.set_quiet(false);
-        result
+        result.map(drop)
     }
 
     /// 入库模式（干跑内存快照，QA-02）：尚未写盘的正本直接从内存文件列表生成写入动作。
-    fn place_dir_mem(
-        &mut self,
-        path: &Path,
-        files: &[crate::library::IngestFile],
-        skill: &Placed,
-    ) -> Result<()> {
+    fn place_dir_mem(&mut self, path: &Path, files: &[IngestFile], skill: &Placed) -> Result<()> {
         let current = State::read(path)?;
         if current == State::Dir && self.dir_hash(path) == skill.hash {
             return Ok(());
@@ -583,69 +584,16 @@ impl Run<'_, '_> {
                 self.takeover_detail(path, &rel, Some(&skill.hash), &base)
             }
         };
-        let wanted: BTreeSet<PathBuf> = files.iter().map(|f| path.join(&f.rel)).collect();
-        if current == State::Dir {
-            self.builder.set_quiet(true);
-            let result = self.remove_tree_except(path, &wanted);
-            self.builder.set_quiet(false);
-            result?;
-        }
-        self.builder.dir(path, detail)?;
-        self.builder.set_quiet(true);
-        let result = (|| {
-            for file in files {
-                let target = path.join(&file.rel);
-                if State::read(&target).ok() == Some(State::File(sha_state(&file.bytes)))
-                    && current == State::Dir
-                {
-                    continue;
-                }
-                self.builder.write_file_mode(
-                    &target,
-                    file.bytes.clone(),
-                    file.mode,
-                    String::new(),
-                )?;
-            }
-            Ok(())
-        })();
-        self.builder.set_quiet(false);
-        result
+        self.fill_dir(path, files, &current, detail)
     }
 
     /// 删掉目录里的全部东西（不跟随软链），不列行。返回删了几个文件。
     fn remove_children(&mut self, dir: &Path) -> Result<usize> {
-        self.builder.set_quiet(true);
-        let result = self.remove_tree_except(dir, &BTreeSet::new());
-        self.builder.set_quiet(false);
-        result
-    }
-
-    /// 删掉目录里不在 `keep` 里的东西，子目录先删里面的。
-    fn remove_tree_except(&mut self, dir: &Path, keep: &BTreeSet<PathBuf>) -> Result<usize> {
         let mut count = 0;
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-            .map(|e| e.flatten().map(|e| e.path()).collect())
-            .unwrap_or_default();
-        entries.sort();
-        for entry in entries {
-            match State::read(&entry)? {
-                State::Dir => {
-                    count += self.remove_tree_except(&entry, keep)?;
-                    if !keep.iter().any(|k| k.starts_with(&entry)) {
-                        self.builder.remove(&entry, String::new())?;
-                    }
-                }
-                State::Absent => {}
-                _ => {
-                    if !keep.contains(&entry) {
-                        self.builder.remove(&entry, String::new())?;
-                        count += 1;
-                    }
-                }
-            }
-        }
-        Ok(count)
+        self.builder.set_quiet(true);
+        let result = drift::remove_extra(self.builder, dir, &BTreeSet::new(), &[], &mut count);
+        self.builder.set_quiet(false);
+        result.map(|_| count)
     }
 
     // ───────────── MCP ─────────────
@@ -1386,8 +1334,10 @@ fn ensure_object(
         .commit
         .as_ref()
         .map(|c| VersionPolicy::Pin(c.clone()));
+    // 哈希核对过之前，解析出的内容不许挂进计划。
+    let probe = sources.probe();
     let resolve = |policy: Option<&VersionPolicy>| {
-        sources.resolve_skill(
+        probe.resolve_skill(
             library,
             name,
             &SourceRef(locked.source.clone()),
@@ -1409,6 +1359,7 @@ fn ensure_object(
             locked.source
         )));
     }
+    sources.accept(library, &probe)?;
     if let Some(object) = library.locate(&locked.hash)? {
         return Ok(ResolvedObject::OnDisk(object));
     }
@@ -1479,10 +1430,6 @@ fn validate_project_relative_path(
         }
     }
     Ok(full)
-}
-
-fn sha_state(bytes: &[u8]) -> ContentHash {
-    ContentHash(super::snapshot::sha256_hex(bytes))
 }
 
 fn file_mode(path: &Path) -> u32 {

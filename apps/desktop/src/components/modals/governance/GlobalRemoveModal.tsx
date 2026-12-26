@@ -22,7 +22,7 @@ export function GlobalRemoveModal({
 
   return (
     <PlanDialog
-      title={`移出全局 · ${items.length} 项`}
+      title={`移出全局 · ${refs.length} 项`}
       planKey={["global-remove", scopeMode, tool, refs]}
       getPlan={() =>
         kernel.planAdoptAndRemoveGlobal(
@@ -30,10 +30,10 @@ export function GlobalRemoveModal({
           refs,
         )
       }
-      primaryLabel={`确认移出 ${items.length} 项`}
+      primaryLabel={`确认移出 ${refs.length} 项`}
       failureSubject="移出全局失败"
       scope={{ kind: "global" }}
-      onApplied={(applied, plan) => showWritten(`已移出全局 ${items.length} 项`, applied, plan)}
+      onApplied={(applied, plan) => showWritten(`已移出全局 ${refs.length} 项`, applied, plan)}
       onClose={onClose}
     >
       <p className="m-0 text-[12.5px] text-tx-1">未收录的先收录进资产库；只改全局层，不动项目。</p>

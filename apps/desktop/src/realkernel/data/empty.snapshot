@@ -179,6 +179,7 @@
           "mcpUnestimated": 0
         },
         "projectTotal": 0,
+        "hasUsage": false,
         "kinds": {
           "skill": 0,
           "mcp": 0,
@@ -205,6 +206,7 @@
           "mcpUnestimated": 0
         },
         "projectTotal": 0,
+        "hasUsage": false,
         "kinds": {
           "skill": 0,
           "mcp": 0,
@@ -231,6 +233,7 @@
           "mcpUnestimated": 0
         },
         "projectTotal": 0,
+        "hasUsage": false,
         "kinds": {
           "skill": 0,
           "mcp": 0,

@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/Button";
+import { useReadOnlyReason } from "@/ipc/queries";
 import { useModals } from "@/state/modals";
 import { type ItemAction, READ_ONLY_REASON } from "./itemModel";
 
@@ -13,6 +14,7 @@ export function ItemActionButtons({
   onOpenItem: (itemId: string) => void;
 }) {
   const openModal = useModals((s) => s.openModal);
+  const readOnlyReason = useReadOnlyReason(READ_ONLY_REASON);
   return actions.map((action) => {
     const blocked = readOnly && action.key !== "peer";
     return (
@@ -21,7 +23,7 @@ export function ItemActionButtons({
         size="sm"
         variant={action.quiet ? "quiet" : "default"}
         disabled={blocked}
-        title={blocked ? READ_ONLY_REASON : action.title}
+        title={blocked ? readOnlyReason : action.title}
         onClick={() => {
           if (action.key === "peer") onOpenItem(action.openItemId);
           else openModal(action.modal);

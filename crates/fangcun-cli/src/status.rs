@@ -42,15 +42,12 @@ fn located(root: &Path, error: Error) -> Error {
     }
 }
 
-/// 方寸自己记账的文件不算项目的待同步变更。计划里的路径用 `~` 缩写过。
-fn own_file(kernel: &Kernel, path: &Path) -> bool {
-    let root = kernel.home().root();
-    let short = std::env::home_dir().and_then(|home| {
-        root.strip_prefix(home)
-            .ok()
-            .map(|rest| Path::new("~").join(rest))
-    });
-    path.starts_with(root) || short.is_some_and(|short| path.starts_with(short))
+/// 方寸自己记账的文件不算项目的待同步变更。计划里的路径缩写过：项目内的是相对路径，
+/// 方寸目录里的一律写成 `~/.fangcun/…`，`FANGCUN_HOME` 指到别处时也一样。
+fn own_file(kernel: &Kernel, project_root: &Path, path: &Path) -> bool {
+    let home = kernel.home().root();
+    path.starts_with("~/.fangcun")
+        || project_root.join(path).starts_with(home) && !project_root.starts_with(home)
 }
 
 fn gather(kernel: &Kernel, root: &Path) -> Result<(Report, Option<Error>)> {
@@ -93,7 +90,24 @@ fn uses_secrets(project: &Project) -> bool {
     })
 }
 
-/// 出一份不应用的同步计划看会写什么。不联网：GitHub 来源还没取到本机时不查。
+/// 个人覆盖里加的 GitHub skill：不进锁，每次出同步计划都要联网解析。
+fn personal_github_skills(project: &Project) -> Vec<String> {
+    let team = project.team_declarations();
+    let local = project.local_declarations();
+    local
+        .skills
+        .into_iter()
+        .filter(|(name, item)| {
+            !team.skills.contains_key(name)
+                && !local.dev.contains(name)
+                && item.decl.source.starts_with("github:")
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// 出一份不应用的同步计划看会写什么。不联网：GitHub 来源还没取到本机、或个人覆盖里有
+/// GitHub 来源时不查。
 /// 也不读钥匙串：`status` 是常跑的只读查询，读密钥可能弹出系统授权框。
 fn check_sync(
     kernel: &Kernel,
@@ -109,6 +123,7 @@ fn check_sync(
             unfetched.push(name.as_str());
         }
     }
+    let personal = personal_github_skills(project);
     if !unfetched.is_empty() {
         report.sync_unchecked = Some(format!(
             "本机还没取到 {} 的来源内容，没有检查待同步变更。运行 fangcun sync 取回并同步",
@@ -119,6 +134,13 @@ fn check_sync(
             "项目用了钥匙串里的密钥，这里不读密钥。运行 fangcun sync 先看预览，再决定要不要应用"
                 .to_owned(),
         );
+    } else if !personal.is_empty() {
+        // 不出计划也要登记刚克隆下来的项目，本地改动才查得出。登记不了的照常往下报。
+        let _ = kernel.register_cloned_project(root);
+        report.sync_unchecked = Some(format!(
+            "fangcun.local.toml 里的 {} 来自 GitHub，同步时要联网解析，这里不联网。运行 fangcun sync 先看预览，再决定要不要应用",
+            personal.join("、")
+        ));
     } else if kernel.access() == Access::ReadOnly {
         report.sync_unchecked = Some("当前是只读模式".to_owned());
     } else {
@@ -126,7 +148,7 @@ fn check_sync(
         report.pending_sync = plan
             .changes
             .into_iter()
-            .filter(|c| !own_file(kernel, &c.path))
+            .filter(|c| !own_file(kernel, root, &c.path))
             .collect();
         report.sync_notes = plan
             .notes

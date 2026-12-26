@@ -27,7 +27,7 @@ pub use scope::{Target, WriteScope};
 pub use snapshot::SnapshotScope;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -285,6 +285,8 @@ pub struct PlanBuilder {
     touched: HashSet<PathBuf>,
     planned_dirs: HashSet<PathBuf>,
     replaced_dirs: HashSet<PathBuf>,
+    /// 计划要删掉的路径，按小写归组。只改大小写的改名靠它认出「读到的是要删掉的那一个」。
+    removed: HashMap<String, Vec<PathBuf>>,
     /// 第一次读某个文件之前它的内容指纹。[`PlanBuilder::planned_bytes`] 拿的是 `&self`，所以用 `RefCell`。
     seen: RefCell<BTreeMap<PathBuf, Option<ContentHash>>>,
     /// 就算计划不改它，应用前也要核对的文件。
@@ -321,6 +323,7 @@ impl PlanBuilder {
             touched: HashSet::new(),
             planned_dirs: HashSet::new(),
             replaced_dirs: HashSet::new(),
+            removed: HashMap::new(),
             seen: RefCell::new(BTreeMap::new()),
             required: BTreeSet::new(),
         }
@@ -667,7 +670,9 @@ impl PlanBuilder {
             }
             return Ok(());
         }
-        let implied = self.under_replaced(path);
+        // 只改大小写的改名：这个名字要等旧名删掉后才建得出来，当作原来没有。
+        let vacated = !matches!(after, After::Absent) && self.vacated(path);
+        let implied = vacated || self.under_replaced(path);
         let before = if implied {
             State::Absent
         } else {
@@ -688,9 +693,15 @@ impl PlanBuilder {
             });
         }
         self.touched.insert(path_buf.clone());
+        if after == After::Absent {
+            self.removed
+                .entry(fold(path))
+                .or_default()
+                .push(path_buf.clone());
+        }
         if after == After::Dir {
             self.planned_dirs.insert(path_buf.clone());
-            if matches!(before, State::Symlink(_) | State::File(_)) {
+            if vacated || matches!(before, State::Symlink(_) | State::File(_)) {
                 self.replaced_dirs.insert(path_buf.clone());
             }
         }
@@ -714,6 +725,15 @@ impl PlanBuilder {
             .any(|dir| self.replaced_dirs.contains(dir))
     }
 
+    /// `path` 现在读到的就是计划里要删掉的另一个名字（大小写不敏感的盘上只差大小写的两个
+    /// 名字是同一个文件）。大小写敏感的盘上两者各是各的，这里是否。
+    pub(crate) fn vacated(&self, path: &Path) -> bool {
+        self.removed.get(&fold(path)).is_some_and(|gone| {
+            gone.iter()
+                .any(|other| other != path && same_file(other, path))
+        })
+    }
+
     /// 缺的上层目录也写成动作，这样它们进快照，回滚时一起删掉。
     fn ensure_parents(&mut self, path: &Path) -> Result<()> {
         let mut missing = Vec::new();
@@ -721,7 +741,7 @@ impl PlanBuilder {
             if self.planned_dirs.contains(dir) {
                 break;
             }
-            let replaced = self.under_replaced(dir);
+            let replaced = self.vacated(dir) || self.under_replaced(dir);
             if !replaced && !matches!(State::read(dir)?, State::Absent) {
                 break;
             }
@@ -730,6 +750,10 @@ impl PlanBuilder {
         for (dir, implied) in missing.into_iter().rev() {
             self.touched.insert(dir.clone());
             self.planned_dirs.insert(dir.clone());
+            if implied {
+                // 里面的东西现在读到的还是旧名下的，一律按原来没有算。
+                self.replaced_dirs.insert(dir.clone());
+            }
             self.body.actions.push(Action {
                 path: dir,
                 before: State::Absent,
@@ -763,6 +787,25 @@ impl PlanBuilder {
             external_paths: Vec::new(),
             body: Some(self.body),
         }
+    }
+}
+
+fn fold(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// 两个路径指的是不是盘上同一个东西，不跟随软链。
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| fs::symlink_metadata(p).map(|m| (m.dev(), m.ino())).ok();
+        id(a).is_some_and(|one| id(b) == Some(one))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
     }
 }
 
@@ -1010,6 +1053,15 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
         ));
     }
 
+    // 记不进活动记录的写入撤不回来：记录读不了、写不进时一个文件都不写。
+    ctx.journal.ensure_writable().map_err(unchanged)?;
+    // 索引最后才记（见 3.6），坏了的要在写之前发现。
+    if !body.ingests.is_empty() {
+        crate::library::Library::open(ctx.home)
+            .and_then(|library| library.ensure_index_writable())
+            .map_err(unchanged)?;
+    }
+
     // 1. 范围：计划登记的项目也算；全局操作强制走 `check_global`（B04）；`implied` 路径同样记入快照（B15）。
     let mut scope = ctx.scope.clone();
     scope.add_projects(body.registers.iter().cloned());
@@ -1038,12 +1090,10 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
             .rev()
             .find(|(dir, _)| action.implied && action.path != *dir && action.path.starts_with(dir))
             .cloned();
+        // 只改大小写的改名里被顶掉旧名的那些也标着 `implied`：写文件照常过 `check`，不借
+        // 建目录的放行。
         let target = if let Some((dir, _)) = &above {
             scope.check_below(dir, &action.path)?
-        } else if action.implied {
-            scope
-                .check_create_dir(&action.path)
-                .or_else(|_| scope.check(&action.path))?
         } else if creates_dir {
             scope.check_create_dir(&action.path)?
         } else {
@@ -1076,6 +1126,22 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
         if content_hash(path).as_ref() != Some(expected) {
             return Err(Error::StalePlan(path.clone()));
         }
+    }
+    // 要入库、要写回的目录：多了文件、少了文件也算过期。在留快照、写 git 对象和入库之前查完。
+    for ingest in &body.ingests {
+        if let crate::library::PendingIngest::SkillDir {
+            dir, expected_hash, ..
+        } = ingest
+            && crate::library::content::hash_dir(dir) != *expected_hash
+        {
+            return Err(Error::StalePlan(dir.clone()));
+        }
+    }
+    if let Some(pending) = body.pending_promotions.iter().find(|p| !p.unchanged()) {
+        return Err(Error::StalePlan(pending.from.clone()));
+    }
+    for pending in &body.pending_promotions {
+        crate::library::source::Sources::recheck_promote(pending).map_err(unchanged)?;
     }
 
     // 2.5 钥匙串前置条件复核（B12）：在动任何快照/钥匙串/文件之前复核预期存在性与指纹。
@@ -1131,13 +1197,15 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
     let promoted_commit = all_promotions.first().map(|p| p.commit.as_str());
 
     // 3.6 干跑延迟入库（QA-02）：在写软链与项目文件之前先把正本落盘到资产库。
-    if !body.ingests.is_empty() {
-        let library = crate::library::Library::open(ctx.home).map_err(unchanged)?;
-        for ingest in &body.ingests {
+    // 索引等文件和提交都写成了才记：中途回退时索引里不留下没落地的版本和没挂到分支的提交。
+    let library = crate::library::Library::open(ctx.home).map_err(unchanged)?;
+    let mut unrecorded = Vec::new();
+    for ingest in &body.ingests {
+        unrecorded.push(
             library
                 .commit_ingest(ingest, promoted_commit)
-                .map_err(unchanged)?;
-        }
+                .map_err(unchanged)?,
+        );
     }
 
     // 若有延迟回流，把动作里 `fangcun.lock` / `fangcun.toml` 的 commit 占位符替换成真实 SHA。
@@ -1240,6 +1308,21 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
     for entry in secret_records {
         let _ = ctx.journal.record(entry);
     }
+    // 文件和提交都写好了，索引记不上不再回退，写进活动记录；一项记不上不耽误其余。
+    let failed: Vec<Error> = unrecorded
+        .iter()
+        .filter_map(|pending| library.record(pending).err())
+        .collect();
+    // 这份计划只做了入库时，没有别的写入可记：直接报错。
+    let only_ingests =
+        body.actions.is_empty() && body.secrets.is_empty() && all_promotions.is_empty();
+    let unindexed = (!failed.is_empty()).then(|| {
+        let why: Vec<String> = failed.iter().map(ToString::to_string).collect();
+        format!("资产库索引没记上新版本：{}", why.join("；"))
+    });
+    if only_ingests && let Some(error) = failed.into_iter().next() {
+        return Err(error);
+    }
 
     // 6. 把写入后的样子补进快照：回滚时据此判断后来有没有别的变更动过（6.7、N13）。
     let mut record_after_err: Option<String> = None;
@@ -1254,6 +1337,9 @@ pub(crate) fn apply(plan: &ChangePlan, ctx: &ApplyContext<'_>) -> Result<Applied
 
     // 7. 活动记录。若 `record_after` 失败则标为不可自动回滚，防止盲目覆盖后续改动（N13）。
     let mut entry = record(plan, body, &snapshots, &all_promotions, ctx.trigger);
+    if let Some(why) = unindexed {
+        entry.summary = format!("{}。{why}", entry.summary);
+    }
     if let Some(reason) = record_after_err
         && entry.irrevocable_reason.is_none()
     {

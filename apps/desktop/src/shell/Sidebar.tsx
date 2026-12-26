@@ -16,7 +16,14 @@ import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { insideTauri } from "@/ipc/client";
 import { kernel } from "@/ipc/commands";
-import { useCheckup, useGlobalOverview, useProjects, useReadOnly, useRescan } from "@/ipc/queries";
+import {
+  useCheckup,
+  useGlobalOverview,
+  useProjects,
+  useReadOnly,
+  useReadOnlyReason,
+  useRescan,
+} from "@/ipc/queries";
 import { errorText } from "@/lib/format";
 import { getDraftChangeCount, useDrafts } from "@/state/drafts";
 import { useModals } from "@/state/modals";
@@ -24,14 +31,26 @@ import { useToast } from "@/state/toast";
 import { useUi } from "@/state/ui";
 import { INBOX_PATH, projectPath, SHARED_PATH, TIMEMACHINE_PATH } from "./nav";
 
-/** 侧栏计数：读到了给数字，读取失败给「—」和原因，还不知道时返回 `null`（不显示）。 */
+/**
+ * 侧栏计数：读到了给数字；读取失败给「—」和原因，上次读到过非零的数就留着并记 `stale`；
+ * 还不知道时返回 `null`（不显示）。
+ */
 function countOf<T>(
   query: { data: T | undefined; isError: boolean; error: unknown; isPlaceholderData?: boolean },
   count: (data: T) => number,
-): { value: number | null; title?: string } | null {
-  if (query.data !== undefined && !query.isPlaceholderData) return { value: count(query.data) };
+): { value: number | null; title?: string; stale?: boolean } | null {
+  if (query.data !== undefined && !query.isPlaceholderData) {
+    const value = count(query.data);
+    if (!query.isError) return { value };
+    // 旧的「0」不能当结论。
+    if (value > 0) return { value, title: errorText(query.error), stale: true };
+  }
   if (query.isError) return { value: null, title: errorText(query.error) };
   return null;
+}
+
+function StaleDot({ count }: { count: { stale?: boolean } }) {
+  return count.stale ? <StatusDot tone="warn" label="这次没读到" /> : null;
 }
 
 function projectDot(state: string | null, pending: number) {
@@ -45,7 +64,7 @@ function projectDot(state: string | null, pending: number) {
 
 /**
  * 极简 3 空间左侧栏（224px，桌面支持平滑收起，窄于 960px 自动切滑出抽屉）：
- * - 顶栏锁定 `h-[52px] box-border` 与右侧主顶栏零像素对齐，左侧留出 82px macOS 红绿灯安全区
+ * - 顶栏锁定 `h-[52px] box-border` 与右侧主顶栏零像素对齐，左侧留出 92px macOS 红绿灯安全区
  * - 固定 3 空间：收件箱（唯一口径待办数）、全局与技能库（随当前选中 Agent 联动）、时光机（不带数字）
  * - 去重「我的项目」：已接入项目 + 可折叠「最近发现」（极简图标触发接入）+「+ 接入本地项目」
  * - 底部：「重新体检」「设置 ⌘,」两个带文字的按钮 + 一行「本地优先」
@@ -54,6 +73,7 @@ export function Sidebar() {
   const location = useLocation();
   const navigate = useNavigate();
   const readOnly = useReadOnly();
+  const readOnlyReason = useReadOnlyReason("只读模式");
   const projectsQuery = useProjects();
   const checkupQuery = useCheckup();
   const globalTool = useUi((s) => s.globalTool);
@@ -70,6 +90,7 @@ export function Sidebar() {
   const showToast = useToast((s) => s.show);
   const showError = useToast((s) => s.showError);
   const rescan = useRescan();
+  const noteRescan = useUi((s) => s.noteRescan);
 
   const projects = projectsQuery.data ?? [];
   const registered = projects.filter((p) => p.registered);
@@ -120,7 +141,10 @@ export function Sidebar() {
 
   const handleRescan = () => {
     rescan.mutate(undefined, {
-      onSuccess: () => showToast("✓ 已重新体检（未改动任何文件）"),
+      onSuccess: () => {
+        noteRescan();
+        showToast("✓ 已重新体检（未改动任何文件）");
+      },
       onError: (err) => showError(`重新体检失败：${errorText(err)}`, { onRetry: handleRescan }),
     });
   };
@@ -159,13 +183,13 @@ export function Sidebar() {
               "min-[960px]:pointer-events-none min-[960px]:-translate-x-3 min-[960px]:opacity-0",
           )}
         >
-          {/* 52px 锁定高度顶栏：Tauri Overlay 下左留 80px 红绿灯安全区，全栏可拖拽，滚入半透明磨砂，与主区底线零像素对齐 */}
+          {/* 52px 锁定高度顶栏：Tauri Overlay 下左留 92px 红绿灯安全区，全栏可拖拽，滚入半透明磨砂，与主区底线零像素对齐 */}
           <div
             data-tauri-drag-region=""
             data-sidebar-header=""
             className={cn(
               "fc-drag-region fc-glass-bar fc-side-header-safe sticky top-0 z-10 box-border flex h-[52px] shrink-0 flex-nowrap items-center gap-2 border-b border-line bg-glass-side pr-2.5 pl-3.5",
-              tauriOverlay && "pl-[80px]",
+              tauriOverlay && "pl-[92px]",
             )}
           >
             <div data-tauri-drag-region="" className="flex min-w-0 flex-1 items-center select-none">
@@ -217,6 +241,7 @@ export function Sidebar() {
               >
                 <InboxIcon />
                 <span className="min-w-0 flex-1 truncate">收件箱</span>
+                {inboxCount ? <StaleDot count={inboxCount} /> : null}
                 {inboxCount ? (
                   <span
                     data-testid="sidebar-inbox-badge"
@@ -244,6 +269,7 @@ export function Sidebar() {
               >
                 <LayersIcon />
                 <span className="min-w-0 flex-1 truncate">全局与技能库</span>
+                {globalCount ? <StaleDot count={globalCount} /> : null}
                 {globalCount ? (
                   <span
                     data-testid="sidebar-shared-badge"
@@ -275,13 +301,29 @@ export function Sidebar() {
               <div className="flex items-center justify-between px-[9px] pt-1 pb-[5px] text-[11px] font-semibold text-tx-3">
                 <span>我的项目</span>
                 {projectCount ? (
-                  <span className="tabular-nums" title={projectCount.title}>
+                  <span
+                    className="inline-flex items-center gap-1 tabular-nums"
+                    title={projectCount.title}
+                  >
+                    <StaleDot count={projectCount} />
                     {projectCount.value ?? "—"}
                   </span>
                 ) : null}
               </div>
 
-              {projectsQuery.data === undefined ? (
+              {projectsQuery.isError && registered.length > 0 ? (
+                <div role="status" className="px-[9px] py-1.5 text-[12px] text-warn">
+                  <div className="break-words">
+                    这次没读到项目列表：{errorText(projectsQuery.error)}。下面是上次读到的。
+                  </div>
+                  <Button size="sm" className="mt-1" onClick={() => void projectsQuery.refetch()}>
+                    重试
+                  </Button>
+                </div>
+              ) : null}
+
+              {projectsQuery.data === undefined ||
+              (projectsQuery.isError && registered.length === 0) ? (
                 projectsQuery.isError ? (
                   <div role="alert" className="px-[9px] py-1.5 text-[12px] text-danger">
                     <div className="break-words">
@@ -382,7 +424,7 @@ export function Sidebar() {
                             type="button"
                             disabled={readOnly}
                             aria-label={`接入 ${p.name}`}
-                            title={readOnly ? "只读模式" : `接入项目 ${p.name}`}
+                            title={readOnly ? readOnlyReason : `接入项目 ${p.name}`}
                             onClick={() => {
                               setMobileOpen(false);
                               openModal({
@@ -406,7 +448,7 @@ export function Sidebar() {
               <button
                 type="button"
                 disabled={readOnly}
-                title={readOnly ? "只读模式" : "选择本地代码目录接入方寸"}
+                title={readOnly ? readOnlyReason : "选择本地代码目录接入方寸"}
                 onClick={() => void handleAddLocalProject()}
                 className="mt-1.5 flex w-full items-center gap-[7px] rounded-sm border border-dashed border-line-2 bg-transparent px-[9px] py-1.5 text-[12.5px] font-medium text-tx-2 transition-colors duration-micro ease-fc hover:border-accent hover:bg-accent-weak hover:text-accent disabled:opacity-45"
               >

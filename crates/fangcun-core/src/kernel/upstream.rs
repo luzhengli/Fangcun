@@ -195,8 +195,9 @@ pub struct Updatable {
     pub files: Vec<diff::FileDiff>,
 }
 
-/// 上游检查去重的键：来源、仓库内目录、跟随的分支、锁里的哈希。
-type CheckKey = (String, String, Option<String>, String);
+/// 上游检查去重的键：来源、仓库内目录、跟随的分支、锁里的哈希、是不是跟着工作目录走
+/// （跟着走的比工作目录，其余比提交，结果不能混用）。
+type CheckKey = (String, String, Option<String>, String, bool);
 
 fn short(commit: &str) -> String {
     crate::scanner::short_hash(commit)
@@ -256,6 +257,24 @@ fn version_diff(library: &Library, from: &str, to: &str) -> Vec<diff::FileDiff> 
     object_of(library, to)
         .map(|new| diff::diff_dirs(object_of(library, from).as_deref(), &new))
         .unwrap_or_default()
+}
+
+/// 同一资产、同一起点和终点的几个项目合成一项。
+fn updatable(library: &Library, entries: &[&UpstreamEntry]) -> Updatable {
+    let first = entries[0];
+    let files = version_diff(library, &first.from_hash, &first.to_hash);
+    Updatable {
+        asset: first.asset.clone(),
+        source: first.source.clone(),
+        from: first.from_commit.as_deref().map(short).unwrap_or_default(),
+        to: short(&first.to_commit),
+        projects: entries
+            .iter()
+            .map(|e| crate::scanner::project_name(&e.project))
+            .collect(),
+        scripts: files.iter().any(|f| f.script),
+        files,
+    }
 }
 
 /// 这个项目的这一项升不升得了。`dev` 是开发模式的项，`drifted` 是有本地改动的项。
@@ -383,6 +402,7 @@ impl Kernel {
                     locked.path.clone(),
                     locked.track.clone(),
                     locked.hash.0.clone(),
+                    follows,
                 );
                 let found = match seen.get(&key) {
                     Some(found) => found.clone(),
@@ -422,47 +442,80 @@ impl Kernel {
             state.save(&self.home)?;
         }
 
-        // 按资产和目标版本归组；新出现的记一条待处理。
-        let mut groups: BTreeMap<(String, String), Vec<&UpstreamEntry>> = BTreeMap::new();
+        // 按资产和目标版本归组；新出现的记一条待处理。组里再按起始版本分开：停在不同旧版本的
+        // 项目，差异不一样，各出一项。
+        type Start<'a> = (&'a str, &'a str, &'a str);
+        let mut groups: BTreeMap<(String, String), BTreeMap<Start<'_>, Vec<&UpstreamEntry>>> =
+            BTreeMap::new();
         for entry in &state.entries {
             groups
                 .entry((entry.asset.clone(), entry.to_commit.clone()))
                 .or_default()
+                .entry((&entry.source, &entry.from_hash, &entry.to_hash))
+                .or_default()
                 .push(entry);
         }
         let mut out = Vec::new();
-        for ((asset, to), entries) in groups {
-            let first = entries[0];
-            let files = version_diff(&library, &first.from_hash, &first.to_hash);
-            let scripts = files.iter().any(|f| f.script);
-            let projects: Vec<String> = entries
-                .iter()
-                .map(|e| crate::scanner::project_name(&e.project))
-                .collect();
-            let from = first.from_commit.as_deref().map(short).unwrap_or_default();
+        for ((asset, to), starts) in groups {
+            let mut froms: Vec<String> = Vec::new();
+            let mut any_scripts = false;
+            let all: Vec<&UpstreamEntry> = starts.values().flatten().copied().collect();
+            for entries in starts.into_values() {
+                let item = updatable(&library, &entries);
+                any_scripts |= item.scripts;
+                if !froms.contains(&item.from) {
+                    froms.push(item.from.clone());
+                }
+                out.push(item);
+            }
             let known = old
                 .entries
                 .iter()
                 .any(|e| e.asset == asset && e.to_commit == to);
             if !known {
-                let _ = self
-                    .journal
-                    .record(updatable_record(&asset, &from, &to, &entries, scripts));
+                let from = froms.join("、");
+                let _ =
+                    self.journal
+                        .record(updatable_record(&asset, &from, &to, &all, any_scripts));
             }
-            out.push(Updatable {
-                asset,
-                source: first.source.clone(),
-                from,
-                to: short(&to),
-                projects,
-                scripts,
-                files,
-            });
         }
         Ok(UpstreamReport {
             items: out,
             errors: state.errors.clone(),
         })
+    }
+
+    /// 这几个项目目录里现在可更新的项，读上次上游检查的结果。来源、起始版本、目标版本都相同的
+    /// 项目合成一项；别的项目不算。项目可能重名，按目录认。只给命令行用。
+    pub fn updatable_in(&self, roots: &[PathBuf]) -> Result<Vec<Updatable>> {
+        let state = UpstreamState::load(&self.home)?;
+        let library = Library::open(&self.home)?;
+        let mut locks = LockCache::default();
+        let wanted: BTreeSet<PathBuf> = roots.iter().map(|r| locks.canonical(r)).collect();
+        let mut seen = BTreeSet::new();
+        let mut groups: BTreeMap<[&str; 6], Vec<&UpstreamEntry>> = BTreeMap::new();
+        for entry in &state.entries {
+            let root = locks.canonical(&entry.project);
+            if !wanted.contains(&root)
+                || !locks.still_behind(entry)
+                || !seen.insert((root, entry.asset.as_str()))
+            {
+                continue;
+            }
+            let key = [
+                &entry.asset,
+                &entry.to_commit,
+                &entry.source,
+                &entry.from_hash,
+                &entry.to_hash,
+                entry.from_commit.as_deref().unwrap_or_default(),
+            ];
+            groups.entry(key).or_default().push(entry);
+        }
+        Ok(groups
+            .values()
+            .map(|entries| updatable(&library, entries))
+            .collect())
     }
 
     /// 另一个项目的这一项为什么不能一起升，能升时为空。
@@ -601,6 +654,16 @@ impl Kernel {
             let (Some(entry), Some(locked)) = (entry, lock.skills.get_mut(asset)) else {
                 continue;
             };
+            // 只有跟着本地来源目录走的项能按内容哈希锁；固定版本、跟随分支的项要有提交。
+            // 内容哈希绝不写进 pin。
+            if !follows_working_tree(locked) && entry.commit().is_none() {
+                let note = PlanNote::warning(format!(
+                    "{name}：{asset} 的上游检查结果没有对应的提交，跳过。重新检查上游（fangcun update --dry-run）"
+                ));
+                out.skipped.push(note.text.clone());
+                builder.note(note);
+                continue;
+            }
             let to = short(&entry.to_commit);
             if locked.pin.is_some() {
                 *text =
@@ -634,6 +697,9 @@ impl Kernel {
         library: &Library,
         sources: &Sources,
     ) -> Result<Upgraded> {
+        // 这个项目的清单、个人覆盖、锁都是依据：预览之后改了，计划作废。
+        Self::depends_on_declarations(builder, root);
+        builder.depends_on(&root.join(crate::paths::LOCK_FILE));
         let (mut project, mut lock) = self.manifest_and_lock(root)?;
         let manifest_file = root.join(crate::paths::MANIFEST_FILE);
         let original = std::fs::read_to_string(&manifest_file).map_err(|source| Error::Io {
@@ -667,11 +733,15 @@ impl Kernel {
     /// 返回错误，不出空计划。
     pub fn plan_update(&self, asset: Option<&str>, projects: &[ProjectId]) -> Result<ChangePlan> {
         self.require_write("update")?;
-        let roots: Vec<PathBuf> = if projects.is_empty() {
+        let mut roots: Vec<PathBuf> = if projects.is_empty() {
             self.extra_projects.first().cloned().into_iter().collect()
         } else {
             projects.iter().map(|p| PathBuf::from(&p.0)).collect()
         };
+        // 同一个项目只升一次（重复列出，或经软链的另一种写法）。
+        let mut locks = LockCache::default();
+        let mut seen = BTreeSet::new();
+        roots.retain(|root| seen.insert(locks.canonical(root)));
         let first = roots
             .first()
             .cloned()
@@ -679,16 +749,24 @@ impl Kernel {
         let state = UpstreamState::load(&self.home)?;
         let library = Library::open(&self.home)?;
         let sources = self.sources_preview();
-        let mut builder = PlanBuilder::new(
-            String::new(),
-            RecordKind::Upgrade,
-            SnapshotScope::Project(first),
-        );
+        let start = |root: PathBuf| {
+            PlanBuilder::new(
+                String::new(),
+                RecordKind::Upgrade,
+                SnapshotScope::Project(root),
+            )
+        };
+        let mut builder = start(first);
         let mut assets_all = BTreeSet::new();
         let mut skipped = Vec::new();
         let mut upgraded_projects = 0usize;
-        let mut locks = LockCache::default();
         for root in &roots {
+            // 快照归到真正改动的项目：还没有项目升级时，按当前这个项目重起计划，只带上提示。
+            if upgraded_projects == 0 {
+                let notes = builder.notes().to_vec();
+                builder = start(root.clone());
+                notes.into_iter().for_each(|n| builder.note(n));
+            }
             let wanted = locks.canonical(root);
             let assets: Vec<String> = match asset {
                 Some(a) => vec![a.to_owned()],
@@ -697,6 +775,8 @@ impl Kernel {
                     .iter()
                     .filter(|e| locks.canonical(&e.project) == wanted && locks.still_behind(e))
                     .map(|e| e.asset.clone())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
                     .collect(),
             };
             // 点名要升的项目什么可升的都没有，也算跳过。

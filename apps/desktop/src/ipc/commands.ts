@@ -22,6 +22,7 @@ import type {
   HistoryEntry,
   KernelEventExt,
   LibraryOverviewExt,
+  LocalDirScan,
   LocalSourceInfo,
   ManifestEditExt,
   ManifestView,
@@ -88,6 +89,8 @@ export interface Commands {
     items: GlobalItemRef[];
   }) => ChangePlanExt;
   plan_unregister_project: (args: { projectRoot: string }) => ChangePlanExt;
+  /** 全局层和各项目里指向资产库的软链换回实体文件。没有要换的时计划为空。 */
+  plan_release_all: () => ChangePlanExt;
   plan_add_custom_mcp: (args: { projectRoot: string; mcp: CustomMcpInput }) => ChangePlanExt;
   secret_finding_status: (args: { findingId: string }) => SecretFindingItem[];
   plan_secret_migrate: (args: {
@@ -96,6 +99,13 @@ export interface Commands {
   }) => ChangePlanExt;
   secrets: () => SecretInfo[];
   local_sources: () => LocalSourceInfo[];
+  scan_local_dir: (args: { dir: string }) => LocalDirScan;
+  plan_add_from_dir: (args: {
+    projectRoot: string;
+    dir: string;
+    source: string;
+    paths: string[];
+  }) => ChangePlanExt;
   add_local_source: (args: { name: string; dir: string }) => LocalSourceInfo;
   bind_asset_source: (args: { asset: string; kind: AssetKind; source: string }) => null;
   inspect_observed: (args: { path: string; projectRoot?: string | null }) => ObservedInspection;
@@ -151,6 +161,7 @@ export const kernel = {
   planAdoptAndRemoveGlobal: (scope: GlobalRemoveScope, items: GlobalItemRef[]) =>
     call("plan_adopt_and_remove_global", { scope, items }),
   planUnregisterProject: (projectRoot: string) => call("plan_unregister_project", { projectRoot }),
+  planReleaseAll: () => call("plan_release_all"),
   planAddCustomMcp: (projectRoot: string, mcp: CustomMcpInput) =>
     call("plan_add_custom_mcp", { projectRoot, mcp }),
   secretFindingStatus: (findingId: string) => call("secret_finding_status", { findingId }),
@@ -158,6 +169,9 @@ export const kernel = {
     call("plan_secret_migrate", { findingId, overrides }),
   secrets: () => call("secrets"),
   localSources: () => call("local_sources"),
+  scanLocalDir: (dir: string) => call("scan_local_dir", { dir }),
+  planAddFromDir: (projectRoot: string, dir: string, source: string, paths: string[]) =>
+    call("plan_add_from_dir", { projectRoot, dir, source, paths }),
   addLocalSource: (name: string, dir: string) => call("add_local_source", { name, dir }),
   bindAssetSource: (asset: string, kind: AssetKind, source: string) =>
     call("bind_asset_source", { asset, kind, source }),

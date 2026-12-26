@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use fangcun_core::error::ErrorPayload;
 use fangcun_core::global::GlobalItemRef;
 use fangcun_core::journal::{FileOp, Record, RecordFilter, RecordStatus, Trigger};
-use fangcun_core::kernel::{ProjectSummary, UpstreamReport};
+use fangcun_core::kernel::{ProjectSummary, Updatable, UpstreamReport};
 use fangcun_core::library::diff::DiffKind;
 use fangcun_core::manifest::{Lock, ManifestEdit};
 use fangcun_core::materializer::drift::DriftChoice;
@@ -58,7 +58,7 @@ pub fn write_json<T: Serialize>(out: &mut dyn Write, value: &T) -> Result<()> {
 /// 出错时要不要补一句「去哪处理」：只能在桌面应用里做的事。
 pub fn hint(message: &str) -> Option<&'static str> {
     if message.contains("本机没有来源") || message.contains("本机路径") {
-        Some("命令行不能添加本地来源。在桌面应用「全局与技能库 → 技能库」里点「添加本地来源」。")
+        Some("命令行不能登记本机目录。在桌面应用里点「添加」，选「本机目录」。")
     } else if message.contains("来源未知") || message.contains("绑定来源") {
         Some("命令行不能绑定来源。在桌面应用「全局与技能库 → 技能库」里点这一项的「绑定来源」。")
     } else {
@@ -368,7 +368,7 @@ fn require_disabled(kernel: &Kernel, root: &Path, asset: &str) -> Result<()> {
         return Ok(());
     }
     Err(names::unknown(
-        format!("这个项目停用的资产里叫 {asset} 的"),
+        format!("这个项目里已停用的资产 {asset}"),
         asset,
         &disabled,
     ))
@@ -474,7 +474,7 @@ fn locked_skills<'a>(roots: impl IntoIterator<Item = &'a PathBuf>) -> BTreeSet<S
 }
 
 /// `fangcun update`（F6、第 5 节）：先做上游检查（联网），`--dry-run` 只列差异，否则出升级计划。
-/// `--projects` 写项目名，按已登记的项目找；不写时是当前项目。
+/// `--projects` 写项目名或目录；不写时是当前项目。写了时只列这些项目的更新。
 ///
 /// 都是最新时正常退出；有可升的但全部被跳过时，内核返回错误，原因写在里面。
 fn update(
@@ -486,11 +486,24 @@ fn update(
     out: &mut dyn Write,
 ) -> Result<()> {
     let (kernel, json) = (ctx.kernel, ctx.json);
-    let registered = fangcun_core::registry::load(kernel.home())?;
-    // 名字写错时不联网，直接说。
     if let Some(asset) = asset {
         names::reject_path(asset, "fangcun update tdd")?;
-        let known = locked_skills(registered.iter().map(|p| &p.path).chain([&ctx.root]));
+    }
+    let targets = if projects.is_empty() {
+        vec![ctx.root.clone()]
+    } else {
+        resolve_target_projects(kernel, cwd, projects)?
+    };
+    // 名字写错时不联网，直接说。目标项目可能还没登记，它的锁也算进来。
+    if let Some(asset) = asset {
+        let registered = fangcun_core::registry::load(kernel.home())?;
+        let known = locked_skills(
+            registered
+                .iter()
+                .map(|p| &p.path)
+                .chain(&targets)
+                .chain([&ctx.root]),
+        );
         if !known.contains(asset) {
             return Err(names::unknown(
                 format!("已接入项目的锁里叫 {asset} 的 skill"),
@@ -499,18 +512,9 @@ fn update(
             ));
         }
     }
-    let targets = if projects.is_empty() {
-        vec![ctx.root.clone()]
-    } else {
-        resolve_target_projects(kernel, cwd, projects)?
-    };
-    // 刚克隆下来的项目先自动登记，不然上游检查看不到它。出预览就会登记；出不了的由后面报。
+    // 刚克隆下来的项目先登记，不然上游检查看不到它。登记不了的由后面报。
     for target in &targets {
-        if !fangcun_core::registry::contains(&registered, target)
-            && target.join(fangcun_core::paths::MANIFEST_FILE).is_file()
-        {
-            let _ = kernel.plan_sync(target);
-        }
+        let _ = kernel.register_cloned_project(target);
     }
     let report = kernel.check_upstream()?;
     let errors = report.errors;
@@ -519,7 +523,7 @@ fn update(
         .into_iter()
         .filter(|i| asset.is_none_or(|a| a == i.asset))
         .collect();
-    if dry_run && json {
+    if dry_run && json && projects.is_empty() {
         return write_json(out, &UpstreamReport { items, errors });
     }
     if !json {
@@ -527,7 +531,7 @@ fn update(
             println!("! 没查到：{error}");
         }
     }
-    if dry_run {
+    if dry_run && projects.is_empty() {
         if items.is_empty() {
             println!("{}", nothing_new(&errors));
             return Ok(());
@@ -573,16 +577,27 @@ fn update(
             names(&mut targets.iter())
         )));
     }
-    let mut available = false;
-    for target in &targets {
-        let prefix = asset.map(|a| format!("{a} "));
-        available |= kernel
-            .status(target)?
-            .updatable
-            .iter()
-            .any(|line| prefix.as_ref().is_none_or(|p| line.starts_with(p)));
+    // 只列这几个项目里的：各自的起始版本和差异按目录取，不从状态文字里反推。
+    let mut mine = kernel.updatable_in(&targets)?;
+    mine.retain(|i| asset.is_none_or(|a| a == i.asset));
+    if dry_run {
+        if json {
+            return write_json(
+                out,
+                &UpstreamReport {
+                    items: mine,
+                    errors,
+                },
+            );
+        }
+        if mine.is_empty() {
+            println!("{}", nothing_new(&errors));
+        } else {
+            print_updatable(&mine, true);
+        }
+        return Ok(());
     }
-    if !available {
+    if mine.is_empty() {
         if json {
             return write_json(
                 out,
@@ -595,7 +610,7 @@ fn update(
             );
         }
         println!("{}", nothing_new(&errors));
-        if !items.is_empty() {
+        if projects.is_empty() && !items.is_empty() {
             let elsewhere: Vec<String> = items
                 .iter()
                 .map(|i| format!("{}（{}）", i.asset, i.projects.join("、")))
@@ -608,7 +623,7 @@ fn update(
         return Ok(());
     }
     if !json {
-        print_updatable(&items, false);
+        print_updatable(&mine, false);
     }
     let ids: Vec<ProjectId> = targets
         .iter()
@@ -625,7 +640,7 @@ fn nothing_new(errors: &[String]) -> &'static str {
     }
 }
 
-fn print_updatable(items: &[fangcun_core::kernel::Updatable], lines: bool) {
+fn print_updatable(items: &[Updatable], lines: bool) {
     for item in items {
         println!(
             "{}  {} → {}  {}{}",
@@ -966,7 +981,7 @@ fn print_missing_projects(projects: &[ProjectSummary]) {
         println!("  ○ {}  {}  目录不存在", project.name, project.path);
     }
     println!(
-        "  移走了的在新位置运行 fangcun init；不用了的在桌面应用里打开项目页的「清单」，点「移出管理列表」。"
+        "  移走了的在新位置运行 fangcun init；不用了的在桌面应用里打开这个项目，点「移出管理列表」。"
     );
 }
 
@@ -1379,6 +1394,119 @@ mod tests {
                 .unwrap();
         assert!(claude_after["mcpServers"].get("demo-mcp").is_none());
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "commit.gpgsign=false", "-c", "user.name=t"])
+            .args(["-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// 两个项目停在不同的旧版本，其中一段更新带脚本：按项目列出来的各是各的，不重复、不串。
+    #[test]
+    fn update_for_some_projects_lists_only_their_own_old_versions() {
+        let base = std::env::temp_dir().join(format!("fangcun-cli-from-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let user_home = base.join("home");
+        let mine = base.join("mine");
+        let write = |path: &Path, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let projects = [user_home.join("proj-a"), user_home.join("proj-b")];
+        for root in &projects {
+            fs::create_dir_all(root.join(".git")).unwrap();
+            write(
+                &root.join("fangcun.toml"),
+                "[project]\ntargets = [\"claude-code\"]\nmode = \"vendor\"\n\n\
+                 [skills]\nharness = { source = \"local:mine\" }\n",
+            );
+        }
+        let skill = "---\nname: harness\n---\none\n";
+        write(&mine.join("harness/SKILL.md"), skill);
+        git(&mine, &["init", "-q", "-b", "main"]);
+        let commit = |message: &str| {
+            git(&mine, &["add", "-A"]);
+            git(&mine, &["commit", "-q", "-m", message]);
+            git(&mine, &["rev-parse", "--short=7", "HEAD"])
+        };
+
+        let home = FangcunHome::at(user_home.join(".fangcun"));
+        let registered: String = projects
+            .iter()
+            .map(|p| {
+                format!(
+                    "[[project]]\npath = \"{}\"\nregistered = \"2026-12-13T00:00:00Z\"\n",
+                    p.display()
+                )
+            })
+            .collect();
+        write(&home.projects_file(), &registered);
+        fangcun_core::library::source::Sources::open(&home)
+            .remember_local("mine", &mine)
+            .unwrap();
+        let kernel = Kernel::with_home(home, Access::ReadWrite)
+            .unwrap()
+            .with_user_home(&user_home)
+            .with_project(&projects[0])
+            .with_secret_store(Arc::new(fangcun_core::secrets::MemoryStore::default()));
+        let install = |root: &Path| {
+            kernel.apply(&kernel.plan_lock(root).unwrap()).unwrap();
+            kernel.apply(&kernel.plan_sync(root).unwrap()).unwrap();
+        };
+
+        let old_a = commit("one");
+        install(&projects[0]);
+        write(&mine.join("harness/SKILL.md"), &format!("{skill}two\n"));
+        let old_b = commit("two");
+        install(&projects[1]);
+        write(&mine.join("harness/scripts/run.sh"), "echo\n");
+        commit("three");
+
+        let listed = |roots: &[&PathBuf]| -> Vec<(String, Vec<String>, bool)> {
+            let list: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+            let list = list.join(",");
+            let args = [
+                "fangcun",
+                "update",
+                "--dry-run",
+                "--json",
+                "--projects",
+                &list,
+            ];
+            let out = run_cli(&kernel, &projects[0], &args).unwrap();
+            let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let mut items: Vec<_> = report["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| {
+                    (
+                        i["from"].as_str().unwrap().to_owned(),
+                        serde_json::from_value(i["projects"].clone()).unwrap(),
+                        i["scripts"].as_bool().unwrap(),
+                    )
+                })
+                .collect();
+            items.sort();
+            items
+        };
+        // 两段差异里都有新脚本（从各自的旧版本算起），项目和起始版本要对得上。
+        let a = (old_a.clone(), vec!["proj-a".to_owned()], true);
+        let b = (old_b.clone(), vec!["proj-b".to_owned()], true);
+        assert_eq!(listed(&[&projects[0]]), std::slice::from_ref(&a));
+        assert_eq!(listed(&[&projects[1]]), std::slice::from_ref(&b));
+        let mut both = vec![a, b];
+        both.sort();
+        assert_eq!(listed(&[&projects[0], &projects[1]]), both);
         let _ = fs::remove_dir_all(&base);
     }
 }

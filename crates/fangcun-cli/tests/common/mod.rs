@@ -161,7 +161,18 @@ impl Env {
     }
 
     pub fn run_in(&self, cwd: &Path, args: &[&str]) -> Out {
-        let out = self.command(cwd, args).output().unwrap();
+        Self::output(self.command(cwd, args))
+    }
+
+    /// 换一个方寸目录运行（`FANGCUN_HOME`）。
+    pub fn run_with_home(&self, cwd: &Path, fangcun_home: &Path, args: &[&str]) -> Out {
+        let mut command = self.command(cwd, args);
+        command.env("FANGCUN_HOME", fangcun_home);
+        Self::output(command)
+    }
+
+    fn output(mut command: Command) -> Out {
+        let out = command.output().unwrap();
         Out {
             code: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8(out.stdout).unwrap(),
@@ -186,6 +197,26 @@ impl Env {
         let mut args = vec!["--yes"];
         args.extend(rest.strip_prefix("fangcun ").unwrap().split_whitespace());
         self.run_in(&cwd, &args)
+    }
+
+    /// 把已接入的项目提交后克隆到 `base/clone`：刚克隆下来、还没登记的项目。
+    pub fn cloned_project(&self) -> PathBuf {
+        self.commit(&self.proj, "tracked");
+        self.git(
+            &self.base,
+            &["clone", "-q", self.proj.to_str().unwrap(), "clone"],
+        );
+        self.base.join("clone")
+    }
+
+    /// 在个人覆盖里加一个 GitHub 来源的 skill（不进锁，同步时要联网解析）。
+    /// 返回取过它之后会出现的缓存目录。
+    pub fn personal_github_skill(&self, project: &Path) -> PathBuf {
+        write(
+            &project.join("fangcun.local.toml"),
+            "[skills]\nextra = { source = \"github:nobody/nothing\" }\n",
+        );
+        self.home.join(".fangcun/git/github.com/nobody")
     }
 
     /// 登记并同步项目。

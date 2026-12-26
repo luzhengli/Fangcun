@@ -42,22 +42,25 @@ const REMOVABLE_STATUS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 能不能写「近 30 天使用」。有使用记录就照写；一条都没有时，只有内核判成「从未使用」的
- * 才写 0——来源未知、停用、覆盖这些状态不代表读到过会话记录。
+ * 能不能写「近 30 天使用」。工具有使用记录时，没有项目触发过就写 0；没有记录时不写 0。
+ * `usedBy` 为空的行（停用、指令文件）不统计使用项目数。
  */
-function knowsUsage(row: GlobalRowExt, usedNames: string[]): boolean {
-  return usedNames.length > 0 || row.status === "never-used";
+function knowsUsage(row: GlobalRowExt, usedNames: string[], hasUsage: boolean): boolean {
+  return usedNames.length > 0 || (hasUsage && row.usedBy !== null);
 }
 
-/** 页签上的数量：没读到不写数字，读失败写「—」。 */
+/** 页签上的数量：没读到不写数字；读失败写「—」，有上次的数就留着并标出这次没读到。 */
 function TabCount({ count, error }: { count: number | undefined; error: unknown }) {
   if (count === undefined && !error) return null;
+  // 旧的「0」不能当结论。
+  const unread = Boolean(error) && !count;
   return (
     <span
-      className="text-[11px] font-medium text-tx-3 tabular-nums"
-      title={count === undefined ? errorText(error) : undefined}
+      className="inline-flex items-center gap-1 text-[11px] font-medium text-tx-3 tabular-nums"
+      title={error ? errorText(error) : undefined}
     >
-      {count ?? "—"}
+      {unread ? "—" : count}
+      {error && !unread ? <StatusDot tone="warn" label="这次没读到" /> : null}
     </span>
   );
 }
@@ -405,7 +408,8 @@ export function SharedPage() {
                       const cannotCheck = !removable || readOnly;
                       const checked = !cannotCheck && pickedIds.has(r.id);
                       const tone = cannotRemoveReason || isBuiltin ? "muted" : toneForGlobalRow(r);
-                      const usedNames = r.usage.filter((u) => u.mark === "used").map((u) => u.name);
+                      // 按触发次数算：项目里有同名项时标记不是 `used`，但触发过就不能写成 0。
+                      const usedNames = r.usage.filter((u) => u.triggers > 0).map((u) => u.name);
                       const shared = sharedReaders(r, globalTool, detectedTools);
 
                       const adoptButton = (
@@ -443,7 +447,6 @@ export function SharedPage() {
                                 kind: "demote",
                                 assets: r.members.length > 0 ? r.members : [r.name],
                                 title: r.name,
-                                usedByProjects: usedNames,
                               })
                             }
                           >
@@ -462,7 +465,7 @@ export function SharedPage() {
                         !r.inLibrary &&
                         (r.status === "unknown-source" || r.status === "disabled")
                       ) {
-                        // 没有使用记录可依据：只建议收录，要移出自己勾选。
+                        // 来源未知、停用的项只建议收录，要移出自己勾选。
                         rightAction = adoptButton;
                       } else if (!r.inLibrary) {
                         rightAction =
@@ -511,7 +514,7 @@ export function SharedPage() {
                                   <InfoPopover label="查看共享目录联动说明">
                                     <div>
                                       <code className="break-all">{shared.path}</code> 由{" "}
-                                      {shared.names.join("、")} 共同读取。从全局移除会一起影响它们。
+                                      {shared.names.join("、")} 共同读取。移出全局会一起影响它们。
                                     </div>
                                   </InfoPopover>
                                 </>
@@ -520,7 +523,7 @@ export function SharedPage() {
                             <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-tx-3">
                               <StatusDot tone={tone} />
                               <span>{r.summary}</span>
-                              {knowsUsage(r, usedNames) ? (
+                              {knowsUsage(r, usedNames, globalData?.hasUsage === true) ? (
                                 <>
                                   <span>·</span>
                                   <span>
@@ -577,17 +580,6 @@ export function SharedPage() {
           </TabsContent>
 
           <TabsContent value="library">
-            <div className="mb-2 flex justify-end">
-              <Button
-                size="sm"
-                disabled={readOnly}
-                title={readOnlyReason}
-                onClick={() => openModal({ kind: "local-source" })}
-              >
-                <PlusIcon />
-                <span>添加本地来源</span>
-              </Button>
-            </div>
             <QueryState
               query={libraryQuery}
               loadingText="正在读取技能库…"
@@ -653,8 +645,20 @@ export function SharedPage() {
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2.5">
                               <div className="flex flex-wrap items-center gap-2">
-                                <Pill variant={lib.kind === "mcp" ? "info" : "project"}>
-                                  {lib.kind === "mcp" ? "MCP" : "Skill"}
+                                <Pill
+                                  variant={
+                                    lib.kind === "mcp"
+                                      ? "info"
+                                      : lib.kind === "instruction"
+                                        ? "default"
+                                        : "project"
+                                  }
+                                >
+                                  {lib.kind === "mcp"
+                                    ? "MCP"
+                                    : lib.kind === "instruction"
+                                      ? "指令"
+                                      : "Skill"}
                                 </Pill>
                                 <strong className="text-[13px] text-tx-1">{lib.name}</strong>
                                 <span className="font-mono text-[12px] text-tx-3">

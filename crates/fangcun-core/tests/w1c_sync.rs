@@ -89,7 +89,7 @@ fn release_turns_managed_links_back_into_files_and_can_be_rolled_back() {
     // 只处理一项。
     let kernel = f.kernel(&[&root]);
     let plans = kernel.plan_release(Some("tdd")).unwrap();
-    assert_eq!(plans.len(), 2, "全局层与项目各一份");
+    assert_eq!(plans.len(), 1, "全局层与项目合成一份");
     let mut records = Vec::new();
     for plan in &plans {
         assert!(!plan.blocked, "{:?}", plan.notes);
@@ -150,4 +150,71 @@ fn release_covers_synced_project_links() {
     assert_eq!(tree(&target), tree(&repo.join("tdd")));
     let claude = root.join(".claude/skills/tdd");
     assert!(claude.join("SKILL.md").is_file(), "工具链接仍然有效");
+}
+
+/// 桌面设置里的「换回实体文件」（V1-43）：没有要换的时是空计划，不报错；有就和 `eject` 同一份。
+/// 换回之后再同步，本机软链的项目会重新变成软链，界面要写明。
+#[test]
+fn release_all_is_one_plan_and_empty_when_nothing_is_linked() {
+    let f = Fixture::new("release-all");
+    let repo = f.base.join("skill-repo");
+    skill(&repo.join("tdd"), "tdd", "from repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let root = f.project("demo", CLAUDE, SyncMode::Link);
+    let kernel = f.kernel(&[&root]);
+    let none = kernel.plan_release_all().unwrap();
+    assert!(none.changes.is_empty() && !none.blocked);
+
+    kernel.add_local_source("mine", &repo).unwrap();
+    let add = kernel.plan_add(&root, "local:mine@tdd").unwrap();
+    kernel.apply(&add).unwrap();
+    let target = root.join(".agents/skills/tdd");
+    assert!(is_symlink(&target));
+
+    let kernel = f.kernel(&[&root]);
+    let plan = kernel.plan_release_all().unwrap();
+    assert!(!plan.changes.is_empty() && !plan.blocked);
+    kernel.apply(&plan).unwrap();
+    assert!(!is_symlink(&target));
+    assert_eq!(tree(&target), tree(&repo.join("tdd")));
+
+    let kernel = f.kernel(&[&root]);
+    assert!(kernel.plan_release_all().unwrap().changes.is_empty());
+    let sync = kernel.plan_sync(&root).unwrap();
+    assert!(!sync.blocked);
+    assert!(
+        sync.changes
+            .iter()
+            .any(|c| c.path.ends_with(".agents/skills/tdd"))
+    );
+    kernel.apply(&sync).unwrap();
+    assert!(is_symlink(&target));
+}
+
+/// 移出管理列表的项目不在写入范围里，换不回；要列出来，不能说「没有要换的」。
+#[test]
+fn release_names_links_left_in_unregistered_projects() {
+    let f = Fixture::new("release-ignored");
+    let repo = f.base.join("skill-repo");
+    skill(&repo.join("tdd"), "tdd", "from repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let root = f.project("demo", CLAUDE, SyncMode::Link);
+    let kernel = f.kernel(&[&root]);
+    kernel.add_local_source("mine", &repo).unwrap();
+    kernel
+        .apply(&kernel.plan_add(&root, "local:mine@tdd").unwrap())
+        .unwrap();
+    kernel
+        .apply(&kernel.plan_unregister_project(&root).unwrap())
+        .unwrap();
+    assert!(is_symlink(&root.join(".agents/skills/tdd")));
+
+    let kernel = f.kernel(&[]);
+    let refused = kernel.plan_release_all().unwrap_err().to_string();
+    assert!(refused.contains(".agents/skills/tdd"), "{refused}");
+    assert!(refused.contains("移出管理列表"), "{refused}");
 }

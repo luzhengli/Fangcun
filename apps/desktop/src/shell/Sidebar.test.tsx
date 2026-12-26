@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kernel } from "@/ipc/commands";
@@ -17,6 +17,17 @@ function renderSidebar() {
     </QueryClientProvider>,
   );
   return screen.getByRole("complementary", { name: "主导航" });
+}
+
+function renderSidebarWithClient() {
+  const router = createMemoryRouter([{ path: "*", element: <Sidebar /> }]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return { client, aside: screen.getByRole("complementary", { name: "主导航" }) };
 }
 
 const never = () => new Promise<never>(() => {});
@@ -90,5 +101,50 @@ describe("侧栏（7.7）", () => {
     expect(aside.className).not.toContain("shadow-pop");
     useUi.setState({ sidebarMobileOpen: true });
     await waitFor(() => expect(aside.className).toContain("max-[960px]:shadow-pop"));
+  });
+
+  const failAll = () => {
+    vi.spyOn(kernel, "projects").mockRejectedValue(new Error("清单坏了"));
+    vi.spyOn(kernel, "checkup").mockRejectedValue(new Error("扫描失败"));
+    vi.spyOn(kernel, "globalOverview").mockRejectedValue(new Error("解析失败"));
+  };
+
+  it("读过是空的、刷新失败：按读取失败呈现，不说没有", async () => {
+    resetFixtures("empty");
+    const empty = fixtureStore.globalOverview("claude-code");
+    vi.spyOn(kernel, "projects").mockResolvedValue([]);
+    vi.spyOn(kernel, "checkup").mockResolvedValue({ ...fixtureStore.checkup(), findings: [] });
+    vi.spyOn(kernel, "globalOverview").mockResolvedValue({ ...empty, rows: [] });
+    const { client, aside } = renderSidebarWithClient();
+    await within(aside).findByText("还没有接入的项目");
+    failAll();
+    await act(() => client.refetchQueries());
+    expect(await within(aside).findByText(/项目列表读取失败/)).toBeInTheDocument();
+    expect(within(aside).queryByText("还没有接入的项目")).toBeNull();
+    for (const id of ["sidebar-inbox-badge", "sidebar-shared-badge"]) {
+      expect(within(aside).getByTestId(id)).toHaveTextContent("—");
+    }
+    expect(aside).not.toHaveTextContent("0");
+  });
+
+  it("有旧数据时刷新失败：保留列表和数字，并标出这次没读到", async () => {
+    const { client, aside } = renderSidebarWithClient();
+    await within(aside).findByText("evals_studio");
+    const badge = await within(aside).findByTestId("sidebar-inbox-badge");
+    const before = badge.textContent;
+    failAll();
+    await act(() => client.refetchQueries());
+    expect(await within(aside).findByText(/这次没读到项目列表/)).toBeInTheDocument();
+    expect(within(aside).getByText("evals_studio")).toBeInTheDocument();
+    expect(badge.textContent).toBe(before);
+    expect(within(aside).getAllByRole("img", { name: "这次没读到" }).length).toBeGreaterThan(0);
+  });
+
+  it("重新体检成功后记一次，收件箱据此清掉处理过的行", async () => {
+    vi.spyOn(kernel, "rescan").mockImplementation(async () => fixtureStore.checkup());
+    const before = useUi.getState().rescanCount;
+    const aside = renderSidebar();
+    fireEvent.click(within(aside).getByRole("button", { name: "重新体检" }));
+    await waitFor(() => expect(useUi.getState().rescanCount).toBe(before + 1));
   });
 });

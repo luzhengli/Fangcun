@@ -43,10 +43,39 @@ pub(crate) fn looks_like_name(input: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// 搜索请求的 `curl` 参数。搜索词是请求里唯一来自本机的内容，像路径的在这里拒绝。
+/// 像明文密钥的输入：整段或其中某个词。这样的输入不发出去，报错里也不回显。
+pub(crate) fn looks_like_secret_input(input: &str) -> bool {
+    let secret = |text: &str| {
+        crate::secrets::looks_like_secret("name", text)
+            || crate::secrets::looks_like_arg_secret(text)
+    };
+    if input.split_whitespace().any(secret) {
+        return true;
+    }
+    match input.trim().split_once(char::is_whitespace) {
+        // 「token counter」这样的搜索词开头像鉴权方案：后面是一长串带数字的才当密钥。
+        Some((head, rest))
+            if ["bearer", "basic", "token", "apikey"]
+                .iter()
+                .any(|s| head.eq_ignore_ascii_case(s)) =>
+        {
+            let rest = rest.trim();
+            !rest.contains(char::is_whitespace)
+                && (rest.len() >= 20 || rest.len() >= 8 && rest.bytes().any(|b| b.is_ascii_digit()))
+        }
+        _ => secret(input),
+    }
+}
+
+/// 搜索请求的 `curl` 参数。搜索词是请求里唯一来自本机的内容，像路径、像密钥的在这里拒绝。
 fn request_args(query: &str) -> Result<Vec<String>> {
     if looks_like_path(query) {
         return Err(Error::Source("本机路径不会发给 skills.sh".to_owned()));
+    }
+    if looks_like_secret_input(query) {
+        return Err(Error::Source(
+            "这个输入像密钥，不会发给 skills.sh".to_owned(),
+        ));
     }
     Ok([
         "-fsS",
@@ -141,6 +170,33 @@ mod tests {
         }
         let args = request_args("test driven").unwrap();
         assert!(args.contains(&"q=test driven".to_owned()), "{args:?}");
+    }
+
+    #[test]
+    fn keys_never_reach_the_request() {
+        let fake = "sk-test-fake-value-for-unit-test";
+        for input in [
+            fake.to_owned(),
+            format!("  {fake}  "),
+            format!("API_KEY={fake}"),
+            format!("Bearer {fake}"),
+            format!("find {fake}"),
+            format!("https://me:{fake}@example.com/x"),
+            "Bearer abc123def456".to_owned(),
+            "Authorization: Bearer abc123def456".to_owned(),
+        ] {
+            let error = request_args(&input).unwrap_err().to_string();
+            assert!(error.contains("像密钥"), "{error}");
+            assert!(!error.contains(fake), "回显了输入");
+        }
+        for input in [
+            "auth",
+            "token counter",
+            "basic setup guide",
+            "owner/auth-kit@tdd",
+        ] {
+            assert!(request_args(input).is_ok(), "{input}");
+        }
     }
 
     #[test]

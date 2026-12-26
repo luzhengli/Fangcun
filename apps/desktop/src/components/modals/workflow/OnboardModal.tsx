@@ -58,10 +58,16 @@ export function OnboardModal({
     subject: `接入 ${projectName} 失败`,
     scope: { project: projectRoot, kind: "register" },
     onClose,
-    onApplied: (applied, plan) => {
+    onApplied: (applied, plan, stillOpen) => {
+      const message = `已接入 ${projectName}`;
+      // 写的过程中弹窗被别的弹窗换掉了：不跳转，只报结果。
+      if (!stillOpen) {
+        showWritten(message, applied, plan);
+        return;
+      }
       const to = projectPath(projectRoot);
       navigate(to);
-      showWritten(`已接入 ${projectName}`, applied, plan);
+      showWritten(message, applied, plan);
       keepToastOnNavigate(to);
     },
   });

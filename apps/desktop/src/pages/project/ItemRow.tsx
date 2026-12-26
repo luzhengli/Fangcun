@@ -4,10 +4,11 @@ import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { InfoPopover } from "@/components/ui/InfoPopover";
 import { Switch } from "@/components/ui/Switch";
+import { useReadOnlyReason } from "@/ipc/queries";
 import type { ToolId } from "@/ipc/types";
 import { fmtK } from "@/lib/format";
 import type { useListKeys } from "@/lib/useListKeys";
-import type { ProjectDraft } from "@/state/drafts";
+import { draftToggleFor, type ProjectDraft } from "@/state/drafts";
 import { ItemActionButtons } from "./ItemActions";
 import {
   describeItemState,
@@ -48,7 +49,8 @@ export function ItemRow({
   onOpenItem: (itemId: string) => void;
   onToggle: () => void;
 }) {
-  const draftToggle = draft?.disables[item.id];
+  const readOnlyReason = useReadOnlyReason(READ_ONLY_REASON);
+  const draftToggle = draftToggleFor(draft, item);
   const { on, draftChanged, agyImmune, tone, text } = describeItemState(item, tool, draftToggle);
   const canSwitch =
     item.scope === "global" &&
@@ -164,7 +166,7 @@ export function ItemRow({
           <Switch
             checked={on}
             disabled={readOnly}
-            title={readOnly ? READ_ONLY_REASON : undefined}
+            title={readOnly ? readOnlyReason : undefined}
             draftState={draftChanged ? (on ? "on" : "off") : undefined}
             aria-label={`在本项目启用或停用 ${item.name}`}
             onCheckedChange={onToggle}

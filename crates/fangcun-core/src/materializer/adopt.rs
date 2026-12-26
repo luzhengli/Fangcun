@@ -417,7 +417,9 @@ pub fn triage<'a>(input: &TriageInput<'_, 'a>) -> Result<Triage<'a>> {
         }
         // 保留实体文件的位置：内容没变、项目还是拷入仓库，就已经收录过了。
         if input.ledger.links.iter().any(|l| {
-            l.kept && l.path == copy.dir && l.hash == crate::library::content::hash_dir(&copy.dir).0
+            l.kept
+                && crate::scanner::fsutil::canonical(&l.path) == copy.real_dir
+                && l.hash == crate::library::content::hash_dir(&copy.dir).0
         }) && keeps_files(copy)?
         {
             continue;
@@ -632,7 +634,7 @@ pub fn plan_mcp(input: &McpAdoptInput<'_>, builder: &mut PlanBuilder) -> Result<
     }
     for secret in &clashes {
         builder.note(PlanNote::warning(format!(
-            "{name} 的几处配置里 {secret} 的值不一样，没有存进钥匙串。用 fangcun secret set {secret} 定一个"
+            "{name} 的几处配置里 {secret} 的值不同，没有存进钥匙串。先把几处的值改成一致再收录，或用 fangcun secret set {secret} 存入要用的那个"
         )));
     }
 

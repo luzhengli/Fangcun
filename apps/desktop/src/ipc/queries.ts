@@ -10,6 +10,8 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { errorText } from "@/lib/format";
+import { IpcError } from "./client";
 import { kernel } from "./commands";
 import type {
   DriftChoice,
@@ -42,6 +44,7 @@ export const keys = {
   settings: ["settings"] as const,
   secrets: ["secrets"] as const,
   localSources: ["local-sources"] as const,
+  localDirScan: (dir: string) => ["local-dir-scan", dir] as const,
   secretFindingStatus: (findingId: string) => ["secret-finding-status", findingId] as const,
   inspectObserved: (path: string) => ["inspect-observed", path] as const,
   history: (projectRoot: string) => ["history", projectRoot] as const,
@@ -109,6 +112,14 @@ export function invalidateAfterWrite(
         root === "rollback-record-plan" ||
         root === "secrets" ||
         root === "secret-finding-status"
+      ) {
+        return true;
+      }
+
+      // 接入会记下本机来源，添加和同步会改全局页的冲突与覆盖状态。
+      if (
+        (kind === "register" || kind === "add" || kind === "sync") &&
+        (root === "local-sources" || root === "global-overview")
       ) {
         return true;
       }
@@ -346,6 +357,18 @@ export function useLocalSources(enabled = true) {
   });
 }
 
+/** 列本机目录里的技能。只读；目录里的内容随时会变，不缓存。`null` 是还没选目录。 */
+export function useLocalDirScan(dir: string | null) {
+  return useQuery({
+    queryKey: keys.localDirScan(dir ?? ""),
+    queryFn: () => kernel.scanLocalDir(dir ?? ""),
+    enabled: dir !== null,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
 export function useObservedInspection(path: string | undefined, projectRoot?: string | null) {
   return useQuery({
     queryKey: [...keys.inspectObserved(path ?? ""), projectRoot ?? null] as const,
@@ -369,11 +392,6 @@ export function useUpstreamStatus() {
       return { checkedAt, errors };
     },
   });
-}
-
-/** 设置文件坏了时的说明；正常时为空。 */
-export function useSettingsIssue() {
-  return useQuery({ queryKey: ["settings", "issue"], queryFn: kernel.settingsIssue });
 }
 
 export function useRescan() {
@@ -415,10 +433,48 @@ export function useSettings() {
   return useQuery({ queryKey: keys.settings, queryFn: kernel.settings });
 }
 
-export function useReadOnly(): boolean {
+const SETTINGS_ISSUE_KEY = ["settings", "issue"] as const;
+
+/** 设置文件启动时读不出来的说明；正常时为空。这期间内核一直只读，改好文件也要重开才放开。 */
+export function useSettingsIssue() {
+  return useQuery({
+    queryKey: SETTINGS_ISSUE_KEY,
+    queryFn: () =>
+      kernel.settingsIssue().catch((error) => {
+        // 不在桌面外壳里就没有内核，也就没有这回事；能不能写由 `useSettings` 把关。
+        if (error instanceof IpcError && error.code === "no-shell") return null;
+        throw error;
+      }),
+  });
+}
+
+/** 启动时没读出设置文件时写给人看的原因和放开办法（见外壳的 `save_settings`）。 */
+export const SETTINGS_ISSUE_REASON =
+  "启动时没读出设置文件，现在仍是只读模式：改好文件后退出方寸（⌘Q）再打开，或在设置里改任一项重新保存设置";
+
+/**
+ * 不能写入的原因，能写时为 `null`。按钮和写入弹窗都从这里拿，判定顺序只有这一份。
+ * 设置里开了只读时写 `readOnlyText`。
+ */
+export function useBlockReason(readOnlyText: string): string | null {
   const settings = useSettings();
-  if (settings.isLoading || settings.isError || !settings.data) return true;
-  return settings.data.readOnly;
+  const issue = useSettingsIssue();
+  if (settings.data?.readOnly) return readOnlyText;
+  if (settings.isError) return `读取设置失败：${errorText(settings.error)}`;
+  if (!settings.data) return "正在读取设置";
+  if (issue.data) return SETTINGS_ISSUE_REASON;
+  if (issue.data === null) return null;
+  // 启动时读没读出来还不知道，也按不能写。
+  return issue.isError ? `读取设置状态失败：${errorText(issue.error)}` : "正在读取设置";
+}
+
+export function useReadOnly(): boolean {
+  return useBlockReason("") !== null;
+}
+
+/** 按钮上写的不能写原因：设置里开了只读时写调用处自己的那句，其余写实际原因。 */
+export function useReadOnlyReason(fallback: string): string {
+  return useBlockReason(fallback) ?? fallback;
 }
 
 export function useSaveSettings() {
@@ -428,7 +484,10 @@ export function useSaveSettings() {
     onSuccess: (saved) => {
       const prev = client.getQueryData<SettingsForm>(keys.settings);
       client.setQueryData(keys.settings, saved);
-      if (prev === undefined || saved.readOnly !== prev.readOnly) {
+      // 启动时的设置问题没了结的话，这次保存让内核重开了，读到的东西都要重取。
+      const reopened = Boolean(client.getQueryData(SETTINGS_ISSUE_KEY));
+      void client.invalidateQueries({ queryKey: SETTINGS_ISSUE_KEY });
+      if (reopened || prev === undefined || saved.readOnly !== prev.readOnly) {
         void client.invalidateQueries({
           predicate: (q) =>
             q.queryKey[0] !== "settings" &&

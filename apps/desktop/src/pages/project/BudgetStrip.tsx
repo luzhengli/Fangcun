@@ -2,9 +2,10 @@ import { GridIcon, LayersIcon, SlidersIcon } from "@/components/Icons";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { InfoPopover, PopMuted } from "@/components/ui/InfoPopover";
+import { useReadOnlyReason } from "@/ipc/queries";
 import type { EffectiveItemExt, ToolId } from "@/ipc/types";
 import { agentDisplayName, fmtK } from "@/lib/format";
-import type { ProjectDraft } from "@/state/drafts";
+import { draftToggleFor, type ProjectDraft } from "@/state/drafts";
 import { useUi } from "@/state/ui";
 
 export interface BudgetStripProps {
@@ -34,6 +35,7 @@ export function BudgetStrip({
 }: BudgetStripProps) {
   const budgetMode = useUi((s) => s.budgetMode);
   const toggleBudgetMode = useUi((s) => s.toggleBudgetMode);
+  const readOnlyReason = useReadOnlyReason("只读模式");
 
   const limit = draft?.budget ?? baseLimit;
   const effectiveLimit = limit > 0 ? limit : 20000;
@@ -55,7 +57,7 @@ export function BudgetStrip({
   for (const item of items) {
     const agyImmune = tool === "antigravity" && Boolean(item.disable?.unsupported);
     const persistedDisabled = Boolean(item.disable?.active) && !agyImmune;
-    const draftToggle = draft?.disables[item.id];
+    const draftToggle = draftToggleFor(draft, item);
     const liveEnabled = agyImmune
       ? true
       : draftToggle !== undefined
@@ -227,7 +229,7 @@ export function BudgetStrip({
           disabled={readOnly}
           onClick={onOpenBudget}
           aria-label="调整项目预算"
-          title={readOnly ? "只读模式" : "调整项目预算上限"}
+          title={readOnly ? readOnlyReason : "调整项目预算上限"}
         >
           <SlidersIcon />
         </Button>

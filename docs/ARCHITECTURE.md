@@ -99,10 +99,10 @@ model  paths  error                        纯类型，不做 IO
 
 错误过 IPC 时是 `{ code, message }`。界面按 `code` 分支，`message` 原样展示。
 
-目前桌面外壳通过 `commands.rs` + `main.rs` 暴露 **41 个 Tauri IPC 命令**（97 个 `ts-rs` 类型导出），涵盖只读查询、风险分级写入计划、钥匙串迁移（零明文仅传引用名）、本地来源管理、受限观测读取与系统辅助：
+目前桌面外壳通过 `commands.rs` + `main.rs` 暴露 Tauri IPC 命令（类型由 `ts-rs` 导出），涵盖只读查询、风险分级写入计划、钥匙串迁移（零明文仅传引用名）、本地来源管理、受限观测读取与系统辅助：
 
-- 写入命令成对：`plan_*`（`plan_sync`、`plan_init`、`plan_unregister_project`、`plan_adopt`、`plan_adopt_with_scope`、`plan_adopt_and_remove_global`、`plan_finding`、`plan_secret_migrate`、`plan_rollback`、`plan_rollback_record`、`plan_drift`、`plan_remove_global`、`plan_demote_global`、`plan_add`、`plan_add_custom_mcp`、`plan_lock`、`plan_export_skills_lock`、`plan_update`）出计划，`apply_plan` 落盘。另有 `check_upstream`、`add_local_source`、`bind_asset_source` 等写入/配置命令，全量受 `require_write` 守卫。
-- 只读查询与观测命令：`overview`、`projects`、`effective_context`、`manifest_view`、`history`、`doctor`、`rescan`、`global_overview`、`library_overview`、`log`、`status`、`why`、`suggest_mode`、`secret_finding_status`、`secrets`、`local_sources`、`inspect_observed`（严格适配器白名单 + 反 TOCTOU + AST 脱敏 + 64KB 截断）、`search_assets`（`market=true` 时需写权限）、`recheck_project`（基于 `fangcun.toml`/`fangcun.lock` 内容哈希指纹校准）。
+- 写入命令成对：`plan_*`（`plan_sync`、`plan_init`、`plan_unregister_project`、`plan_adopt`、`plan_adopt_with_scope`、`plan_adopt_and_remove_global`、`plan_finding`、`plan_secret_migrate`、`plan_rollback`、`plan_rollback_record`、`plan_drift`、`plan_remove_global`、`plan_demote_global`、`plan_add`、`plan_add_custom_mcp`、`plan_add_from_dir`、`plan_lock`、`plan_export_skills_lock`、`plan_update`）出计划，`apply_plan` 落盘。另有 `check_upstream`、`add_local_source`、`bind_asset_source` 等写入/配置命令，全量受 `require_write` 守卫。
+- 只读查询与观测命令：`overview`、`projects`、`effective_context`、`manifest_view`、`history`、`doctor`、`rescan`、`global_overview`、`library_overview`、`log`、`status`、`why`、`suggest_mode`、`secret_finding_status`、`secrets`、`local_sources`、`scan_local_dir`（只列一个目录里的技能，不登记）、`inspect_observed`（严格适配器白名单 + 反 TOCTOU + AST 脱敏 + 64KB 截断）、`search_assets`（`market=true` 时需写权限）、`recheck_project`（基于 `fangcun.toml`/`fangcun.lock` 内容哈希指纹校准）。
 - 外壳系统辅助命令：`pick_directory`（tauri-plugin-dialog 弹选目录，capabilities 不向前端放开插件权限）、`reveal_settings`（`open -R`）、`settings` / `save_settings`（切换只读模式时 `AppState::reopen` 换新代次内核）。应用菜单「设置…」（`⌘,`）发 `open-settings` 事件开关居中设置浮层；窗口 `WindowEvent::Focused(true)` 触发 `recheck_on_focus`；`tray.rs` 驱动菜单栏常驻单色模板图标与待处理脉冲深链。
 
 内核事件（漂移、清单变更 `ManifestChanged`、活动记录新增）：外壳启动时 `AppState::watch` 按 `Kernel::watch_specs` 监听受管资产、全局目录以及各项目 `fangcun.toml` / `fangcun.lock`，有变化时增量刷新并推送 `kernel-event`；`apply_plan` 之后静默刷新内存扫描缓存（`refresh_scan_silently`，不额外写 `Checkup` 记录）并重设监听目录。启动时在后台线程做预热扫描，上游检查延后 3 秒执行。
@@ -121,8 +121,8 @@ src/
       governance/ 收录、下沉、移出、来源、回滚预览、项目设置
     DetailDrawer.tsx / Icons.tsx（单色 1.5px 内联 SVG，Lucide 齿轮/FolderPlus/PanelLeft，零 Emoji）
   ipc/          到内核的唯一通道
-    bindings/   内核导出的 ts-rs 类型（97 个），不手改
-    commands.ts 41 个带类型 IPC 调用
+    bindings/   内核导出的 ts-rs 类型，不手改
+    commands.ts 带类型的 IPC 调用
     queries.ts  TanStack Query hook、作用域精准失效与 fail-closed 只读判断
     fixtures/   有状态三工具示例数据（store.ts / snapshot.ts），发布版不包含
   realkernel/   用真实内核产出的数据测各页面；`data/*.snapshot` 由内核测试生成
@@ -251,7 +251,7 @@ CI 在 `.github/workflows/ci.yml`：跑 `pnpm check`，检查类型绑定与内�
 - **弹层的焦点**（D-34）：新弹层用 `components/useDialogFocus.ts`（打开时焦点进第一个可聚焦元素、Tab 在里面转、关闭后还给打开前的元素）。变更计划、登记、命令面板都接了。
 - **只读模式**：界面用 `useReadOnly()`（`ipc/queries.ts`）判断，「同步」和计划面板的「应用」据此变灰；内核在只读时本来就出不了写入计划。
 - **外壳命令**：只做系统动作、不碰业务的放在 `src-tauri/src/commands.rs`，例如 `pick_directory`、`reveal_settings`（`open -R`）。
-- **窗口按钮**：`tauri.conf.json` 的 `trafficLightPosition.y` 按 tao 的算法，按钮中心约在 y + 1.75pt。方寸 2 侧栏顶行和工具栏都高 52px，目标中线 26pt，现在是 x 20、y 24.25（还没实测）。用 `pnpm window-shot` 量。
+- **窗口按钮**：`tauri.conf.json` 的 `trafficLightPosition.y` 管上下，目标是 52px 一行的中线 26pt，现在是 x 20、y 28。按钮大小跟打包用的 SDK 走：CI 用 macOS 26 的 SDK，在 macOS 26 上按钮直径 14pt、间距 23pt、右缘到 80pt，中心正好 26pt（2026-12-24 实测），所以顶栏左侧留 92 / 94px；本机用旧 SDK 编出来的是老样式（12pt、间距 20pt），中心在 30pt。量之前先用 `vtool -set-build-version macos 13.3 26.5` 把 SDK 标记改成和 CI 一样，再跑 `pnpm window-shot`。
 - **内核缓存与并发**：
   - `UsageCache`（`scanner/usage.rs`）：64KB 缓冲 + `memchr` 预过滤 + `std::thread::scope` 并行扫日志，按 `(mtime, len)` 缓存并带 2 秒 racy 窗口与时间窗口校验；只读模式（`Access::ReadOnly`）绝不落盘。
   - `DirHashCache`（`library/content.rs`、`scanner/fsutil.rs`）：`hash_and_inspect_dir` 单遍同时算目录哈希与脚本标记，目录状态树缓存带 2 秒 racy 窗口；`Kernel::apply` 写前核对仍走不缓存的 `State::read`，写后按前缀清 `dir_hashes` 与 `drift_cache`。

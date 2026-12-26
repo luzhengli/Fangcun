@@ -9,5 +9,6 @@ export {
   RemoveItemModal,
   UnregisterModal,
 } from "./governance/ProjectModals";
+export { ReleaseAllModal } from "./governance/ReleaseAllModal";
 export { RollbackPreviewModal } from "./governance/RollbackPreviewModal";
-export { BindSourceModal, LocalSourceModal } from "./governance/SourceModals";
+export { BindSourceModal } from "./governance/SourceModals";

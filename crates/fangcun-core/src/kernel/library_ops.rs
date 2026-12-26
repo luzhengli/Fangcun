@@ -12,7 +12,7 @@ use crate::global::{GlobalItemRef, GlobalOverview, GlobalStatus};
 use crate::journal::RecordKind;
 use crate::library::Library;
 use crate::library::mcp::McpSpec;
-use crate::library::source::Source;
+use crate::library::source::{Source, Sources};
 use crate::manifest::{McpDecl, SkillDecl};
 use crate::materializer::ledger::{Adopted, Ledger};
 use crate::materializer::secret_migrate::{SecretFindingItem, SecretRefOverride};
@@ -69,6 +69,33 @@ pub struct LocalSourceInfo {
     /// 展示路径（`~/` 缩写）。
     pub path: String,
     pub exists: bool,
+}
+
+/// 本机目录里的一个技能（6.1「添加 → 本机目录」）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LocalDirSkill {
+    pub name: String,
+    pub description: Option<String>,
+    /// 相对所选目录的路径，加入时按它认；技能就在所选目录里时为空字符串。
+    pub path: String,
+    /// 不能加入的原因；能加入时为空。
+    pub blocked: Option<String>,
+}
+
+/// 选中的本机目录和里面的技能。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LocalDirScan {
+    /// 展示路径（`~/` 缩写），也可以原样传回来。
+    pub dir: String,
+    /// 清单里写的来源名（`local:<名字>`）：登记过的用原名，没登记过的按目录名给一个。
+    pub source: String,
+    /// 这个目录已经登记过，来源名不能改。
+    pub registered: bool,
+    pub skills: Vec<LocalDirSkill>,
 }
 
 /// 新增自定义 MCP 的参数（§6.1 #15，严守规则 9：绝不接受明文密钥）。
@@ -226,10 +253,7 @@ impl Kernel {
                     .values()
                     .any(|c| crate::materializer::adopt::keeps_files(c).unwrap_or(false));
                 if keeps {
-                    finding.intro = finding.intro.replace(
-                        "原位置自动换为软链",
-                        "拷入仓库的项目保留实体文件，其余位置换为软链",
-                    );
+                    finding.say_files_are_kept();
                     finding.foot =
                         "拷入仓库的项目保留实体文件，其余位置换为受管软链，事前自动备份。"
                             .to_owned();
@@ -871,8 +895,8 @@ impl Kernel {
     // ───────────── 释放受管软链 ─────────────
 
     /// 把全局层和已登记项目里指向资产库的软链换回实体文件，卸载方寸后这些位置照常可读。
-    /// `asset` 给定时只处理这一项。每个范围（全局层、每个项目）一份计划，各自留快照、可回滚；
-    /// 没有要换的时返回空。
+    /// `asset` 给定时只处理这一项。几个范围（全局层、各项目）合成一份计划：全部换回或全部还原，
+    /// 每个范围各留一个快照，回滚撤销整份。没有要换的时返回空。
     pub fn plan_release(&self, asset: Option<&str>) -> Result<Vec<ChangePlan>> {
         self.require_write("release")?;
         let scan = self.scan();
@@ -880,8 +904,8 @@ impl Kernel {
         let library_dir = canonical(&self.home.library_dir());
         let mut adopted = Adopted::load(&self.home)?;
 
-        // 可能是受管软链的位置 → 资产名。
-        let mut candidates: BTreeMap<PathBuf, String> = BTreeMap::new();
+        // 可能是受管软链的位置和资产名。扫到的排在前面：同一处有几种写法时用它。
+        let mut candidates: Vec<(PathBuf, String)> = Vec::new();
         let scanned = scan
             .global
             .values()
@@ -889,10 +913,10 @@ impl Kernel {
             .flat_map(|c| c.skills.iter())
             .filter(|s| s.link_target.is_some());
         for copy in scanned {
-            candidates.insert(copy.dir.clone(), copy.name.clone());
+            candidates.push((copy.dir.clone(), copy.name.clone()));
         }
         for link in adopted.links.iter().filter(|l| !l.kept) {
-            candidates.insert(link.path.clone(), link.asset.clone());
+            candidates.push((link.path.clone(), link.asset.clone()));
         }
         let mut ledgers: BTreeMap<PathBuf, Ledger> = BTreeMap::new();
         for project in &registered {
@@ -900,55 +924,71 @@ impl Kernel {
             for owned in &ledger.paths {
                 let path = project.path.join(&owned.path);
                 if let Some(name) = path.file_name() {
-                    candidates
-                        .entry(path.clone())
-                        .or_insert_with(|| name.to_string_lossy().into_owned());
+                    candidates.push((path.clone(), name.to_string_lossy().into_owned()));
                 }
             }
             ledgers.insert(project.path.clone(), ledger);
+        }
+        // 移出管理列表的项目不在写入范围里，换不回，但它的软链可能还指着资产库：要列出来。
+        let ignored = crate::registry::load_ignored(&self.home)?;
+        for project in &ignored {
+            for owned in &Ledger::load(&self.home, &project.path)?.paths {
+                let path = project.path.join(&owned.path);
+                if let Some(name) = path.file_name() {
+                    candidates.push((path.clone(), name.to_string_lossy().into_owned()));
+                }
+            }
+        }
+
+        // 按实际位置归并：同一处可能有几种写法（经别名目录读到的），只换一次。
+        let mut places: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+        for (path, name) in candidates {
+            if asset.is_some_and(|wanted| wanted != name) {
+                continue;
+            }
+            if library_target(&path, &library_dir).is_none() {
+                continue;
+            }
+            if let Some(real) = real_location(&path) {
+                places.entry(real).or_default().push(path);
+            }
         }
 
         // 按范围分组：`None` 是全局层。
         let scope = self.write_scope()?;
         let mut groups: BTreeMap<Option<PathBuf>, Vec<(PathBuf, PathBuf)>> = BTreeMap::new();
         let mut skipped = Vec::new();
-        let mut seen = BTreeSet::new();
-        for (path, name) in candidates {
-            if asset.is_some_and(|wanted| wanted != name) {
-                continue;
-            }
-            let Some(object) = library_target(&path, &library_dir) else {
-                continue;
-            };
-            let real = match (path.parent(), path.file_name()) {
-                (Some(parent), Some(file)) => canonical(parent).join(file),
-                _ => continue,
-            };
-            if !seen.insert(real.clone()) {
-                continue;
-            }
+        for (real, mut spellings) in places {
             let project = registered
                 .iter()
                 .filter(|p| real.starts_with(canonical(&p.path)))
                 .max_by_key(|p| canonical(&p.path).components().count())
                 .map(|p| p.path.clone());
-            let writable = if project.is_some() {
-                scope.check(&path).is_ok()
-            } else {
-                scope.check_global(&path).is_ok()
-            };
-            if !writable {
-                skipped.push(format!(
-                    "{}（不在写入范围里）",
-                    display_path(&path, &self.user_home)
-                ));
-            } else if !object.is_dir() {
-                skipped.push(format!(
-                    "{}（资产库里的正本不在了）",
-                    display_path(&path, &self.user_home)
-                ));
-            } else {
-                groups.entry(project).or_default().push((path, object));
+            let left =
+                project.is_none() && ignored.iter().any(|p| real.starts_with(canonical(&p.path)));
+            // 有一种写法写得了就用它；全都写不了才算没换回。
+            spellings.push(real);
+            let chosen = spellings.iter().find(|path| {
+                if project.is_some() {
+                    scope.check(path).is_ok()
+                } else {
+                    scope.check_global(path).is_ok()
+                }
+            });
+            let shown = display_path(chosen.unwrap_or(&spellings[0]), &self.user_home);
+            let object = chosen.and_then(|path| library_target(path, &library_dir));
+            match (chosen, object) {
+                (Some(path), Some(object)) if object.is_dir() => {
+                    groups
+                        .entry(project)
+                        .or_default()
+                        .push((path.clone(), object));
+                }
+                (Some(_), _) => skipped.push(format!("{shown}（资产库里的正本不在了）")),
+                (None, _) if left => {
+                    skipped.push(format!("{shown}（项目已移出管理列表，重新接入后再换回）"))
+                }
+                (None, _) => skipped.push(format!("{shown}（不在写入范围里）")),
             }
         }
         if groups.is_empty() {
@@ -961,31 +1001,36 @@ impl Kernel {
             )));
         }
 
-        // 收录台账只在第一份计划里改一次：几份计划改同一个文件会互相作废。
-        let released: BTreeSet<&PathBuf> = groups.values().flatten().map(|(p, _)| p).collect();
-        let before = adopted.links.len();
-        adopted
-            .links
-            .retain(|l| l.kept || !released.contains(&l.path));
-        let mut adopted_text = (adopted.links.len() != before)
-            .then(|| adopted.to_toml())
-            .transpose()?;
-
-        let mut plans = Vec::with_capacity(groups.len());
-        for (project, links) in groups {
-            let (label, snapshot) = match &project {
-                Some(root) => (
-                    crate::scanner::project_name(root),
-                    SnapshotScope::Project(root.clone()),
-                ),
-                None => ("全局层".to_owned(), SnapshotScope::Global),
-            };
-            let mut builder = PlanBuilder::new(
-                format!("换回实体文件：{label} {} 处", links.len()),
-                RecordKind::Sync,
-                snapshot,
-            );
-            for (path, object) in &links {
+        for links in groups.values_mut() {
+            links.sort();
+        }
+        let released: BTreeSet<PathBuf> = groups
+            .values()
+            .flatten()
+            .filter_map(|(p, _)| real_location(p))
+            .collect();
+        let gone = |path: &Path| real_location(path).is_some_and(|p| released.contains(&p));
+        let parts: Vec<String> = groups
+            .iter()
+            .map(|(project, links)| {
+                let label = project
+                    .as_ref()
+                    .map_or_else(|| "全局层".to_owned(), |r| crate::scanner::project_name(r));
+                format!("{label} {} 处", links.len())
+            })
+            .collect();
+        // 带全局层时记在全局名下：撤销命令在哪个目录都能跑。
+        let snapshot = match groups.keys().next() {
+            Some(Some(root)) => SnapshotScope::Project(root.clone()),
+            _ => SnapshotScope::Global,
+        };
+        let mut builder = PlanBuilder::new(
+            format!("换回实体文件：{}", parts.join("、")),
+            RecordKind::Sync,
+            snapshot,
+        );
+        for (project, links) in &groups {
+            for (path, object) in links {
                 let files = crate::library::content::hashed_files(object);
                 builder.set_require_global(project.is_none());
                 let dir = builder.dir(
@@ -1006,37 +1051,46 @@ impl Kernel {
                     )?;
                 }
             }
-            if let Some(root) = &project
-                && let Some(ledger) = ledgers.get_mut(root)
-            {
-                let before = ledger.paths.len();
-                ledger
-                    .paths
-                    .retain(|owned| !links.iter().any(|(p, _)| *p == root.join(&owned.path)));
-                if ledger.paths.len() != before {
-                    builder.write_file(
-                        &Ledger::file(&self.home, root),
-                        ledger.to_toml()?.into_bytes(),
-                        "同步记录：去掉换回实体文件的位置",
-                    )?;
-                }
-            }
-            if let Some(text) = adopted_text.take() {
+        }
+        for (root, ledger) in &mut ledgers {
+            let before = ledger.paths.len();
+            ledger.paths.retain(|owned| !gone(&root.join(&owned.path)));
+            if ledger.paths.len() != before {
                 builder.write_file(
-                    &Adopted::file(&self.home),
-                    text.into_bytes(),
-                    "收录记录：去掉换回实体文件的位置",
+                    &Ledger::file(&self.home, root),
+                    ledger.to_toml()?.into_bytes(),
+                    "同步记录：去掉换回实体文件的位置",
                 )?;
             }
-            if !skipped.is_empty() && plans.is_empty() {
-                builder.note(PlanNote::warning(format!(
-                    "以下软链没有换回：{}",
-                    skipped.join("、")
-                )));
-            }
-            plans.push(self.issue(builder));
         }
-        Ok(plans)
+        let before = adopted.links.len();
+        adopted.links.retain(|l| l.kept || !gone(&l.path));
+        if adopted.links.len() != before {
+            builder.write_file(
+                &Adopted::file(&self.home),
+                adopted.to_toml()?.into_bytes(),
+                "收录记录：去掉换回实体文件的位置",
+            )?;
+        }
+        if !skipped.is_empty() {
+            builder.note(PlanNote::warning(format!(
+                "以下软链没有换回：{}",
+                skipped.join("、")
+            )));
+        }
+        Ok(vec![self.issue(builder)])
+    }
+
+    /// 桌面设置里的「换回实体文件」（6.1）：全部软链一份计划；没有要换的时返回空计划。
+    pub fn plan_release_all(&self) -> Result<ChangePlan> {
+        if let Some(plan) = self.plan_release(None)?.pop() {
+            return Ok(plan);
+        }
+        Ok(self.issue(PlanBuilder::new(
+            "换回实体文件".to_owned(),
+            RecordKind::Sync,
+            SnapshotScope::Global,
+        )))
     }
 
     // ───────────── 本地来源与绑定来源（§6.1 #11） ─────────────
@@ -1059,7 +1113,7 @@ impl Kernel {
     pub fn add_local_source(&self, name: &str, dir: &Path) -> Result<LocalSourceInfo> {
         self.require_write("add_local_source")?;
         let name = name.trim();
-        let canon = crate::library::source::Sources::validate_local_dir(dir, &self.user_home)?;
+        let canon = Sources::validate_local_dir(dir, &self.user_home)?;
         let sources = self.sources();
         sources.remember_local(name, &canon)?;
         Ok(LocalSourceInfo {
@@ -1067,6 +1121,176 @@ impl Kernel {
             path: display_path(&canon, &self.user_home),
             exists: true,
         })
+    }
+
+    /// 列出一个本机目录里的技能（6.1「添加 → 本机目录」）。只读，不登记来源。
+    pub fn scan_local_dir(&self, dir: &Path) -> Result<LocalDirScan> {
+        let canon = self.checked_local_dir(dir)?;
+        let (source, registered) = self.sources().name_for_dir(&canon)?;
+        let skills = Sources::skills_in_dir(&canon)
+            .into_iter()
+            .map(|s| LocalDirSkill {
+                blocked: skill_name_problem(&s.name),
+                name: s.name,
+                description: s.description,
+                path: s.path,
+            })
+            .collect();
+        Ok(LocalDirScan {
+            dir: display_path(&canon, &self.user_home),
+            source,
+            registered,
+            skills,
+        })
+    }
+
+    /// 把一个本机目录里选中的技能加进项目清单，更新锁并同步，一份计划。`paths` 是
+    /// [`LocalDirSkill::path`]。目录没登记过时，登记它也在这份计划里，应用之前什么都不写。
+    pub fn plan_add_from_dir(
+        &self,
+        project_root: &Path,
+        dir: &Path,
+        source: &str,
+        paths: &[String],
+    ) -> Result<ChangePlan> {
+        self.require_write("add_from_dir")?;
+        let canon = self.checked_local_dir(dir)?;
+        let source = source.trim();
+        let sources = self.sources_preview();
+        let (listed, registered) = sources.name_for_dir(&canon)?;
+        if registered && listed != source {
+            return Err(Error::Source(format!(
+                "这个目录已经登记为来源 {listed}，不能换名字"
+            )));
+        }
+        let previous = sources
+            .list_local()?
+            .into_iter()
+            .find_map(|(name, old)| (name == source).then_some(old));
+        if !registered && let Some(old) = previous.as_ref().filter(|old| old.is_dir()) {
+            return Err(Error::Source(format!(
+                "来源名 {source} 已经用于 {}，换一个名字",
+                display_path(old, &self.user_home)
+            )));
+        }
+
+        let found = Sources::skills_in_dir(&canon);
+        let mut picked: BTreeMap<String, String> = BTreeMap::new();
+        for path in paths {
+            let Some(skill) = found.iter().find(|s| s.path == *path) else {
+                return Err(Error::NotFound(format!(
+                    "{} 里的技能 {path}",
+                    display_path(&canon, &self.user_home)
+                )));
+            };
+            if let Some(problem) = skill_name_problem(&skill.name) {
+                return Err(Error::Source(problem));
+            }
+            if let Some(other) = picked.insert(skill.name.clone(), skill.path.clone())
+                && other != skill.path
+            {
+                return Err(Error::Source(format!(
+                    "选中了两个叫 {} 的技能，一个项目里只能有一个",
+                    skill.name
+                )));
+            }
+        }
+        if picked.is_empty() {
+            return Err(Error::NotFound("要加的技能".to_owned()));
+        }
+
+        let (mut project, lock) = self.manifest_and_lock(project_root)?;
+        let library = Library::open(&self.home)?;
+        let project_name = crate::scanner::project_name(project_root);
+        let names = picked.keys().cloned().collect::<Vec<_>>().join("、");
+        let title = format!("把 {names} 加进 {project_name}");
+        let mut builder = PlanBuilder::new(
+            title.clone(),
+            RecordKind::Sync,
+            SnapshotScope::Project(project_root.to_path_buf()),
+        );
+        let source_ref = SourceRef(format!("local:{source}"));
+        let mut additions = Vec::new();
+        for (name, path) in &picked {
+            if let Some(existing) = project.manifest.skills.get(name) {
+                builder.note(PlanNote::info(format!(
+                    "{name} 已在 {project_name} 的清单里（来源 {}），保持不变",
+                    existing.source
+                )));
+                continue;
+            }
+            // 目录里有同名的几份时，清单要写明是哪一份（F2）。
+            let same_name = found.iter().filter(|s| s.name == *name).count();
+            additions.push(Addition::Skill(
+                name.clone(),
+                SkillDecl {
+                    path: (same_name > 1).then(|| path.clone()),
+                    ..skill_decl(&source_ref)
+                },
+            ));
+        }
+        if additions.is_empty() && registered {
+            builder.set_title(format!("{names} 已在 {project_name} 的清单里"));
+            return Ok(self.issue(builder));
+        }
+        // 命令行只认登记过的来源，一次加一项。
+        if registered
+            && let ([Addition::Skill(name, decl)], 1) = (additions.as_slice(), picked.len())
+            && decl.path.is_none()
+        {
+            builder = builder.command(format!("fangcun add {}@{name}", source_ref.0));
+        }
+        if let [Addition::Skill(name, _)] = additions.as_slice() {
+            builder.subject(name.clone(), None);
+        }
+        if !registered {
+            // 先取来源表现在的样子：应用前对不上就作废，不盖掉别处刚登记的来源。
+            let _ = builder.planned_bytes(&self.home.sources_file());
+            sources.remember_local(source, &canon)?;
+            sources.keep_bound(source);
+        }
+        self.add_many_into_project(
+            &mut builder,
+            &mut project,
+            &lock,
+            &additions,
+            &library,
+            &sources,
+            false,
+        )?;
+        if let Some((_, text)) = sources.take_bound()? {
+            let shown = display_path(&canon, &self.user_home);
+            builder.write_file(
+                &self.home.sources_file(),
+                text.into_bytes(),
+                if previous.is_some() {
+                    format!("本机来源 {source} 改为 {shown}")
+                } else {
+                    format!("记下本机来源 {source}（{shown}）")
+                },
+            )?;
+        }
+        builder.defer_ingests(sources.take_deferred());
+        builder.set_title(if additions.is_empty() {
+            format!("登记本机来源 {source}")
+        } else {
+            title
+        });
+        Ok(self.issue(builder))
+    }
+
+    /// 用户给的目录：展开 `~/`，要写完整路径，再过来源目录的安全检查。返回真实路径。
+    fn checked_local_dir(&self, dir: &Path) -> Result<PathBuf> {
+        let dir = match dir.strip_prefix("~") {
+            Ok(rest) => self.user_home.join(rest),
+            Err(_) => dir.to_path_buf(),
+        };
+        if !dir.is_absolute() {
+            return Err(Error::Source(
+                "填完整路径（以 / 或 ~/ 开头），或点「选择目录…」".to_owned(),
+            ));
+        }
+        Sources::validate_local_dir(&dir, &self.user_home)
     }
 
     /// 为本机技能库中来源未知的资产绑定来源（`github:<owner>/<repo>` 或 `local:<name>`，§6.1 #11）。
@@ -1325,7 +1549,7 @@ impl Kernel {
         lock: &crate::manifest::Lock,
         additions: &[Addition],
         library: &Library,
-        sources: &crate::library::source::Sources,
+        sources: &Sources,
         skip_if_declared: bool,
     ) -> Result<()> {
         let project_root = project.root.clone();
@@ -1420,6 +1644,19 @@ impl Kernel {
         fallback_source: Option<&SourceRef>,
         pending_spec: Option<&McpSpec>,
     ) -> Result<Addition> {
+        // MCP 写进清单的是现在全局层在用的那份配置；资产库里可能还是旧版本。
+        if kind == Some(AssetKind::Mcp)
+            && let Some(spec) = pending_spec
+        {
+            return Ok(Addition::Mcp(
+                asset.to_owned(),
+                McpDecl {
+                    command: spec.command.clone(),
+                    args: spec.args.clone(),
+                    env: spec.env.clone(),
+                },
+            ));
+        }
         let entries: Vec<_> = library
             .entries()?
             .into_iter()
@@ -1444,26 +1681,13 @@ impl Kernel {
                 .ok_or_else(|| Error::NotFound(format!("资产库里 {asset} 的版本")))?;
             let spec: McpSpec = library
                 .read_mcp(&latest.hash)?
-                .ok_or_else(|| Error::NotFound(format!("资产库里 {asset} 的正本")))?;
+                .ok_or_else(|| Error::NotFound(format!("资产库里 {asset} 的文件")))?;
             return Ok(Addition::Mcp(
                 asset.to_owned(),
                 McpDecl {
                     command: spec.command,
                     args: spec.args,
                     env: spec.env,
-                },
-            ));
-        }
-        // 这份计划里才收录的：资产库还没有，按全局配置现算。
-        if kind == Some(AssetKind::Mcp)
-            && let Some(spec) = pending_spec
-        {
-            return Ok(Addition::Mcp(
-                asset.to_owned(),
-                McpDecl {
-                    command: spec.command.clone(),
-                    args: spec.args.clone(),
-                    env: spec.env.clone(),
                 },
             ));
         }
@@ -1481,6 +1705,15 @@ impl Kernel {
     ) -> Result<Addition> {
         if asset.is_empty() {
             return Err(Error::NotFound("要加的资产".to_owned()));
+        }
+        // 像密钥的输入不往下走：后面会发给 skills.sh，或者把输入写进报错。
+        // 资产库里正好有这个名字的照常处理。
+        if crate::library::market::looks_like_secret_input(asset)
+            && !library.entries()?.iter().any(|e| e.name == asset)
+        {
+            return Err(Error::Source(format!(
+                "这个输入像密钥，不会发给 skills.sh。{ADD_FORMS}"
+            )));
         }
         // C-15：像路径的输入不当名字处理，更不发给 skills.sh。
         if crate::library::market::looks_like_path(asset) {
@@ -1514,7 +1747,8 @@ impl Kernel {
         if let Some(skill) = entries.iter().find(|e| e.kind == AssetKind::Skill) {
             let Some(source) = &skill.source else {
                 return Err(Error::Source(format!(
-                    "{asset} 在资产库里来源未知，加不进清单。先在技能库补上来源后再加"
+                    "{} 在资产库里来源未知，不能加入清单。先在技能库绑定来源后再加",
+                    echo(asset)
                 )));
             };
             return Ok(Addition::Skill(asset.to_owned(), skill_decl(source)));
@@ -1523,10 +1757,10 @@ impl Kernel {
             let latest = mcp
                 .versions
                 .last()
-                .ok_or_else(|| Error::NotFound(format!("资产库里 {asset} 的版本")))?;
+                .ok_or_else(|| Error::NotFound(format!("资产库里 {} 的版本", echo(asset))))?;
             let spec: McpSpec = library
                 .read_mcp(&latest.hash)?
-                .ok_or_else(|| Error::NotFound(format!("资产库里 {asset} 的正本")))?;
+                .ok_or_else(|| Error::NotFound(format!("资产库里 {} 的文件", echo(asset))))?;
             return Ok(Addition::Mcp(
                 asset.to_owned(),
                 McpDecl {
@@ -1543,11 +1777,18 @@ impl Kernel {
                 echo(asset)
             )));
         }
-        // 只有 skill 名字写法的输入才发给 skills.sh；本机真有这个路径的也不发。
-        if !crate::library::market::looks_like_name(asset) || Path::new(asset).exists() {
+        // 只有 skill 名字写法的输入才发给 skills.sh。
+        if !crate::library::market::looks_like_name(asset) {
             return Err(Error::Source(format!(
                 "资产库里没有 {}，它也不是能去 skills.sh 搜的 skill 名称。{ADD_FORMS}",
                 echo(asset)
+            )));
+        }
+        // 当前目录里真有这个名字的也不发：那多半是本机的目录名。
+        if Path::new(asset).exists() {
+            let shown = echo(asset);
+            return Err(Error::Source(format!(
+                "当前目录里有同名的 {shown}，不会去 skills.sh 搜索；要从 skills.sh 安装，请写 <owner>/<repo>@{shown}。"
             )));
         }
         let hits = crate::library::market::search(asset)?;
@@ -1561,10 +1802,11 @@ impl Kernel {
                     .map(|h| format!("{}@{}", h.source.0.trim_start_matches("github:"), h.name))
                     .collect();
                 Err(Error::NotFound(if near.is_empty() {
-                    format!("资产库和 skills.sh 里叫 {asset} 的资产")
+                    format!("资产库和 skills.sh 里叫 {} 的资产", echo(asset))
                 } else {
                     format!(
-                        "叫 {asset} 的资产。skills.sh 上相近的有：{}",
+                        "叫 {} 的资产。skills.sh 上相近的有：{}",
+                        echo(asset),
                         near.join("、")
                     )
                 }))
@@ -1572,12 +1814,15 @@ impl Kernel {
             many => {
                 let list: Vec<String> = many
                     .iter()
+                    .take(5)
                     .map(|h| format!("{}@{}", h.source.0.trim_start_matches("github:"), h.name))
                     .collect();
                 Err(Error::Source(format!(
-                    "skills.sh 上有 {} 个叫 {asset} 的 skill，写成 <来源>@<名字> 指定一个：{}",
+                    "skills.sh 上有 {} 个叫 {} 的 skill，写成 <来源>@<名称> 指定一个：{}{}",
                     many.len(),
-                    list.join("、")
+                    echo(asset),
+                    list.join("、"),
+                    if many.len() > list.len() { " 等" } else { "" }
                 )))
             }
         }
@@ -1590,6 +1835,18 @@ fn skill_decl(source: &SourceRef) -> SkillDecl {
         pin: None,
         track: None,
         path: None,
+    }
+}
+
+/// 技能名要当目录名用，不能是空的，也不能带路径。
+fn skill_name_problem(name: &str) -> Option<String> {
+    if name.trim().is_empty() {
+        Some("SKILL.md 里没有写 name，不能加入".to_owned())
+    } else if name.starts_with('.') || name.contains(['/', '\\']) || name.contains(char::is_control)
+    {
+        Some("SKILL.md 里的 name 不能当目录名用，不能加入".to_owned())
+    } else {
+        None
     }
 }
 
@@ -1607,13 +1864,11 @@ pub(super) fn mcp_in_library(library: &Library, entry: &McpEntry) -> bool {
 
 /// 扫描里叫这个名字的 skill 副本与 MCP 条目。`global_only` 时只取全局层。
 /// `fangcun add` 认的几种写法，写在错误里。
-const ADD_FORMS: &str = "可以写 skill 名称（如 tdd）、<owner>/<repo>@<名称> 或 local:<来源名>@<名称>；本机目录先在桌面应用「全局与技能库 → 技能库」里点「添加本地来源」";
+const ADD_FORMS: &str = "可以写 skill 名称（如 tdd）、<owner>/<repo>@<名称> 或 local:<来源名>@<名称>；本机目录在桌面应用里点「添加」，选「本机目录」";
 
 /// 报错里回显用户输入：像密钥的不回显。
 fn echo(input: &str) -> &str {
-    if crate::secrets::looks_like_secret("name", input)
-        || crate::secrets::looks_like_arg_secret(input)
-    {
+    if crate::library::market::looks_like_secret_input(input) {
         "这个输入"
     } else {
         input
@@ -1634,6 +1889,11 @@ fn is_settled_duplicate(finding: &Finding) -> bool {
         && finding.status == FindingStatus::Pending
         && !finding.ready
         && finding.action.is_empty()
+}
+
+/// 同一处的几种写法归成一种：上级目录取真实路径，最后一段（可能是软链本身）不跟进。
+fn real_location(path: &Path) -> Option<PathBuf> {
+    Some(canonical(path.parent()?).join(path.file_name()?))
 }
 
 /// `path` 是软链且直接指向资产库里时，返回指向的位置。经别的软链间接指过去的不算。

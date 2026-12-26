@@ -27,6 +27,8 @@ import type {
   HistoryEntry,
   LibraryOverviewExt,
   LibraryRowExt,
+  LocalDirScan,
+  LocalDirSkill,
   LocalSourceInfo,
   ManifestEditExt,
   ManifestView,
@@ -173,6 +175,8 @@ interface FixtureState {
   revertActions: Record<string, () => void>;
   pendingPlans: Map<number, PendingPlanAction>;
   nextPlanId: number;
+  /** 「换回实体文件」做过了。 */
+  released: boolean;
   nextRecordSeq: number;
 }
 
@@ -262,6 +266,7 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
       revertActions: {},
       pendingPlans: new Map(),
       nextPlanId: 1,
+      released: false,
       nextRecordSeq: 1,
     };
   }
@@ -1321,6 +1326,7 @@ function createInitialState(scenario: "daily" | "empty" | "readonly"): FixtureSt
     revertActions: {},
     pendingPlans: new Map(),
     nextPlanId: 100,
+    released: false,
     nextRecordSeq: 129,
   };
 }
@@ -1766,6 +1772,28 @@ function registerPlan(
   return full;
 }
 
+/** 示例里任何本机目录都有这几个技能：两个能加，一个名字不合规。 */
+const LOCAL_DIR_SKILLS: LocalDirSkill[] = [
+  {
+    name: "release-notes",
+    description: "按提交记录整理发布说明",
+    path: "skills/release-notes",
+    blocked: null,
+  },
+  {
+    name: "sql-review",
+    description: "检查 SQL 改动的索引与锁表风险",
+    path: "skills/sql-review",
+    blocked: null,
+  },
+  {
+    name: "",
+    description: null,
+    path: "",
+    blocked: "SKILL.md 里没有写 name，不能加入",
+  },
+];
+
 export const fixtureStore = {
   tools(): ToolInfo[] {
     return [
@@ -1949,6 +1977,7 @@ export const fixtureStore = {
         mcpUnestimated,
       },
       projectTotal: state.projects.filter((p) => p.registered).length,
+      hasUsage: true,
       kinds: { skill: skillCount, mcp: mcpCount, instruction: instCount },
       rarelyUsed: visible.filter((g) => g.status === "suggest-bundle").length,
       neverUsed: visible.filter((g) => g.status === "never-used").length,
@@ -2615,6 +2644,53 @@ export const fixtureStore = {
     );
   },
 
+  planReleaseAll(): ChangePlanExt {
+    assertWritable();
+    if (state.released) {
+      return registerPlan(
+        { title: "换回实体文件", changes: [], notes: [], blocked: false },
+        () => ({ project: null, projectLabel: "全局", title: "换回实体文件", revert: () => {} }),
+      );
+    }
+    const title = "换回实体文件：全局层 1 处、evals_studio 1 处";
+    return registerPlan(
+      {
+        title,
+        changes: [
+          {
+            op: "modify",
+            path: "~/.claude/skills/tdd",
+            detail: "删掉指向资产库的软链，换回实体目录（1 个文件）",
+          },
+          { op: "add", path: "~/.claude/skills/tdd/SKILL.md", detail: "从资产库拷出" },
+          {
+            op: "modify",
+            path: "evals_studio/.agents/skills/project-harness",
+            detail: "删掉指向资产库的软链，换回实体目录（1 个文件）",
+          },
+          {
+            op: "add",
+            path: "evals_studio/.agents/skills/project-harness/SKILL.md",
+            detail: "从资产库拷出",
+          },
+        ],
+        notes: [],
+        blocked: false,
+      },
+      () => {
+        state.released = true;
+        return {
+          project: null,
+          projectLabel: "全局",
+          title,
+          revert: () => {
+            state.released = false;
+          },
+        };
+      },
+    );
+  },
+
   planDemoteGlobal(assets: string[], targetProjects: string[]): ChangePlanExt {
     assertWritable();
     const g = state.globalItems.find(
@@ -3088,6 +3164,78 @@ export const fixtureStore = {
     const item: LocalSourceInfo = { name, path: dir, exists: true };
     state.localSources.push(item);
     return item;
+  },
+
+  scanLocalDir(dir: string): LocalDirScan {
+    const base = dir.replace(/\/+$/, "").split("/").pop() || "skills";
+    const known = state.localSources.find((s) => s.path === dir);
+    return {
+      dir,
+      source: known?.name ?? base,
+      registered: known !== undefined,
+      skills: LOCAL_DIR_SKILLS,
+    };
+  },
+
+  planAddFromDir(projectRoot: string, dir: string, source: string, paths: string[]): ChangePlanExt {
+    assertWritable();
+    const p = state.projects.find((x) => x.id === projectRoot);
+    const names = LOCAL_DIR_SKILLS.filter((s) => paths.includes(s.path)).map((s) => s.name);
+    const known = state.localSources.some((s) => s.path === dir);
+    return registerPlan(
+      {
+        title: `把 ${names.join("、")} 加进 ${p?.name ?? projectRoot}`,
+        changes: [
+          ...(known
+            ? []
+            : [
+                {
+                  op: "modify" as const,
+                  path: "~/.fangcun/sources.toml",
+                  detail: `记下本机来源 ${source}（${dir}）`,
+                },
+              ]),
+          { op: "modify", path: "fangcun.toml", detail: `[skills] 加入 ${names.join("、")}` },
+          { op: "modify", path: "fangcun.lock", detail: `锁定 ${names.length} 项` },
+          ...names.map((name) => ({
+            op: "add" as const,
+            path: `.agents/skills/${name}`,
+            detail: "同步技能文件",
+          })),
+        ],
+        notes: [],
+        blocked: false,
+      },
+      () => {
+        if (!known) state.localSources.push({ name: source, path: dir, exists: true });
+        for (const name of names) {
+          if (!p || p.items.some((i) => i.name === name)) continue;
+          p.items.push({
+            id: `added-${name}`,
+            name,
+            kind: "skill",
+            scope: "project",
+            agents: ["claude-code", "codex", "antigravity"],
+            version: null,
+            source: `local:${source}`,
+            resident: 300,
+            enabled: true,
+            disableable: false,
+            policy: null,
+            files: [`.agents/skills/${name}`, "fangcun.toml", "fangcun.lock"],
+            location: `.agents/skills/${name}`,
+            statusText: "已安装",
+            state: "synced",
+            reason: "刚安装进项目清单。",
+          });
+        }
+        return {
+          project: p?.id ?? null,
+          projectLabel: p?.name ?? "本机技能库",
+          title: `安装 ${names.join("、")}`,
+        };
+      },
+    );
   },
 
   bindAssetSource(asset: string, _kind: AssetKind, source: string): null {

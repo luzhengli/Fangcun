@@ -26,7 +26,7 @@ export interface PageHeaderProps {
  * - 右侧固定槽位顺序：`[right 页面操作] | [agentSlot Agent 切换] [searchSlot 紧凑搜索]`，
  *   保证 `AgentDropdown` 与 `SearchInput` 跨页面与侧栏折叠均保持零像素偏移；
  * - 空白区与标题默认支持 macOS 窗口拖拽 (`data-tauri-drag-region`)，交互控件自动豁免；
- * - Tauri Overlay 下桌面侧栏收起或窄屏时自动左留 82px macOS 红绿灯安全区（上面有外壳说明条时不留）；
+ * - Tauri Overlay 下桌面侧栏收起或窄屏时自动左留 94px macOS 红绿灯安全区（上面有外壳说明条时不留）；
  * - `⌘F` 聚焦 `searchSlot` 里的搜索框（弹窗打开时不抢焦点）。
  */
 export function PageHeader({ children, right, agentSlot, searchSlot, className }: PageHeaderProps) {
@@ -66,9 +66,9 @@ export function PageHeader({ children, right, agentSlot, searchSlot, className }
         data-page-header=""
         className={cn(
           "fc-drag-region fc-glass-bar box-border flex h-[52px] shrink-0 flex-nowrap items-center gap-2.5 border-b border-line bg-glass-header px-5 transition-[padding-left,background-color] duration-base ease-out-quart max-[960px]:px-3.5",
-          atTop && tauriOverlay && "max-[960px]:pl-[82px]",
+          atTop && tauriOverlay && "max-[960px]:pl-[94px]",
           atTop && sidebarCollapsed && "fc-main-header-safe",
-          atTop && sidebarCollapsed && tauriOverlay && "min-[960px]:pl-[82px]",
+          atTop && sidebarCollapsed && tauriOverlay && "min-[960px]:pl-[94px]",
           className,
         )}
       >

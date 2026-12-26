@@ -238,7 +238,7 @@ describe("添加资产：搜索和输入（J-12）", () => {
       expect(primary()).toBeDisabled();
     }
     type(input, "~/skills");
-    expect(screen.getByText(/本机路径不会发给 skills.sh/)).toBeInTheDocument();
+    expect(screen.getByText("这是本机路径，改用「本机目录」页签列出。")).toBeInTheDocument();
     expect(spies.search).not.toHaveBeenCalled();
     expect(spies.planAdd).not.toHaveBeenCalled();
   });
@@ -303,7 +303,7 @@ describe("添加资产：搜索和输入（J-12）", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     await screen.findByText("mine");
     expect(radio("mine").disabled).toBe(true);
-    expect(screen.getByText(/来源未知，加不进项目清单/)).toBeInTheDocument();
+    expect(screen.getByText(/来源未知，先在技能库绑定来源后再加入/)).toBeInTheDocument();
   });
 });
 
@@ -382,6 +382,31 @@ describe("添加资产：读取状态、计划与写入", () => {
     expect(await screen.findByText("只读模式，不写入任何文件")).toBeInTheDocument();
     expect(primary()).toBeDisabled();
     expect(spies.planAdd).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "读取设置失败",
+      () =>
+        vi
+          .spyOn(kernel, "settings")
+          .mockRejectedValue(new IpcError({ code: "io", message: "格式坏了" })),
+      "读取设置失败：格式坏了",
+    ],
+    [
+      "设置状态还在读",
+      () => vi.spyOn(kernel, "settingsIssue").mockReturnValue(new Promise(() => {})),
+      "正在读取设置",
+    ],
+  ])("搜索页：%s时写实际原因，不说成只读模式", async (_name, arrange, reason) => {
+    setup();
+    arrange();
+    open({ defaultTab: "market" });
+    // 等设置读完再看，免得停在还没读到的那一刻。
+    await act(async () => {});
+    await waitFor(() => expect(screen.getByTestId("search-blocked")).toHaveTextContent(reason));
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("只读模式");
+    expect(screen.getByRole("button", { name: "搜索" })).toBeDisabled();
   });
 
   it("列出全部路径和提示；blocked 时禁用并写原因", async () => {

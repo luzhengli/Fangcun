@@ -71,8 +71,25 @@ fn credentials_in_mcp_args_and_urls_never_leave_the_kernel() {
     }});
     fs::write(f.home.join(".claude.json"), servers.to_string()).unwrap();
     fs::write(root.join(".mcp.json"), servers.to_string()).unwrap();
+    // 清单和个人覆盖里的启动参数：表格和源文件两种视图都要遮。
+    let declared = format!(
+        "\n# 注释留着\n[mcp.declared]\ncommand = \"npx\"\nargs = [\n  \"-y\", # 不问\n  \"--token\", \"{token}\",\n  \"postgres://me:{token}@db.invalid/x\",\n]\n"
+    );
+    let manifest = read(&root.join("fangcun.toml"));
+    fs::write(root.join("fangcun.toml"), format!("{manifest}{declared}")).unwrap();
+    fs::write(root.join("fangcun.local.toml"), &declared).unwrap();
 
     let kernel = f.kernel(&[&root]);
+    let view = kernel.manifest_view(&root).unwrap().unwrap();
+    for name in ["fangcun.toml", "fangcun.local.toml"] {
+        let file = view.files.iter().find(|f| f.name == name).unwrap();
+        let text = file.lines.join("\n");
+        assert!(
+            text.contains("# 注释留着") && text.contains("# 不问"),
+            "{text}"
+        );
+        assert!(text.contains("db.invalid"), "{text}");
+    }
     let tool = fangcun_core::model::ToolId("claude-code".to_owned());
     let library = serde_json::to_string(&kernel.library_overview().unwrap()).unwrap();
     assert!(
@@ -81,6 +98,15 @@ fn credentials_in_mcp_args_and_urls_never_leave_the_kernel() {
     );
     let replies = [
         ("library_overview", library),
+        ("manifest_view", serde_json::to_string(&view).unwrap()),
+        (
+            "history",
+            serde_json::to_string(&kernel.history(&root).unwrap()).unwrap(),
+        ),
+        (
+            "status",
+            serde_json::to_string(&kernel.status(&root).unwrap()).unwrap(),
+        ),
         (
             "global_overview",
             serde_json::to_string(&kernel.global_overview(&tool).unwrap()).unwrap(),

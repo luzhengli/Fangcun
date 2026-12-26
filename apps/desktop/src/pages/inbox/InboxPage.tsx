@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useWriteBlock } from "@/components/modals/workflow/planWrite";
-import { NoticeRow, Pill } from "@/components/ui/Badge";
+import { NoticeRow, Pill, StatusDot } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { QueryState } from "@/components/ui/QueryState";
@@ -16,6 +16,7 @@ import { PROJECTS_PATH } from "@/shell/nav";
 import { PageHeader } from "@/shell/PageHeader";
 import { useModals, type WriteResult } from "@/state/modals";
 import { useToast } from "@/state/toast";
+import { useUi } from "@/state/ui";
 import { FindingRow, type Handled } from "./FindingRow";
 import { CATEGORIES, categoryRank, type Entry, entryFor, matches, projectIdsOf } from "./model";
 import { useOpenFinding } from "./useOpenFinding";
@@ -35,7 +36,7 @@ export function InboxPage() {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const { results, record, forget } = useResults();
   const report = checkupQuery.data;
-  const rows = useRows(report, results, forget);
+  const rows = useRows(report, checkupQuery.dataUpdatedAt, results, forget);
 
   const projects = projectsQuery.data;
   const projectName = (id: string) => projects?.find((p) => p.id === id)?.name ?? id;
@@ -147,7 +148,8 @@ export function InboxPage() {
     }
   };
 
-  const count = report ? pending.length : null;
+  // 这次没读到时，旧的「0 件」不能当结论。
+  const count = report && !(checkupQuery.isError && pending.length === 0) ? pending.length : null;
   const first = pending[0]?.finding;
 
   return (
@@ -170,7 +172,10 @@ export function InboxPage() {
           >
             <span>收件箱</span>
             {count !== null ? (
-              <Pill variant={count > 0 ? "warn" : "ok"}>{count}</Pill>
+              <>
+                <Pill variant={count > 0 ? "warn" : "ok"}>{count}</Pill>
+                {checkupQuery.isError ? <StatusDot tone="warn" label="这次没读到" /> : null}
+              </>
             ) : checkupQuery.isError ? (
               <Pill title={errorText(checkupQuery.error)}>—</Pill>
             ) : null}
@@ -285,23 +290,31 @@ export function InboxPage() {
  */
 function useRows(
   report: CheckupReport | undefined,
+  /** 这份报告是什么时候读到的；内容没变也算新读了一次。 */
+  readAt: number,
   results: ReturnType<typeof useResults>["results"],
   forget: (ids: readonly string[]) => void,
 ): Row[] {
   const seen = useRef(new Map<string, Finding>());
   const openRecord = useModals((s) => s.openModal);
+  // 主动重新体检是重新开始：内核不再报的行不留着。写入后的刷新不走这里。
+  const rescans = useUi((s) => s.rescanCount);
+  const seenRescans = useRef(rescans);
+  if (seenRescans.current !== rescans) {
+    seenRescans.current = rescans;
+    seen.current.clear();
+  }
   const live = (report?.findings ?? []).filter((f) => f.status !== "not-scanned");
   // 删掉再放回不改变 Map 里的先后。
   for (const f of live) seen.current.set(f.id, f);
 
-  // 撤销之后同一条又回来了：旧结果作废。
-  const before = useRef<ReadonlySet<string>>(new Set());
+  // 新读到的报告里仍待处理（只处理了一部分，或撤销后又回来了）：旧结果作废。
+  const latest = useRef(report);
+  latest.current = report;
   useEffect(() => {
-    if (!report) return;
-    const now = new Set(report.findings.filter((f) => f.status === "pending").map((f) => f.id));
-    forget([...now].filter((id) => !before.current.has(id)));
-    before.current = now;
-  }, [report, forget]);
+    if (!readAt) return;
+    forget(latest.current?.findings.filter((f) => f.status === "pending").map((f) => f.id) ?? []);
+  }, [readAt, forget]);
 
   const byId = new Map(live.map((f) => [f.id, f]));
   const rows: Row[] = [];
@@ -358,7 +371,9 @@ function CheckUpdates({ writeBlock }: { writeBlock: string | null }) {
       if (report.errors.length > 0) {
         showError(`检查更新：${report.errors.length} 个来源没查到，原因见收件箱顶部。`);
       } else if (report.items.length > 0) {
-        showToast(`已检查更新，${report.items.length} 项可更新`);
+        // 停在不同旧版本的项目各出一条，按资产数。
+        const assets = new Set(report.items.map((i) => i.asset)).size;
+        showToast(`已检查更新，${assets} 项可更新`);
       } else {
         showToast("已检查更新，没有查到新版本");
       }
